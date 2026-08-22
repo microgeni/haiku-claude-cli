@@ -110,16 +110,29 @@ Use **conventional commits** for commit messages:
 - Tags: `v{MAJOR}.{MINOR}.{PATCH}` semantic versioning.
 
 ### Release checklist (in order)
-1. `bash ci_scripts/test.sh` — all tests must pass
-2. **Version sync** — confirm `PKG_VERSION` in `Makefile` and `kVersion` in
-   `src/config.cpp` show the same `x.y.z` string; update whichever is behind.
-   The HPKG metadata and the running binary must agree or users see the wrong
-   version (e.g. `/version`, `--version`, `claude -v`).
-3. Update `CHANGELOG.md` — add `## [x.y.z] - YYYY-MM-DD` section
-4. `git add CHANGELOG.md && git commit -m "docs: changelog for vx.y.z"`
-5. `make release` — verify the binary builds clean
-6. `git tag -a vx.y.z -m "Release vx.y.z — <one-line summary>"`
-7. `git push origin main --tags`
+1. `bash ci_scripts/test.sh` && `make test-unit` — all tests must pass
+2. **Version bump** — `VERSION` is the single source of truth. The Makefile
+   reads it into `PKG_VERSION` and passes it to the compiler as
+   `-DCCH_VERSION`, which `src/config.cpp` assigns to `kVersion`. Edit
+   `VERSION` only; never hand-edit the Makefile or `config.cpp`.
+3. Update `CHANGELOG.md` — retitle `[Unreleased]` to `## [x.y.z] - YYYY-MM-DD`,
+   then `make version-check` (fails if VERSION has no matching section).
+4. **Verify the version reached the binary** — `CCH_VERSION` is a compiler
+   flag, so bumping `VERSION` invalidates no object files and an incremental
+   build will relink stale objects reporting the OLD version while the HPKG
+   advertises the new one. Grepping cannot detect this (`PKG_VERSION` reads
+   as `$(shell cat VERSION)`, `kVersion` as `CCH_VERSION`). The only reliable
+   check: `rm -rf build build-release && make && ./build/claude --version`.
+5. `git add VERSION CHANGELOG.md && git commit -m "docs: changelog for vx.y.z"`
+6. `make release` — verify the optimised binary builds and also reports x.y.z
+7. `git push origin dev` — let CI validate before `main` moves
+8. `git checkout main && git merge --no-ff dev -m "Merge dev for vx.y.z"`
+9. `git tag -a vx.y.z -m "Release vx.y.z — <one-line summary>"`
+10. `git push origin main --tags` — tag push runs the full packaging build
+11. `git checkout dev`
+
+Full worked example in `docs/GIT_WORKFLOW.md`. `origin` (Gitea) is the
+release remote; the `github` mirror is not part of this procedure.
 
 CI (Gitea Actions, `.gitea/workflows/build-test.yml`) builds and
 tests every push by SSHing to Taurus (real Haiku hardware).

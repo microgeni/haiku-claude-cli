@@ -52,34 +52,78 @@ v{MAJOR}.{MINOR}.{PATCH}
 
 ### Creating a Release
 
+Worked example: `v1.16.0`. Substitute your own version throughout.
+
 ```bash
-# Ensure dev is clean and tested
+# 1. Ensure dev is clean and tested
 git checkout dev
-make test
+git status --short          # must be empty
+bash ci_scripts/test.sh     # functional suite
+make test-unit              # doctest binaries
 
-# ── Version sync check ──────────────────────────────────────────────────────
-# PKG_VERSION in the Makefile and kVersion in src/config.cpp MUST match.
-# If they differ the HPKG will advertise the new version but the running
-# binary will still report the old one (e.g. /version or --version).
+# 2. Bump the version.
+#    VERSION is the SINGLE SOURCE OF TRUTH. The Makefile reads it into
+#    PKG_VERSION, and passes that to the compiler as -DCCH_VERSION, which
+#    src/config.cpp assigns to kVersion. Editing VERSION is the only edit
+#    needed — do not hand-edit the Makefile or config.cpp.
+echo "1.16.0" > VERSION
+
+# 3. Retitle the changelog's [Unreleased] section to [1.16.0] - YYYY-MM-DD.
+#    version-check fails the build if VERSION has no matching section.
+$EDITOR CHANGELOG.md
+make version-check
+
+# 4. ── Version sync: CLEAN REBUILD, THEN ASK THE BINARY ──────────────────
+#    CCH_VERSION reaches the code as a -D compiler flag, so changing
+#    VERSION does NOT invalidate any object file. An incremental `make`
+#    happily relinks stale objects and produces a binary still reporting
+#    the OLD version, while the .hpkg advertises the new one. This is the
+#    single easiest way to ship a mismatched release.
 #
-# Verify they agree before tagging:
-grep 'PKG_VERSION' Makefile
-grep 'kVersion'    src/config.cpp
-# Both must show the same x.y.z string.  Update whichever is behind.
-# ────────────────────────────────────────────────────────────────────────────
+#    Do not try to verify this by grepping: `grep PKG_VERSION Makefile`
+#    prints `$(shell cat VERSION)` and `grep kVersion src/config.cpp`
+#    prints `CCH_VERSION`. Neither shows a version number. The only
+#    trustworthy check is to rebuild clean and ask the binary.
+rm -rf build build-release
+make && make gui
+./build/claude --version    # MUST print the new version
+# ────────────────────────────────────────────────────────────────────────
 
-# Merge to main
+# 5. Commit the version bump
+git add VERSION CHANGELOG.md
+git commit -m "docs: changelog for v1.16.0"
+
+# 6. Verify the optimised build, and that IT reports the new version too
+make release
+./build-release/claude --version
+
+# 7. Push dev first, so CI validates the code before main moves
+git push origin dev
+
+# 8. Merge to main and tag (--no-ff keeps the release merge visible)
 git checkout main
-git merge dev
+git merge --no-ff dev -m "Merge dev for v1.16.0"
+git tag -a v1.16.0 -m "Release v1.16.0 — <one-line summary>"
 
-# Tag the release
-git tag -a v1.0.0 -m "Release v1.0.0: AES-XTS userspace library"
-
-# Push everything
+# 9. Push. This triggers CI: a push to main builds and tests; the tag
+#    push runs the full release build WITH packaging.
 git push origin main --tags
 
-# Back to development
+# 10. Back to development
 git checkout dev
+```
+
+**Remotes.** `origin` (Gitea) is the release remote and the one CI watches.
+A second `github` remote exists as a mirror and is not part of this
+procedure — it drifts behind, and syncing it is a separate, deliberate act.
+
+**Verifying afterwards:**
+
+```bash
+git fetch origin
+git rev-list --count origin/main..main   # expect 0
+git rev-list --count origin/dev..dev     # expect 0
+git ls-remote --tags origin | grep v1.16.0
 ```
 
 ### Pre-release Tags (Optional)
