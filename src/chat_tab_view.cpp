@@ -156,10 +156,39 @@ ChatTabView::IsBusy() const
 }
 
 
+// The label shown on the tab.
+//
+// Deliberately NOT ChatSession::Label(): that is the Telegram registry's
+// label, built from a monotonic, never-reused session id so the phone's
+// "/session N" is unambiguous. As a tab label it is actively confusing —
+// close five tabs and the next one you open is "GUI session 7".
+//
+// A tab is named after its conversation, and an empty conversation is
+// simply "New chat" (browser convention). The topic arrives with the
+// first turn, and _SyncChromeToSession relabels the tab then.
 std::string
 ChatTabView::TabLabel() const
 {
-	return fSession ? fSession->Label() : std::string("Session");
+	if (fSession == nullptr) return std::string("New chat");
+
+	std::string topic = fSession->Topic();
+	if (topic.empty()) return std::string("New chat");
+
+	// Keep tabs narrow: the topic is capped at 60 characters when it is
+	// captured, which is still far too wide for a tab strip.
+	constexpr size_t kMaxTabLabel = 24;
+	// Collapse newlines so a multi-line first prompt cannot break the strip.
+	for (char& c : topic)
+		if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+	if (topic.size() > kMaxTabLabel) {
+		topic.resize(kMaxTabLabel);
+		// Do not cut inside a UTF-8 sequence: back off to a lead byte.
+		while (!topic.empty()
+		       && (static_cast<unsigned char>(topic.back()) & 0xC0) == 0x80)
+			topic.pop_back();
+		topic += "\xE2\x80\xA6";   // …
+	}
+	return topic;
 }
 
 

@@ -90,9 +90,14 @@ public:
 	// join all workers on window close).
 	ChatTabView* TabAt(int32 index) const;
 
-	// Relabel the front tab (its conversation topic changed). Wraps the
-	// protected Container() so ChatWindow need not reach into GTabView.
-	void SetFrontTabLabel(const char* label);
+	// Re-derive every tab's label from its OWN session.
+	//
+	// Deliberately not "set the front tab's label to this string": the
+	// caller would have to work out the front tab separately, and the
+	// selected GTab and the card view's visible item can disagree while a
+	// tab is being added or removed. Pairing each GTab with its own view
+	// through fTabViews makes a mismatch impossible.
+	void RefreshTabLabels();
 
 	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
 	void SelectTabAt(int32 index);

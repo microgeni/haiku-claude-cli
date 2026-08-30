@@ -300,13 +300,20 @@ ClaudeTabView::CountTabs() const
 
 
 void
-ClaudeTabView::SetFrontTabLabel(const char* label)
+ClaudeTabView::RefreshTabLabels()
 {
-	if (label == nullptr || Container() == nullptr) return;
-	GTab* const tab = Container()->SelectedTab();
-	if (tab == nullptr) return;
-	if (std::string(label) != std::string(tab->Label().String()))
-		tab->SetLabel(label);
+	if (Container() == nullptr) return;
+	for (int32 i = 0; i < Container()->CountTabs(); ++i) {
+		GTab* const tab = Container()->TabAt(i);
+		if (tab == nullptr) continue;
+		// Each tab is labelled from the view it actually owns, so a tab can
+		// never end up wearing another conversation's name.
+		auto it = fTabViews.find(tab);
+		if (it == fTabViews.end() || it->second == nullptr) continue;
+		const std::string label = it->second->TabLabel();
+		if (label != std::string(tab->Label().String()))
+			tab->SetLabel(label.c_str());
+	}
 }
 
 
@@ -608,7 +615,7 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	ChatTabView* firstTab = new ChatTabView(fStyler);
 	firstTab->AdoptSession(std::move(session));
 	fTabView = new ClaudeTabView("tabs", this);
-	fTabView->AddTab("Chat", firstTab);
+	fTabView->AddTab(firstTab->TabLabel().c_str(), firstTab);
 
 	// ── Model picker ─────────────────────────────────────────────────────────
 	fModelMenu  = new BPopUpMenu(_Session()->Model().c_str());
@@ -1500,9 +1507,9 @@ void ChatWindow::_SyncChromeToSession()
 
 	_UpdateTitle();
 
-	// Keep the tab's label in step with its conversation topic.
-	if (fTabView != nullptr && _Tab() != nullptr)
-		fTabView->SetFrontTabLabel(_Tab()->TabLabel().c_str());
+	// Keep every tab's label in step with its own conversation topic.
+	if (fTabView != nullptr)
+		fTabView->RefreshTabLabels();
 
 	// Re-assert the app-wide default on whichever session is in front. One
 	// tab today; in phase 3 this is what gives a newly created or switched-to
@@ -1625,15 +1632,18 @@ void ChatWindow::_NewTab()
 	ChatTabView* tab = new ChatTabView(fStyler);
 	tab->AdoptSession(std::move(session));
 
+	// Register BEFORE the tab is added: anything derived from the session
+	// on the way in should see a fully-formed session, not one whose
+	// registry id is still 0.
+	if (tab->Session() != nullptr)
+		tab->Session()->Register();
+
 	// AddTab attaches the view, which is where the session's sink target
 	// becomes this tab (ChatTabView::AttachedToWindow) — so the new tab
 	// streams into itself, not into whichever tab was in front.
 	GTab* gtab = fTabView->AddTab(tab->TabLabel().c_str(), tab);
 	if (gtab != nullptr)
 		fTabView->SelectTab(gtab);
-
-	if (tab->Session() != nullptr)
-		tab->Session()->Register();
 	_SyncChromeToSession();
 	tab->FocusInput();
 }
