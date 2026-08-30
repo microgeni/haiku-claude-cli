@@ -214,6 +214,17 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 	}
 	_UpdateTabBarVisibility();
 
+	// Never leave the card view with nothing showing. GTabView::SelectTab
+	// only touches the card when IndexOfTab() is valid, and
+	// DestroyTabAndView finishes with SelectTab(Container()->SelectedTab()),
+	// which is null whenever the removed tab was not the selected one (or
+	// the container has no selection left). The card layout then keeps no
+	// visible item: the window shows an empty pane, and FrontTab() — and so
+	// _Session() — returns null, which is what made a following Cmd-T
+	// misbehave. Re-select explicitly rather than trusting the fallthrough.
+	if (CountTabs() > 0 && FrontTab() == nullptr)
+		SelectTabAt(0);
+
 	// Last tab closed: the window goes with it, matching WebPositive and
 	// Terminal (docs/TABS_PLAN.md §9.2). Posted rather than called — we are
 	// inside GTabView's teardown of this very tab, and quitting the looper
@@ -1620,13 +1631,26 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 // later project-directory change would silently redirect.
 void ChatWindow::_NewTab()
 {
-	ChatSession* const current = _Session();
-	if (current == nullptr || fTabView == nullptr) return;
+	if (fTabView == nullptr) return;
 
-	auto session = std::make_unique<ChatSession>(
-		current->Auth(), current->Model(), current->MaxTokens(),
-		current->SystemPrompt(), current->EffectiveWorkingDir());
-	session->SetNotifyMinSeconds(current->NotifyMinSeconds());
+	// Inherit from the front tab when there is one. There may not be: if
+	// the card view has lost its visible item there is no front tab to copy
+	// from, and refusing to open a tab at that point would leave the window
+	// stuck. Fall back to this window's own defaults instead.
+	ChatSession* const current = _Session();
+
+	std::unique_ptr<ChatSession> session;
+	if (current != nullptr) {
+		session = std::make_unique<ChatSession>(
+			current->Auth(), current->Model(), current->MaxTokens(),
+			current->SystemPrompt(), current->EffectiveWorkingDir());
+		session->SetNotifyMinSeconds(current->NotifyMinSeconds());
+	} else {
+		const config::Config cfg = config::Load();
+		session = std::make_unique<ChatSession>(
+			config::ResolveAuth(), cfg.model, cfg.max_tokens,
+			cfg.system, fProjectDir);
+	}
 	session->SetProjectDir(fProjectDir);
 
 	ChatTabView* tab = new ChatTabView(fStyler);
