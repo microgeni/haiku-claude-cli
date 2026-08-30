@@ -15,6 +15,7 @@
 #include "session_store.h"
 #include "tee_sink.h"
 #include "telegram.h"
+#include "tools.h"
 
 // Cancellation flag shared with the API layer. Still process-global:
 // de-globalising it into a per-session atomic is phase 2 of the plan
@@ -274,6 +275,9 @@ ChatSession::_Spawn()
 	const std::string  systemPrompt = config::ComposeSystem(fSystemPrompt,
 	                                                        fWorkingDir);
 	const BMessenger   target       = Target();
+	// Captured by value so the worker's tool sandbox is this session's
+	// working directory even if the user edits the setting mid-turn.
+	const std::string  workingDir   = fWorkingDir;
 
 	fSink = new gui::GuiSink(target);
 	gui::GuiSink* sink = fSink;
@@ -292,7 +296,13 @@ ChatSession::_Spawn()
 	// touch it until after Join() in the MSG_WORKER_DONE handler, so there
 	// is no data race.
 	fWorker = std::thread([this, auth, model, maxTokens, systemPrompt, sink,
-	                       remote, promptText, target]() {
+	                       remote, promptText, target, workingDir]() {
+		// Anchor tool execution to THIS session's working directory. The
+		// context is thread-local, so two tabs running turns at once each
+		// get their own sandbox root instead of sharing the process cwd
+		// (docs/TABS_PLAN.md §4).
+		tools::ScopedContext toolContext({workingDir});
+
 		// With no remote, the active sink is just the GuiSink. With remote
 		// active, tee the GuiSink and a TelegramSink so the turn appears on
 		// both surfaces. AcquireTurn() serialises against the remote poll

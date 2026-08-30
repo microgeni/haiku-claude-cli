@@ -17,6 +17,53 @@ struct ToolResult {
 	bool        is_error = false;
 };
 
+// ── Per-session execution context ────────────────────────────────────────
+// Tool execution used to be anchored to the process working directory,
+// which made a per-session working directory impossible: two tabs with
+// different workdirs would share one sandbox root. It was also wrong on
+// its own terms — the GUI never chdir()s, so it told the model
+// "Working directory: X" (config::ComposeSystem) while relative paths in
+// Write/Edit/Glob resolved against wherever the app happened to be
+// launched from.
+//
+// The context is installed by whoever drives a turn, on the thread that
+// will run the tools (ChatSession's worker for the GUI, main() for the
+// CLI), and is read by the tool handlers. It is thread-local, so two
+// sessions running turns concurrently cannot see each other's.
+struct Context {
+	// Sandbox root, and the base that relative paths resolve against.
+	// Empty means "use the process working directory" — which is what
+	// the CLI wants, since it chdir()s into the project at startup.
+	std::string workingDir;
+};
+
+// Installs a context for the calling thread for its lifetime, restoring
+// the previous one on destruction (so nested turns / sub-agents nest).
+class ScopedContext {
+public:
+	explicit ScopedContext(Context ctx);
+	~ScopedContext();
+	ScopedContext(const ScopedContext&)            = delete;
+	ScopedContext& operator=(const ScopedContext&) = delete;
+
+private:
+	Context        fOwned;
+	const Context* fPrev = nullptr;
+};
+
+// The calling thread's context. A default-constructed one when none is
+// installed, which reproduces the historical process-cwd behaviour.
+const Context& CurrentContext();
+
+// The calling thread's sandbox root: CurrentContext().workingDir, or the
+// process working directory when that is empty.
+std::string RootDir();
+
+// Resolve a tool-supplied path against RootDir(). Absolute paths are
+// returned unchanged; relative paths are anchored to the root instead of
+// to the process cwd.
+std::string ResolvePath(const std::string& path);
+
 // JSON array of tool Definitions to send as the request's `tools`
 // parameter. Safe to call any number of times.
 json Definitions();

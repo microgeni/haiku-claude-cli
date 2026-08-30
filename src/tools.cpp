@@ -30,6 +30,62 @@ extern volatile sig_atomic_t g_interrupted;
 
 namespace tools {
 
+// ── Per-session execution context ───────────────────────────────────────────
+// Thread-local so two sessions running turns on their own worker threads
+// cannot see each other's sandbox root. See tools.h for the rationale.
+namespace {
+thread_local const Context* tl_context = nullptr;
+const Context kDefaultContext {};
+}  // namespace
+
+ScopedContext::ScopedContext(Context ctx)
+{
+	// The context outlives the guard by living in the guard: callers build
+	// one inline at the top of a turn and let it own the strings.
+	fOwned  = std::move(ctx);
+	fPrev   = tl_context;
+	tl_context = &fOwned;
+}
+
+ScopedContext::~ScopedContext()
+{
+	tl_context = fPrev;
+}
+
+const Context& CurrentContext()
+{
+	return tl_context != nullptr ? *tl_context : kDefaultContext;
+}
+
+// The sandbox root for this thread. Falls back to the process working
+// directory, which is what the CLI wants (it chdir()s into the project).
+// Never returns a trailing slash, so prefix comparisons in
+// path_inside_root() are exact.
+std::string RootDir()
+{
+	std::string root = CurrentContext().workingDir;
+	if (root.empty()) {
+		char buf[4096];
+		if (!getcwd(buf, sizeof(buf))) return std::string();
+		root = buf;
+	}
+	while (root.size() > 1 && root.back() == '/')
+		root.pop_back();
+	return root;
+}
+
+// Anchor a tool-supplied path to the sandbox root. Absolute paths are
+// returned as-is (path_inside_root then decides whether they are allowed);
+// relative paths resolve against the root rather than the process cwd,
+// which is the whole point of a per-session working directory.
+std::string ResolvePath(const std::string& path)
+{
+	if (path.empty() || path[0] == '/') return path;
+	const std::string root = RootDir();
+	if (root.empty()) return path;
+	return root + "/" + path;
+}
+
 namespace {
 
 // ── Large tool output: spill to disk instead of discarding ──────────
@@ -107,10 +163,13 @@ std::string CapOutput(const std::string& tool, std::string output) {
 }
 
 ToolResult run_read(const json& input) {
-	const std::string path = input.value("path", std::string{});
-	if (path.empty()) {
+	const std::string rawPath = input.value("path", std::string{});
+	if (rawPath.empty()) {
 		return {"error: Read requires a `path` argument", true};
 	}
+	// Relative paths resolve against the session's working directory, not
+	// the process cwd.
+	const std::string path = ResolvePath(rawPath);
 
 	std::ifstream f(path);
 	if (!f.is_open()) {
@@ -144,19 +203,22 @@ ToolResult run_read(const json& input) {
 	return {out.str(), false};
 }
 
-bool path_inside_cwd(const std::string& path) {
-	char buf[4096];
-	if (!getcwd(buf, sizeof(buf))) return false;
+// True when `path` lands inside the calling thread's sandbox root. Relative
+// paths are resolved against that root first, so they are inside it by
+// construction — which is only true now that ResolvePath anchors them there
+// rather than leaving them to the process cwd.
+bool path_inside_root(const std::string& path) {
 	if (path.empty()) return false;
-	if (path[0] == '/') {
-		const std::string cwd(buf);
-		return path.compare(0, cwd.size(), cwd) == 0;
-	}
-	return true; // relative paths are always inside cwd
+	const std::string root = RootDir();
+	if (root.empty()) return false;
+	const std::string full = ResolvePath(path);
+	if (full.compare(0, root.size(), root) != 0) return false;
+	// Prefix match alone would let "/rootevil" pass for root "/root".
+	return full.size() == root.size() || full[root.size()] == '/';
 }
 
 ToolResult run_write(const json& input) {
-	const std::string path = input.value("path", std::string{});
+	const std::string path = ResolvePath(input.value("path", std::string{}));
 	if (path.empty()) {
 		return {"error: Write requires a `path` argument", true};
 	}
@@ -327,7 +389,7 @@ std::string preview_write(const json& input) {
 		label = "Create file  (" + std::to_string(content.size()) + " bytes, "
 		      + std::to_string(nlines) + " lines)";
 	}
-	if (!path_inside_cwd(path)) {
+	if (!path_inside_root(path)) {
 		warning = "This will write outside the working directory";
 	}
 
@@ -356,7 +418,7 @@ size_t count_occurrences(const std::string& haystack, const std::string& needle)
 }
 
 ToolResult run_edit(const json& input) {
-	const std::string path  = input.value("path",       std::string{});
+	const std::string path  = ResolvePath(input.value("path",       std::string{}));
 	const std::string old_s = input.value("old_string", std::string{});
 	const std::string new_s = input.value("new_string", std::string{});
 	const bool replace_all  = input.value("replace_all", false);
@@ -509,7 +571,7 @@ std::string preview_edit(const json& input) {
 
 	// Warning for outside-cwd edits.
 	std::string warning;
-	if (!path_inside_cwd(path)) {
+	if (!path_inside_root(path)) {
 		warning = "This will modify outside the working directory";
 	}
 	if (count > 1) {
@@ -746,6 +808,10 @@ ToolResult run_bash(const json& input) {
 		return {std::string("error: pipe() failed: ") + std::strerror(errno), true};
 	}
 
+	// Resolved before fork(): RootDir() allocates, and only async-signal-safe
+	// calls are legal in the child of a multi-threaded process.
+	const std::string root = RootDir();
+
 	const pid_t pid = fork();
 	if (pid < 0) {
 		close(pipefd[0]);
@@ -760,6 +826,10 @@ ToolResult run_bash(const json& input) {
 		// Redirect stdin to /dev/null so the child cannot read from
 		// or corrupt the parent's terminal — which could cause the
 		// REPL to see a spurious EOF and exit after the turn.
+		// Run in the session's working directory. Failing closed matters:
+		// silently running a command in the wrong tree is worse than an
+		// error the model can see and correct.
+		if (!root.empty() && chdir(root.c_str()) != 0) _exit(126);
 		const int devnull = ::open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			dup2(devnull, STDIN_FILENO);
@@ -857,8 +927,12 @@ ToolResult run_glob(const json& input) {
 		return {"error: Glob requires a `pattern` argument", true};
 	}
 
+	// Anchor a relative pattern to the session root (glob() itself would
+	// resolve it against the process cwd).
+	const std::string rooted = ResolvePath(pattern);
+
 	glob_t results {};
-	const int rc = glob(pattern.c_str(), GLOB_NOSORT, nullptr, &results);
+	const int rc = glob(rooted.c_str(), GLOB_NOSORT, nullptr, &results);
 	if (rc == GLOB_NOMATCH) {
 		globfree(&results);
 		return {"(no matches for " + pattern + ")", false};
@@ -888,10 +962,23 @@ ToolResult run_glob(const json& input) {
 	std::sort(entries.begin(), entries.end(),
 			  [](const Entry& a, const Entry& b) { return a.mtime > b.mtime; });
 
+	// Report paths in the same shape the caller asked in: a relative pattern
+	// gets relative results (unchanged CLI behaviour), an absolute pattern
+	// gets absolute ones. Only the anchoring changed, not the output.
+	std::string strip;
+	if (!pattern.empty() && pattern[0] != '/') {
+		const std::string root = RootDir();
+		if (!root.empty()) strip = root + "/";
+	}
+
 	std::ostringstream out;
 	for (size_t i = 0; i < entries.size(); ++i) {
 		if (i > 0) out << '\n';
-		out << entries[i].path;
+		const std::string& full = entries[i].path;
+		if (!strip.empty() && full.compare(0, strip.size(), strip) == 0)
+			out << full.substr(strip.size());
+		else
+			out << full;
 	}
 	return {out.str(), false};
 }
@@ -922,6 +1009,10 @@ ToolResult run_grep(const json& input) {
 		return {std::string("error: pipe() failed: ") + std::strerror(errno), true};
 	}
 
+	// Resolved before fork(): RootDir() allocates, and only async-signal-safe
+	// calls are legal in the child of a multi-threaded process.
+	const std::string root = RootDir();
+
 	const pid_t pid = fork();
 	if (pid < 0) {
 		close(pipefd[0]);
@@ -933,6 +1024,10 @@ ToolResult run_grep(const json& input) {
 		setsid(); // own process group so kill(-pid, ...) reaches it
 		// Redirect stdin to /dev/null — grep reads stdin only when no
 		// files are given; this also prevents tty inheritance.
+		// Run in the session's working directory. Failing closed matters:
+		// silently running a command in the wrong tree is worse than an
+		// error the model can see and correct.
+		if (!root.empty() && chdir(root.c_str()) != 0) _exit(126);
 		const int devnull = ::open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			dup2(devnull, STDIN_FILENO);
@@ -1264,6 +1359,10 @@ ToolResult exec_capture(const char* const argv[]) {
 	if (pipe(pipefd) != 0) {
 		return {std::string("error: pipe() failed: ") + std::strerror(errno), true};
 	}
+	// Resolved before fork(): RootDir() allocates, and only async-signal-safe
+	// calls are legal in the child of a multi-threaded process.
+	const std::string root = RootDir();
+
 	const pid_t pid = fork();
 	if (pid < 0) {
 		close(pipefd[0]); close(pipefd[1]);
@@ -1273,6 +1372,10 @@ ToolResult exec_capture(const char* const argv[]) {
 		setsid(); // own process group so we can kill descendants
 		// Redirect stdin to /dev/null — prevents child from inheriting
 		// the parent's terminal and potentially corrupting tty state.
+		// Run in the session's working directory. Failing closed matters:
+		// silently running a command in the wrong tree is worse than an
+		// error the model can see and correct.
+		if (!root.empty() && chdir(root.c_str()) != 0) _exit(126);
 		const int devnull = ::open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			dup2(devnull, STDIN_FILENO);

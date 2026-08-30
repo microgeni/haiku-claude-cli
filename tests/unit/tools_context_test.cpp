@@ -1,0 +1,165 @@
+// tools_context_test.cpp — the per-session tool sandbox (docs/TABS_PLAN.md §4).
+//
+// Before this, tool execution was anchored to the *process* working
+// directory: relative paths resolved against wherever the app was launched,
+// no matter what the session's working directory said. In the GUI (which
+// never chdir()s) that meant the system prompt told Claude one directory
+// while Write/Edit/Glob used another, and two tabs could never have
+// different roots.
+//
+// These tests pin the contract: with a ScopedContext installed, relative
+// paths resolve under that root, and forked tools (Bash) run there too.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "tools.h"
+
+namespace {
+
+// A unique temporary directory to act as a session root.
+std::string MakeTempRoot()
+{
+	char tmpl[] = "/tmp/claude_toolctx_XXXXXX";
+	const char* dir = mkdtemp(tmpl);
+	REQUIRE(dir != nullptr);
+	return std::string(dir);
+}
+
+bool Exists(const std::string& path)
+{
+	struct stat st {};
+	return stat(path.c_str(), &st) == 0;
+}
+
+std::string ReadAll(const std::string& path)
+{
+	std::ifstream f(path);
+	return std::string((std::istreambuf_iterator<char>(f)),
+	                    std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+
+TEST_CASE("no context installed keeps the historical process-cwd behaviour")
+{
+	char buf[4096];
+	REQUIRE(getcwd(buf, sizeof(buf)) != nullptr);
+	CHECK(tools::RootDir() == std::string(buf));
+	// A relative path is anchored to the cwd, which is where it would have
+	// resolved anyway — so the CLI is unaffected by the change.
+	CHECK(tools::ResolvePath("src/tools.cpp")
+	      == std::string(buf) + "/src/tools.cpp");
+	// Absolute paths are never rewritten.
+	CHECK(tools::ResolvePath("/boot/home/x") == "/boot/home/x");
+}
+
+
+TEST_CASE("a scoped context redirects relative paths to the session root")
+{
+	const std::string root = MakeTempRoot();
+	{
+		tools::ScopedContext ctx({root});
+		CHECK(tools::RootDir() == root);
+		CHECK(tools::ResolvePath("notes.txt") == root + "/notes.txt");
+		CHECK(tools::ResolvePath("a/b/c.txt") == root + "/a/b/c.txt");
+	}
+	// Restored on scope exit, so nested turns and sub-agents nest cleanly.
+	CHECK(tools::RootDir() != root);
+}
+
+
+TEST_CASE("contexts nest and restore the previous root")
+{
+	const std::string outer = MakeTempRoot();
+	const std::string inner = MakeTempRoot();
+	tools::ScopedContext a({outer});
+	CHECK(tools::RootDir() == outer);
+	{
+		tools::ScopedContext b({inner});
+		CHECK(tools::RootDir() == inner);
+	}
+	CHECK(tools::RootDir() == outer);
+}
+
+
+TEST_CASE("Write with a relative path lands under the session root")
+{
+	const std::string root = MakeTempRoot();
+	tools::ScopedContext ctx({root});
+
+	tools::json in;
+	in["path"]    = "sub/dir/hello.txt";
+	in["content"] = "under the root\n";
+	const tools::ToolResult r = tools::Run("Write", in);
+	CHECK_FALSE(r.is_error);
+
+	// It must be under the session root...
+	CHECK(Exists(root + "/sub/dir/hello.txt"));
+	CHECK(ReadAll(root + "/sub/dir/hello.txt") == "under the root\n");
+
+	// ...and NOT under the process cwd, which is the bug this fixes.
+	char buf[4096];
+	REQUIRE(getcwd(buf, sizeof(buf)) != nullptr);
+	CHECK_FALSE(Exists(std::string(buf) + "/sub/dir/hello.txt"));
+}
+
+
+TEST_CASE("Read resolves relative paths against the session root")
+{
+	const std::string root = MakeTempRoot();
+	{
+		std::ofstream f(root + "/readme.txt");
+		f << "line one\nline two\n";
+	}
+	tools::ScopedContext ctx({root});
+
+	tools::json in;
+	in["path"] = "readme.txt";
+	const tools::ToolResult r = tools::Run("Read", in);
+	CHECK_FALSE(r.is_error);
+	CHECK(r.content.find("line one") != std::string::npos);
+}
+
+
+TEST_CASE("Bash runs in the session root, not the process cwd")
+{
+	const std::string root = MakeTempRoot();
+	tools::ScopedContext ctx({root});
+
+	tools::json in;
+	in["command"] = "pwd";
+	const tools::ToolResult r = tools::Run("Bash", in);
+	CHECK_FALSE(r.is_error);
+	// mkdtemp may hand back a symlinked path (/tmp -> /boot/system/cache/tmp
+	// on Haiku), so compare on the trailing component rather than the whole
+	// string.
+	const std::string leaf = root.substr(root.rfind('/'));
+	CHECK(r.content.find(leaf) != std::string::npos);
+}
+
+
+TEST_CASE("Glob keeps relative results relative")
+{
+	const std::string root = MakeTempRoot();
+	{
+		std::ofstream a(root + "/one.cpp"); a << "x";
+		std::ofstream b(root + "/two.cpp"); b << "y";
+	}
+	tools::ScopedContext ctx({root});
+
+	tools::json in;
+	in["pattern"] = "*.cpp";
+	const tools::ToolResult r = tools::Run("Glob", in);
+	CHECK_FALSE(r.is_error);
+	// Matched under the root, but reported in the shape the caller asked in.
+	CHECK(r.content.find("one.cpp") != std::string::npos);
+	CHECK(r.content.find(root) == std::string::npos);
+}

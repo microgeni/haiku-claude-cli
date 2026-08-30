@@ -552,12 +552,21 @@ $(UNIT_BUILDDIR)/workflow_test: tests/unit/workflow_test.cpp \
 	    tests/unit/workflow_test.cpp src/workflow.cpp src/markov.cpp \
 	    src/paths.cpp
 
+# tools context / sandbox test — tools.cpp is not a pure TU (curl, mcp,
+# skills, tui), so this links against the CLI object set minus main.o.
+TOOLS_TEST_OBJS := $(filter-out $(BUILDDIR)/main.o,$(OBJS))
+$(UNIT_BUILDDIR)/tools_context_test: tests/unit/tools_context_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/tools_context_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \
              $(UNIT_BUILDDIR)/markov_test \
-             $(UNIT_BUILDDIR)/workflow_test
+             $(UNIT_BUILDDIR)/workflow_test \
+             $(UNIT_BUILDDIR)/tools_context_test
 
 test-unit: $(UNIT_BINS)
 	@echo "=== unit tests ==="
