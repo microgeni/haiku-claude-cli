@@ -1,0 +1,193 @@
+#ifndef HAIKU_CLAUDE_CLI_CHAT_TAB_VIEW_H
+#define HAIKU_CLAUDE_CLI_CHAT_TAB_VIEW_H
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <Button.h>
+#include <GroupView.h>
+#include <MessageRunner.h>
+#include <ScrollView.h>
+#include <StringView.h>
+#include <TextControl.h>
+#include <TextView.h>
+#include <View.h>
+
+#include <nlohmann/json.hpp>
+
+#include "chat_session.h"
+#include "code_styler.h"
+#include "gui_sink.h"
+#include "gui_views.h"
+#include "md_renderer.h"
+
+class BSplitView;
+class ChatWindow;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ChatTabView — the contents of one tab: everything between the menu bar and
+// the bottom of the window.
+//
+//   ┌──────────────────────────────────┐
+//   │  [output BTextView + scrollbar]  │   ← transcript
+//   ├──────────────────────────────────┤
+//   │  [spinner strip]  [↓ jump]       │
+//   ├──────────────────────────────────┤
+//   │  [token bar 14px]                │
+//   ├──────────────────────────────────┤
+//   │  [find bar — hidden by default]  │
+//   ├──────────────────────────────────┤
+//   │  [input BTextView]  [Send/Stop]  │
+//   └──────────────────────────────────┘
+//
+// This is the "view" half of the old ChatWindow. Critically it is a BHandler,
+// so a session's GuiSink targets BMessenger(tabView) rather than the window:
+// a background tab keeps streaming into its own transcript, and no routing
+// logic is needed to work out which tab a chunk belongs to.
+//
+// MessageReceived here handles the streaming protocol (MSG_CHUNK, MSG_TOOL_*,
+// MSG_ASK_PERM, MSG_WORKER_DONE, …) and the per-tab UI commands (send,
+// cancel, find, zoom). Window chrome — menus, settings, session browser,
+// export panels — stays in ChatWindow and is forwarded to the front tab.
+//
+// Ownership: the tab view owns its ChatSession, so both travel together when
+// a tab is moved between windows. The GTabView owns the tab view itself (as a
+// card in its BCardView) and deletes it on tab close.
+// ─────────────────────────────────────────────────────────────────────────────
+class ChatTabView : public BView {
+public:
+	explicit ChatTabView(std::unique_ptr<ChatSession> session,
+	                     styling::CodeStyler* styler);
+	~ChatTabView() override;
+
+	void AttachedToWindow() override;
+	void MessageReceived(BMessage* msg) override;
+	void FrameResized(float w, float h) override;
+
+	ChatSession* Session() const { return fSession.get(); }
+
+	// Label shown on the GTab; derived from the session topic.
+	std::string TabLabel() const;
+
+	// True while a turn is streaming — the window consults this before
+	// closing a tab or the window (docs/TABS_PLAN.md §9.2).
+	bool IsBusy() const;
+
+	// Cancel + join the worker. MUST complete before this view is
+	// destroyed, or the worker streams into a dead handler.
+	void Shutdown();
+
+	// ── Commands forwarded from the window (menu items / shortcuts) ──────
+	void SendTurn();
+	void CancelTurn();
+	void ClearOutput();
+	void ToggleFindBar();
+	void FindNext(bool forward);
+	void Zoom(int delta);              // +1 in, -1 out, 0 reset
+	float ZoomFactor() const { return fZoomFactor; }
+	void  SetZoomFactor(float z);
+	void ToggleInput();
+	void ScrollToBottom();
+	void InsertFileContent(const std::string& path);
+	void ExportTranscript(const std::string& path);
+	void LoadSession(const std::string& path);
+	void ShowMarkdownDemo();
+	void LaunchCompact();
+	void LaunchLearn();
+	void RunSkill(const std::string& name);
+	void AppendRemoteTurn(const BMessage* msg);   // MSG_REMOTE_APPEND
+
+	// Push the session's model pricing into the token bar.
+	void UpdateTokenBarPrice();
+
+private:
+	void _BuildLayout();
+
+	// ── Output helpers ───────────────────────────────────────────────────
+	void _AppendText(const std::string& text);
+	void _AppendToolLine(const std::string& text);
+	void _ProcessChunk(const std::string& chunk);
+	void _FlushCodeBlock();
+	bool _IsNearBottom() const;
+	void _DismissWelcome();
+	void _ApplyZoom();
+	void _RepositionOverlays();
+
+	// ── Turn lifecycle ───────────────────────────────────────────────────
+	void _HandlePermRequest(BMessage* msg);
+	void _HandleChoiceRequest(BMessage* msg);
+	void _OnWorkerDone();
+	void _SetBusy(bool busy);
+
+	// ── Inline thinking spinner ──────────────────────────────────────────
+	void _SpinnerStart();
+	void _SpinnerTick();
+	void _SpinnerStop();
+
+	// Ask the window to refresh chrome that depends on session state
+	// (title, tab label). Sent rather than called so the tab never holds
+	// a ChatWindow* — which keeps detach simple.
+	void _NotifyWindowStateChanged();
+
+	// ── Owned model ──────────────────────────────────────────────────────
+	std::unique_ptr<ChatSession> fSession;
+
+	// ── Widgets (all owned by the view hierarchy) ────────────────────────
+	BTextView*      fOutput      = nullptr;
+	WelcomeView*    fWelcome     = nullptr;
+	BScrollView*    fScroll      = nullptr;
+	BButton*        fJumpBtn     = nullptr;
+	TokenBar*       fTokenBar    = nullptr;
+	InputView*      fInput       = nullptr;
+	BScrollView*    fInputScroll = nullptr;
+	InputContainer* fInputHost   = nullptr;
+	BButton*        fSend        = nullptr;
+	BButton*        fStop        = nullptr;
+	BButton*        fClearBtn    = nullptr;
+	BGroupView*     fInputPane   = nullptr;
+	BGroupView*     fInputBar    = nullptr;
+	BSplitView*     fVSplit      = nullptr;
+
+	// ── Find bar ─────────────────────────────────────────────────────────
+	BView*         fFindBar        = nullptr;
+	BTextControl*  fFindField      = nullptr;
+	BStringView*   fFindStatus     = nullptr;
+	int32          fFindMatchStart = -1;
+
+	// ── Font zoom ────────────────────────────────────────────────────────
+	float          fZoomFactor  = 1.0f;
+	float          fAppliedZoom = 1.0f;
+
+	// ── Code-block streaming state ───────────────────────────────────────
+	bool           fInCodeBlock = false;
+	std::string    fCodeLang;
+	std::string    fCodeBuffer;
+	std::string    fLineBuffer;
+
+	// ── WebFetch HTML stripping ──────────────────────────────────────────
+	bool           fInWebFetch = false;
+	bool           fInThinking = false;
+	std::string    fWebFetchBuf;
+
+	// ── Styling ──────────────────────────────────────────────────────────
+	// The styler is shared and owned by the window (one theme per app);
+	// the renderer is per-tab because it binds to this tab's fOutput.
+	styling::CodeStyler* fStyler     = nullptr;   // borrowed
+	md::MdRenderer*      fMdRenderer = nullptr;   // owned
+	std::vector<BView*>  fCodeViews;
+
+	// ── Spinner ──────────────────────────────────────────────────────────
+	BMessageRunner* fSpinnerTimer  = nullptr;
+	BStringView*    fSpinnerView   = nullptr;
+	bool            fSpinnerActive = false;
+	int             fSpinnerStep   = 0;
+	int             fSpinnerVerb   = 0;
+	bigtime_t       fSpinnerStart  = 0;
+
+	// ── Turn timing ──────────────────────────────────────────────────────
+	bigtime_t       fTurnStartTime = 0;
+	int             fToolsUsed     = 0;
+};
+
+#endif // HAIKU_CLAUDE_CLI_CHAT_TAB_VIEW_H

@@ -63,9 +63,14 @@ class GTabView : public BGroupView {
 
 			void	AddTab(GTab* tab, BView* view, int32 index = -1);
 
-	virtual void	OnTabRemoved(GTab* tab) {};
-	virtual void	OnTabAdded(GTab* tab, BView* view) {};
-	virtual void	OnTabSelected(GTab* tab) {};
+	// [claude-cli local patch] Parameter names elided in these empty
+	// default hooks: they are inline in the header, so every TU that
+	// includes it (chat_window.cpp, chat_tab_view.cpp, …) would otherwise
+	// emit -Wunused-parameter under our -Wextra build. Purely cosmetic;
+	// subclasses that override them still name their parameters.
+	virtual void	OnTabRemoved(GTab* /*tab*/) {};
+	virtual void	OnTabAdded(GTab* /*tab*/, BView* /*view*/) {};
+	virtual void	OnTabSelected(GTab* /*tab*/) {};
 
 	TabsContainer*	Container() const { return fTabsContainer; }
 			void	DestroyTabAndView(GTab* tab); //Remove and delete a tab and the view.

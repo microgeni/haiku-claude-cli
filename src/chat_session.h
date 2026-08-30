@@ -1,0 +1,223 @@
+#ifndef HAIKU_CLAUDE_CLI_CHAT_SESSION_H
+#define HAIKU_CLAUDE_CLI_CHAT_SESSION_H
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <Messenger.h>
+
+#include <nlohmann/json.hpp>
+
+#include "config.h"
+#include "gui_sink.h"
+#include "session_store.h"
+
+namespace telegram { class RemoteControl; }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ChatSession — one conversation. No BView, no window, no pixels.
+//
+// This is the "model" half of the old ChatWindow: the conversation itself,
+// the per-session settings, the token accounting, and the worker thread that
+// talks to the API. It knows how to reach its view only through fTarget, a
+// BMessenger — which is what lets a session stream into a background tab, and
+// (later) survive being moved to a different window.
+//
+// Threading contract (unchanged from the old ChatWindow, just relocated):
+//   • The worker thread is spawned by StartTurn() and mutates fWorkerMessages
+//     in place. The owning thread must not touch fWorkerMessages until
+//     Join() has returned.
+//   • Every event the worker produces is marshalled to fTarget by the
+//     GuiSink; nothing on the worker thread touches a BView.
+//   • fMessagesMutex guards fMessages against the Telegram poller thread,
+//     which snapshots history through the registry provider.
+//
+// Ownership: a ChatSession is owned by its ChatTabView (see chat_tab_view.h),
+// so the session travels with the view when a tab is moved between windows.
+// ─────────────────────────────────────────────────────────────────────────────
+class ChatSession {
+public:
+	ChatSession(const config::Auth& auth, const std::string& model,
+	            int maxTokens, const std::string& systemPrompt,
+	            const std::string& workingDir);
+	~ChatSession();
+
+	ChatSession(const ChatSession&)            = delete;
+	ChatSession& operator=(const ChatSession&) = delete;
+
+	// ── Event target ─────────────────────────────────────────────────────
+	// Where streamed events are delivered. Set by the owning ChatTabView
+	// once it is attached to a looper, and re-pointed if the tab moves to
+	// another window (phase 6). Guarded because the worker reads it.
+	void       SetTarget(const BMessenger& target);
+	BMessenger Target() const;
+
+	// ── Per-session settings ─────────────────────────────────────────────
+	// These are exactly session_store::SessionSettings plus notification
+	// preferences, so they round-trip through a .session file unchanged.
+	const std::string& Model() const          { return fModel; }
+	void  SetModel(const std::string& m)      { fModel = m; }
+	const std::string& SystemPrompt() const   { return fSystemPrompt; }
+	void  SetSystemPrompt(const std::string& s) { fSystemPrompt = s; }
+	const std::string& WorkingDir() const     { return fWorkingDir; }
+	void  SetWorkingDir(const std::string& d) { fWorkingDir = d; }
+	int   MaxTokens() const                   { return fMaxTokens; }
+	void  SetMaxTokens(int n)                 { fMaxTokens = n; }
+
+	bool  NotificationsEnabled() const        { return fNotificationsEnabled; }
+	void  SetNotificationsEnabled(bool on)    { fNotificationsEnabled = on; }
+	int   NotifyMinSeconds() const            { return fNotifyMinSec; }
+	void  SetNotifyMinSeconds(int s)          { fNotifyMinSec = s; }
+
+	session::SessionSettings Settings() const;
+	void ApplySettings(const session::SessionSettings& s);
+
+	// The model this session was constructed with (from config.json / CLI).
+	// When it differs from the built-in default the user has pinned a model,
+	// so the auto-saved GUI last-model must not override it.
+	const std::string& ConfigModel() const    { return fConfigModel; }
+
+	// ── Conversation ─────────────────────────────────────────────────────
+	// Callers that iterate or mutate must hold MessagesMutex(): the
+	// Telegram poller can snapshot concurrently.
+	nlohmann::json&       Messages()          { return fMessages; }
+	const nlohmann::json& Messages() const    { return fMessages; }
+	std::mutex&           MessagesMutex()     { return fMessagesMutex; }
+
+	int  TurnCount() const                    { return fTurnCount; }
+	const std::string& Topic() const          { return fConvTopic; }
+	void SetTopic(const std::string& t)       { fConvTopic = t; }
+
+	// A short label for the tab and for Telegram's /sessions list:
+	// the conversation topic, or "Session N" before the first turn.
+	std::string Label() const;
+
+	// ── Token accounting ─────────────────────────────────────────────────
+	int  InputTokens() const                  { return fInputTokens; }
+	int  OutputTokens() const                 { return fOutputTokens; }
+	void AddTokens(int in, int out);
+	void ResetTokens();
+
+	// ── Turn lifecycle ───────────────────────────────────────────────────
+	// StartTurn builds the outgoing messages array and spawns the worker.
+	// The three entry points differ only in how the array is composed;
+	// they share _Spawn().
+	bool IsBusy() const  { return fWorkerRunning.load(); }
+
+	void StartTurn(const std::string& userText);
+	void StartCompact();                       // summarise + replace context
+	void StartLearn(const std::string& prompt); // distil a SKILL.md
+
+	// Ask the in-flight turn to stop. Does not block; MSG_WORKER_DONE
+	// still arrives. Per-session, NOT the old process-global g_interrupted
+	// (see docs/TABS_PLAN.md §4 — de-globalising that is phase 2, so for
+	// now this still sets the global and is documented as such).
+	void Cancel();
+
+	// Join the worker and destroy the sink. Called from the tab's
+	// MSG_WORKER_DONE handler, and defensively from the destructor.
+	void Join();
+
+	// What CommitTurn() did, so the view can render the right notice
+	// without needing to know about compaction rules.
+	enum class TurnOutcome {
+		kNormal,         // history adopted from the worker (or rebuilt)
+		kCompacted,      // context replaced by the summary
+		kCompactFailed,  // compact turn failed; history left untouched
+	};
+
+	// Adopt the worker's mutated array as the canonical history, bump the
+	// turn counter, and clear the pending buffers. Called after Join().
+	TurnOutcome CommitTurn();
+
+	nlohmann::json& WorkerMessages()          { return fWorkerMessages; }
+	gui::GuiSink*   Sink() const              { return fSink; }
+
+	// Set from the MSG_TOKENS handler: true when the API call reported
+	// success, so CommitTurn() knows whether to adopt the worker's array.
+	void SetTurnCommitted(bool committed);
+	bool TurnCommitted() const                { return fTurnCommitted; }
+
+	bool CompactPending() const               { return fCompactPending; }
+	bool LearnPending() const                 { return fLearnPending; }
+	void ClearPendingFlags();
+
+	// ── Pending input for the next turn ──────────────────────────────────
+	void SetPendingUserText(const std::string& t) { fPendingUserText = t; }
+	const std::string& PendingUserText() const    { return fPendingUserText; }
+	std::string& PendingAssistantText()           { return fPendingAssistantText; }
+
+	// Images dropped for the next turn: { media_type, base64 }. Drained
+	// when the turn launches.
+	std::vector<std::pair<std::string, std::string>>& PendingImages()
+		{ return fPendingImages; }
+
+	// ── Persistence ──────────────────────────────────────────────────────
+	const std::string& SessionPath() const    { return fSessionPath; }
+	void SetSessionPath(const std::string& p) { fSessionPath = p; }
+	void Save();                               // write to BFS
+	bool Load(const std::string& path);        // restore messages + settings
+
+	// ── Remote control (Telegram) ────────────────────────────────────────
+	// The poller is owned by the window (phase 1 keeps that as-is); the
+	// session only needs a borrowed pointer so a locally typed turn can be
+	// mirrored to the phone. See docs/TABS_PLAN.md §9.5.
+	void SetRemote(telegram::RemoteControl* r) { fRemote = r; }
+
+	// Registry id used by Telegram's /sessions and by notification
+	// click-to-focus (docs/TABS_PLAN.md §6.3). Monotonic, never reused.
+	int  RegistryId() const                   { return fRegistrySessionId; }
+	void SetRegistryId(int id)                { fRegistrySessionId = id; }
+
+	// Join/leave the process-wide session registry. Register() is
+	// idempotent and must be called only after SetTarget(), since the
+	// registry appender captures the target messenger.
+	void Register();
+	void Unregister();
+
+private:
+	void _Spawn();   // shared worker launch used by all three StartX()
+
+	// ── Settings ─────────────────────────────────────────────────────────
+	config::Auth   fAuth;
+	std::string    fModel;
+	std::string    fConfigModel;
+	int            fMaxTokens;
+	std::string    fSystemPrompt;
+	std::string    fWorkingDir;
+	bool           fNotificationsEnabled = true;
+	int            fNotifyMinSec         = 5;
+
+	// ── Conversation ─────────────────────────────────────────────────────
+	nlohmann::json fMessages;
+	mutable std::mutex fMessagesMutex;
+	int            fTurnCount = 0;
+	std::string    fConvTopic;
+	std::string    fSessionPath;
+
+	int            fInputTokens  = 0;
+	int            fOutputTokens = 0;
+
+	// ── Worker ───────────────────────────────────────────────────────────
+	mutable std::mutex  fTargetMutex;
+	BMessenger          fTarget;
+	std::thread         fWorker;
+	std::atomic<bool>   fWorkerRunning { false };
+	gui::GuiSink*       fSink = nullptr;
+	nlohmann::json      fWorkerMessages;
+	std::string         fPendingUserText;
+	std::string         fPendingAssistantText;
+	std::vector<std::pair<std::string, std::string>> fPendingImages;
+	bool                fTurnCommitted  = false;
+	bool                fCompactPending = false;
+	bool                fLearnPending   = false;
+
+	telegram::RemoteControl* fRemote = nullptr;   // borrowed, may be null
+	int                      fRegistrySessionId = 0;
+};
+
+#endif // HAIKU_CLAUDE_CLI_CHAT_SESSION_H

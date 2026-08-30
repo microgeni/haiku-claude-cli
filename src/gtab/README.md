@@ -33,11 +33,11 @@ Draggable.h                  drag helper base class
 Only three translation units compile (`GTab.cpp`, `GTabView.cpp`,
 `TabsContainer.cpp`); the rest are headers.
 
-## Local patch
+## Local patches
 
-**One patch, in `GTabView` only.** The full diff is kept alongside this
-file as `local-patch.diff` (regenerate with the command below) and every
-hunk is marked in the source with `[claude-cli local patch]`.
+**Two patches, both in `GTabView` only.** The full diff is kept alongside
+this file as `local-patch.diff` (regenerate with the command below) and
+every hunk is marked in the source with `[claude-cli local patch]`.
 
 ### `SetTabBarVisible(bool)` / `IsTabBarVisible()`
 
@@ -71,6 +71,24 @@ changes. Ten legible lines here were judged safer.
 
 This patch is intended to be **offered upstream** — Genio and WP2 would
 both benefit, and if accepted the local diff disappears at the next sync.
+
+### 2. Elided parameter names in the empty `OnTab*` hooks
+
+`OnTabRemoved`, `OnTabAdded` and `OnTabSelected` have empty inline
+default bodies in the header, with named parameters. Because they are
+**in the header**, every translation unit that includes `GTabView.h`
+emits `-Wunused-parameter` under our `-Wextra` build — four warnings per
+file, in *our* code, which `-Wno-unused-parameter` on the vendored `.cpp`
+rule cannot suppress.
+
+The fix is to comment out the parameter names:
+
+```cpp
+virtual void OnTabRemoved(GTab* /*tab*/) {};
+```
+
+Purely cosmetic, no behaviour change, and subclasses that override these
+still name their parameters normally. Also upstreamable.
 
 ## Build integration
 
