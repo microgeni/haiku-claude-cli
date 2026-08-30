@@ -144,51 +144,19 @@ private:
 	void _PopulateModelMenu();
 	void _RepositionOverlays();  // floating jump-to-bottom button
 
-	// ── Output helpers ───────────────────────────────────────────────────────
-	void _AppendText(const std::string& text);
-	void _AppendToolLine(const std::string& text);
-	void _ProcessChunk(const std::string& chunk);
-	void _FlushCodeBlock();
-	void _ScrollToBottom();
-	bool _IsNearBottom() const;
-
-	// ── Turn lifecycle ───────────────────────────────────────────────────────
-	void _SendTurn();
-	void _LaunchWorker(const std::string& userText);
-	void _LaunchCompact();       // summarize + replace context, keep scrollback
-	void _LaunchLearn();         // Tools > Learn a Skill…: distil a SKILL.md
+	// ── Chrome the window still owns ─────────────────────────────────────────
+	// Everything to do with the transcript, the input box, the spinner and
+	// the turn lifecycle now lives in ChatTabView; menu items and shortcuts
+	// are forwarded to the front tab. What is left here is genuinely
+	// window-scoped.
 	void _RefreshSkillMenu();    // rebuild Tools > Skills from disk
-	void _RunSkill(const std::string& name);  // expand a skill, send as a turn
-	void _HandlePermRequest(BMessage* msg);
-	void _HandleChoiceRequest(BMessage* msg);
-	void _CancelWorker();
-	void _NewChat();
-	void _ClearOutput();
-
-	// ── Inline thinking spinner (rendered in the chat transcript) ─────────────
-	void _SpinnerStart();        // append the spinner line after "claude ▸"
-	void _SpinnerTick();         // rewrite the spinner line in place (per tick)
-	void _SpinnerStop();         // erase the spinner line (first token / done)
-
-	// ── Toolbar / UI state ───────────────────────────────────────────────────
-	void _SetBusy(bool busy);    // swap Send↔Stop, enable/disable input
 	void _UpdateTitle();         // set window title from model + state
-	void _UpdateTokenBarPrice(); // push the active model's pricing to the bar
-	void _SaveSession();         // fSession->Save() + refresh session list
-	void _LoadSession(const std::string& path); // restore a saved session
-	void _InsertFileContent(const std::string& path); // drag-drop helper
-	void _ShowMarkdownDemo();    // render a rich markdown example into the chat output
+	void _SaveSession();         // session->Save() + refresh session list
 	void _ShowDiagnostics();     // open the Help ▸ Diagnostics report window
-	void _DismissWelcome();      // hide the startup splash once a turn begins
-	void _ExportTranscript(const std::string& path); // write history as Markdown
 
-	// ── Find in conversation (Cmd-F) ──────────────────────────────────────────
-	void _ToggleFindBar();              // show/hide + focus the find field
-	void _FindNext(bool forward);       // select+scroll to next/prev match (wraps)
-
-	// ── Font zoom (Cmd +/-/0) ──────────────────────────────────────────────────
-	void _Zoom(int delta);              // delta: +1 in, -1 out, 0 reset
-	void _ApplyZoom();                  // rescale all output runs to fZoomFactor
+	// ── Tab → window notifications ────────────────────────────────────────────
+	void _SyncChromeToSession();            // MSG_TAB_STATE
+	void _OnTabTurnDone(const BMessage* msg); // MSG_TAB_TURN_DONE
 
 	// ── Session sidebar ────────────────────────────────────────────────────────
 	void _ToggleSessionList();          // show/hide the left session panel
@@ -290,11 +258,6 @@ private:
 	std::unique_ptr<telegram::RemoteControl> fRemote;
 	void _ToggleRemote();  // Tools > Remote Control: start/stop the poller
 
-	// Extract displayable plain text from an Anthropic message "content"
-	// field, which may be a bare string or an array of typed blocks. Used
-	// to render Telegram-origin turns into the transcript; non-text blocks
-	// (image, tool_use) are skipped.
-	static std::string _PlainTextFromContent(const nlohmann::json& content);
 };
 
 #endif // HAIKU_CLAUDE_CLI_CHAT_WINDOW_H

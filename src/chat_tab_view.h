@@ -98,13 +98,17 @@ public:
 	// ── Commands forwarded from the window (menu items / shortcuts) ──────
 	void SendTurn();
 	void CancelTurn();
+	void NewChat();                    // cancel + clear + reset the session
 	void ClearOutput();
 	void ToggleFindBar();
+	void CloseFindBar();
 	void FindNext(bool forward);
+	void ResetFindMatch() { fFindMatchStart = -1; }   // find-as-you-type
 	void Zoom(int delta);              // +1 in, -1 out, 0 reset
 	float ZoomFactor() const { return fZoomFactor; }
 	void  SetZoomFactor(float z);
 	void ToggleInput();
+	bool InputVisible() const;
 	void ScrollToBottom();
 	void InsertFileContent(const std::string& path);
 	void ExportTranscript(const std::string& path);
@@ -114,6 +118,21 @@ public:
 	void LaunchLearn();
 	void RunSkill(const std::string& name);
 	void AppendRemoteTurn(const BMessage* msg);   // MSG_REMOTE_APPEND
+
+	// ── Input box (the window drives these from menus and on quit) ───────
+	void   SetInputText(const std::string& text);
+	void   FocusInput();
+	size_t PromptHistoryCount() const;
+	void   ClearPromptHistory();
+	void   SavePromptHistory(const std::string& path);
+
+	// ── Status surfaces the window's menus toggle ────────────────────────
+	// The menu item and its checkmark are window chrome; the badge and the
+	// in-transcript notice are per-tab, so the window calls these.
+	void AppendNotice(const std::string& text) { _AppendToolLine(text); }
+	void SetLudicrousBadge(bool on);
+	void SetPlanBadge(bool on);
+	void SetRemoteBadge(bool on);
 
 	// Push the session's model pricing into the token bar.
 	void UpdateTokenBarPrice();
@@ -132,6 +151,7 @@ private:
 	void _RepositionOverlays();
 
 	// ── Turn lifecycle ───────────────────────────────────────────────────
+	void _LaunchWorker(const std::string& userText);
 	void _HandlePermRequest(BMessage* msg);
 	void _HandleChoiceRequest(BMessage* msg);
 	void _OnWorkerDone();
@@ -143,9 +163,14 @@ private:
 	void _SpinnerStop();
 
 	// Ask the window to refresh chrome that depends on session state
-	// (title, tab label). Sent rather than called so the tab never holds
-	// a ChatWindow* — which keeps detach simple.
+	// (title, tab label, settings dialog, model checkmark). Sent rather
+	// than called so the tab never holds a ChatWindow* — which keeps
+	// detach simple.
 	void _NotifyWindowStateChanged();
+
+	// Ask the window to persist this tab's session. The window owns the
+	// session browser that has to be refreshed alongside the write.
+	void _RequestSessionSave();
 
 	// ── Owned model ──────────────────────────────────────────────────────
 	// Null until phase 1b step 2 moves ownership here from ChatWindow.

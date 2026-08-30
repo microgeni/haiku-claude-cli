@@ -55,6 +55,16 @@ constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a 
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
+// ── Tab → window notifications (docs/TABS_PLAN.md §3) ──────────────────────
+// A ChatTabView never holds a ChatWindow*: everything window-scoped is
+// requested by posting one of these to Window(). That is what lets a tab be
+// moved to a different window without rewiring anything.
+constexpr uint32_t MSG_TAB_STATE     = 'TBST'; // session state changed: resync chrome
+constexpr uint32_t MSG_TAB_SAVE      = 'TBSV'; // persist this tab's session now
+constexpr uint32_t MSG_TAB_TURN_DONE = 'TBTD'; // turn finished; int32 "tools",
+                                               // "seconds", bool "learn",
+                                               // string "preview"
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H

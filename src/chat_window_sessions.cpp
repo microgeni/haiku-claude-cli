@@ -89,8 +89,10 @@ void ChatWindow::_LoadSelectedSession()
 	if (selCount != 1) return;
 	SessionItem* item = dynamic_cast<SessionItem*>(fSessionList->ItemAt(only));
 	if (!item) return;
-	// _LoadSession replays the conversation and sets _Session()->SessionPath().
-	_LoadSession(item->Path());
+	// LoadSession replays the conversation into the tab's transcript and
+	// sets the session path; the tab posts MSG_TAB_STATE so this window
+	// resyncs its title, settings dialog and model checkmark.
+	if (fTab) fTab->LoadSession(item->Path());
 }
 
 void ChatWindow::_DeleteSelectedSession()

@@ -220,16 +220,17 @@ grep -q "MSG_LEARN_SKILL" src/gui_messages.h \
 	&& pass || fail "learn message not defined/handled"
 
 step "LL19: the Tools menu offers Learn a Skill and it builds the shared prompt"
-# The menu item lives in the window; the prompt is composed by ChatSession
-# (ChatSession::StartLearn) since the ChatWindow split in phase 1.
+# The menu item lives in the window; the turn is launched by the tab
+# (ChatTabView::LaunchLearn) and the prompt composed by ChatSession
+# (ChatSession::StartLearn) since the ChatWindow split in phases 1a/1b.
 grep -q "Learn a Skill" src/chat_window.cpp \
 	&& grep -q "learn::BuildPrompt(request)" src/chat_session.cpp \
-	&& grep -q "StartLearn(request)" src/chat_window.cpp \
+	&& grep -q "StartLearn(request)" src/chat_tab_view.cpp \
 	&& pass || fail "Tools menu item or prompt call missing"
 
 step "LL20: blank input is distinguished from cancel (no accidental turn)"
-grep -q "modal->Go(&accepted)" src/chat_window.cpp \
-	&& grep -q "if (!accepted) return;" src/chat_window.cpp \
+grep -q "modal->Go(&accepted)" src/chat_tab_view.cpp \
+	&& grep -q "if (!accepted) return;" src/chat_tab_view.cpp \
 	&& pass || fail "cancel and blank-field are conflated"
 
 step "LL21: RenameModal::Go reads its results before Quit() frees the window"
@@ -363,7 +364,7 @@ grep -q "MSG_RUN_SKILL" src/gui_messages.h \
 	&& pass || fail "GUI skills menu not wired"
 
 step "LL30: the GUI confirms before running a shell-bearing skill"
-grep -q "skills::BodyRunsShell(name)" src/chat_window.cpp \
+grep -q "skills::BodyRunsShell(name)" src/chat_tab_view.cpp \
 	&& pass || fail "GUI runs shell-bearing skills without confirmation"
 
 # ── LL31-LL33: diagnostics reports skill visibility ─────────────────

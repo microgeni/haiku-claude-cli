@@ -97,12 +97,6 @@ namespace {
 float gui_scale() { return gui::Scale(); }
 float ScalePx(float px) { return gui::ScalePx(px); }
 
-// Base64Encode and ImageMediaType moved to image_util.{h,cpp} (pure, shared
-// with the CLI's image attachments). Thin aliases keep the existing call
-// sites in this file unchanged.
-std::string Base64Encode(const std::string& in) { return image::Base64Encode(in); }
-std::string ImageMediaType(const std::string& path) { return image::MediaTypeForPath(path); }
-
 // ChoiceModal, SessionItem, RenameModal, SessionListView, and NotifySlider
 // moved to gui_widgets.{h,cpp} — self-contained helper widgets that talk to
 // the window only via gui::MSG_* codes. Included through chat_window.h.
@@ -131,31 +125,6 @@ const char* kKnownModels[] = {
 	nullptr
 };
 
-void AppendWithColor(BTextView* view, const std::string& text, rgb_color color,
-                     float zoom = 1.0f)
-{
-	if (text.empty()) return;
-	BFont font;
-	view->GetFont(&font);
-	// Render at the current zoom so appended (non-markdown) text matches
-	// the user's chosen size immediately.
-	if (zoom > 0.0f && zoom != 1.0f)
-		font.SetSize(font.Size() * zoom);
-	text_run_array* tra = static_cast<text_run_array*>(
-		malloc(sizeof(text_run_array) + sizeof(text_run)));
-	if (!tra) {
-		view->Insert(text.c_str(), static_cast<int32>(text.size()));
-		return;
-	}
-	tra->count          = 1;
-	tra->runs[0].offset = 0;
-	tra->runs[0].font   = font;
-	tra->runs[0].color  = color;
-	const int32 start   = view->TextLength();
-	view->Insert(start, text.c_str(), static_cast<int32>(text.size()), tra);
-	free(tra);
-}
-
 } // namespace
 
 
@@ -173,29 +142,9 @@ void AppendWithColor(BTextView* view, const std::string& text, rgb_color color,
 // parent. Included through chat_window.h.
 
 
-// ===========================================================================
-// SpinnerView
-// ===========================================================================
+// The spinner vocabulary and AppendWithColor moved to chat_tab_view.cpp
+// along with the transcript rendering that used them.
 
-// CLI-style spinner vocabulary (mirrors tui.cpp): braille rotation glyphs
-// and randomized gerund verbs. Kept local to the GUI so it doesn't depend
-// on the terminal Spinner class.
-namespace {
-const char* kGuiSpinnerGlyphs[] = {
-	"\xE2\xA3\xBE", "\xE2\xA3\xBD", "\xE2\xA3\xBB", "\xE2\xA2\xBF",
-	"\xE2\xA1\xBF", "\xE2\xA0\xBF", "\xE2\xA2\xAF", "\xE2\xA3\xB7",
-};
-constexpr int kGuiGlyphCount = sizeof(kGuiSpinnerGlyphs) / sizeof(kGuiSpinnerGlyphs[0]);
-
-const char* kGuiSpinnerVerbs[] = {
-	"Thinking",  "Forming",   "Pondering", "Musing",
-	"Brewing",   "Weaving",   "Crafting",  "Conjuring",
-	"Distilling","Scheming",  "Plotting",  "Sifting",
-	"Unraveling","Cooking",   "Stewing",   "Mulling",
-	"Simmering", "Reckoning", "Percolating","Chewing",
-};
-constexpr int kGuiVerbCount = sizeof(kGuiSpinnerVerbs) / sizeof(kGuiSpinnerVerbs[0]);
-} // namespace
 
 
 // ===========================================================================
@@ -301,7 +250,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 	// Seed the token bar's cost estimate from the (possibly restored)
 	// model now that both the bar and final model are known.
-	_UpdateTokenBarPrice();
+	fTab->UpdateTokenBarPrice();
 
 	// Register this window as a live remote-control session so the phone
 	// can /sessions list it and /session N route prompts here.
@@ -677,25 +626,28 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	switch (msg->what) {
 
 	// ── User initiated actions ───────────────────────────────────────────────
+	// Menu items and shortcuts are window chrome, so they land here; the
+	// work itself is per-tab and is forwarded to the front tab. (Messages
+	// from the tab's own controls and from its session sink go straight to
+	// ChatTabView::MessageReceived and never reach this switch.)
 	case gui::MSG_SEND:
-		if (!_Session()->IsBusy()) _SendTurn();
+		if (fTab && !fTab->IsBusy()) fTab->SendTurn();
 		break;
 
 	case gui::MSG_CANCEL:
-		_CancelWorker();
+		if (fTab) fTab->CancelTurn();
 		break;
 
 	case gui::MSG_NEW_CHAT:
-		_NewChat();
+		if (fTab) fTab->NewChat();
 		break;
 
 	case gui::MSG_CLEAR_OUTPUT:
-		_ClearOutput();
+		if (fTab) fTab->ClearOutput();
 		break;
 
 	case gui::MSG_JUMP_BOTTOM:
-		_ScrollToBottom();
-		if (fTab->fJumpBtn) fTab->fJumpBtn->SetEnabled(false);
+		if (fTab) fTab->ScrollToBottom();
 		break;
 
 	case gui::MSG_SETTINGS:
@@ -731,19 +683,19 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_FIND:
-		_ToggleFindBar();
+		if (fTab) fTab->ToggleFindBar();
 		break;
 
 	case gui::MSG_ZOOM_IN:
-		_Zoom(+1);
+		if (fTab) fTab->Zoom(+1);
 		break;
 
 	case gui::MSG_ZOOM_OUT:
-		_Zoom(-1);
+		if (fTab) fTab->Zoom(-1);
 		break;
 
 	case gui::MSG_ZOOM_RESET:
-		_Zoom(0);
+		if (fTab) fTab->Zoom(0);
 		break;
 
 	case gui::MSG_TOGGLE_SESSIONS:
@@ -751,24 +703,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_TOGGLE_INPUT:
-		// Hide/show the entire bottom split item (find bar + input bar), not
-		// just the input bar inside it — otherwise the empty pane slot stays
-		// in the split and shows as a grey strip. Hiding the whole pane lets
-		// the vertical split give its space back to the chat area, so the chat
-		// fills down to the window's bottom edge.
-		if (fTab->fInputPane) {
-			if (fTab->fInputPane->IsHidden()) {
-				fTab->fInputPane->Show();
-				if (fInputItem) fInputItem->SetMarked(true);
-				if (fTab->fInput) fTab->fInput->MakeFocus(true);
-			} else {
-				fTab->fInputPane->Hide();
-				if (fInputItem) fInputItem->SetMarked(false);
-			}
-			if (fTab->fVSplit) {
-				fTab->fVSplit->InvalidateLayout(true);
-				fTab->fVSplit->Relayout();
-			}
+		// The pane belongs to the tab; the checkmark belongs to this menu.
+		if (fTab) {
+			fTab->ToggleInput();
+			if (fInputItem) fInputItem->SetMarked(fTab->InputVisible());
 		}
 		break;
 
@@ -785,23 +723,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_COMPACT:
-		_LaunchCompact();
+		if (fTab) fTab->LaunchCompact();
 		break;
 
 	case gui::MSG_LEARN_SKILL:
-		_LaunchLearn();
+		if (fTab) fTab->LaunchLearn();
 		break;
 
 	case gui::MSG_RUN_SKILL: {
 		const char* skill = nullptr;
-		if (msg->FindString("skill", &skill) == B_OK && skill && skill[0])
-			_RunSkill(skill);
+		if (fTab && msg->FindString("skill", &skill) == B_OK
+		    && skill != nullptr && skill[0])
+			fTab->RunSkill(skill);
 		break;
 	}
 
 	case gui::MSG_CLEAR_HISTORY: {
 		// Confirm before wiping persisted prompt history.
-		const size_t n = fTab->fInput ? fTab->fInput->HistoryCount() : 0;
+		const size_t n = fTab ? fTab->PromptHistoryCount() : 0;
 		if (n == 0) {
 			BAlert* none = new BAlert("Prompt History",
 				"There are no saved prompts to clear.", "OK");
@@ -817,7 +756,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 		confirm->SetShortcut(0, B_ESCAPE);
 		if (confirm->Go() == 1) {   // "Clear"
-			if (fTab->fInput) fTab->fInput->ClearHistory();
+			if (fTab) fTab->ClearPromptHistory();
 			// Remove the on-disk file so the cleared state persists.
 			BEntry(paths::GuiHistoryPath().c_str()).Remove();
 		}
@@ -825,30 +764,29 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_SESSION_NEW:
-		_NewChat();
+		if (fTab) fTab->NewChat();
 		_RefreshSessionList();
 		break;
 
 	case gui::MSG_FIND_NEXT:
-		_FindNext(true);
+		if (fTab) fTab->FindNext(true);
 		break;
 
 	case gui::MSG_FIND_LIVE:
 		// Query text changed — re-search from the top without advancing
 		// past the current match.
-		fTab->fFindMatchStart = -1;
-		_FindNext(true);
+		if (fTab) {
+			fTab->ResetFindMatch();
+			fTab->FindNext(true);
+		}
 		break;
 
 	case gui::MSG_FIND_PREV:
-		_FindNext(false);
+		if (fTab) fTab->FindNext(false);
 		break;
 
 	case gui::MSG_FIND_CLOSE:
-		if (fTab->fFindBar && !fTab->fFindBar->IsHidden()) {
-			fTab->fFindBar->Hide();
-			fTab->fInput->MakeFocus(true);
-		}
+		if (fTab) fTab->CloseFindBar();
 		break;
 
 	case gui::MSG_EXPORT: {
@@ -870,7 +808,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fExportPanel->SetButtonLabel(B_DEFAULT_BUTTON, "Export");
 		}
 		// Suggest a filename derived from the conversation topic.
-		std::string suggested = _Session()->Topic().empty() ? "transcript" : _Session()->Topic();
+		std::string suggested = _Session()->Topic().empty()
+			? std::string("transcript") : _Session()->Topic();
 		for (char& c : suggested)
 			if (c == '/' || c == ':' || c < 32) c = ' ';
 		if (suggested.size() > 60) suggested.resize(60);
@@ -889,7 +828,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			BPath dir(&dirRef);
 			if (dir.InitCheck() == B_OK) {
 				BPath full(dir.Path(), name);
-				_ExportTranscript(full.Path());
+				if (fTab) fTab->ExportTranscript(full.Path());
 			}
 		}
 		break;
@@ -967,369 +906,26 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (msg->FindString("model", &model) == B_OK && model) {
 			_Session()->SetModel(model);
 			_UpdateTitle();
-			_UpdateTokenBarPrice();
+			if (fTab) fTab->UpdateTokenBarPrice();
 		}
 		break;
 	}
 
 	// ── Spinner tick ─────────────────────────────────────────────────────────
-	case gui::MSG_TICK:
-		_SpinnerTick();
-		break;
 
 	// ── Worker → window messages ─────────────────────────────────────────────
-	case gui::MSG_CHUNK: {
-		const char* text = nullptr;
-		if (msg->FindString("text", &text) == B_OK && text) {
-			// Decide once, before inserting, whether to keep the view pinned
-			// to the bottom: only if the user was already near the bottom.
-			// If they had scrolled up to read, leave their position alone so
-			// streaming text doesn't yank (and jitter) the view back down.
-			const bool stick = _IsNearBottom();
 
-			// First real output of the turn — erase the thinking spinner.
-			_SpinnerStop();
-			// If we streamed a thinking block, separate it from the reply.
-			if (fTab->fInThinking) {
-				_AppendText("\n");
-				fTab->fInThinking = false;
-			}
-			if (fTab->fInWebFetch) {
-				fTab->fWebFetchBuf += text;
-				// If clearly not HTML after 40 chars, emit directly.
-				if (fTab->fWebFetchBuf.find("text/html") == std::string::npos &&
-				    fTab->fWebFetchBuf.find("<html")     == std::string::npos &&
-				    fTab->fWebFetchBuf.find("<HTML")     == std::string::npos &&
-				    fTab->fWebFetchBuf.size() > 40) {
-					fTab->fInWebFetch = false;
-					if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fWebFetchBuf);
-					else             _AppendText(fTab->fWebFetchBuf);
-					fTab->fWebFetchBuf.clear();
-				}
-			} else {
-				_ProcessChunk(text);
-			}
-			_Session()->PendingAssistantText() += text;
 
-			// Exactly one scroll per chunk (the renderer's own scrolling is
-			// disabled), so the view settles in a single move instead of
-			// fighting several competing ScrollToOffset() calls.
-			if (stick)
-				_ScrollToBottom();
-			else if (fTab->fJumpBtn)
-				fTab->fJumpBtn->SetEnabled(true);  // new content is below the fold
-		}
-		break;
-	}
 
-	case gui::MSG_THINKING: {
-		const char* text = nullptr;
-		if (msg->FindString("text", &text) == B_OK && text) {
-			const bool stick = _IsNearBottom();
-			_SpinnerStop();
-			// Header once per turn, then stream the reasoning dim.
-			if (!fTab->fInThinking) {
-				AppendWithColor(fTab->fOutput, "\xF0\x9F\x92\xAD thinking\xE2\x80\xA6\n",
-				                kColorToolLine, fTab->fZoomFactor);
-				fTab->fInThinking = true;
-			}
-			AppendWithColor(fTab->fOutput, text, kColorToolLine, fTab->fZoomFactor);
-			if (stick) _ScrollToBottom();
-		}
-		break;
-	}
 
-	case gui::MSG_DONE:
-		if (fTab->fInCodeBlock) { fTab->fInCodeBlock = false; _FlushCodeBlock(); }
-		// Emit a trailing partial line before flushing so it isn't lost.
-		if (!fTab->fLineBuffer.empty() && !fTab->fInCodeBlock) {
-			if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fLineBuffer);
-			else             _AppendText(fTab->fLineBuffer);
-		}
-		fTab->fLineBuffer.clear();
-		if (fTab->fMdRenderer)  fTab->fMdRenderer->Flush();
-		fTab->fInWebFetch = false;
-		fTab->fWebFetchBuf.clear();
-		break;
 
-	case gui::MSG_TOOL_START: {
-		// A tool may run before any assistant text — clear the spinner.
-		_SpinnerStop();
-		const char* name    = nullptr;
-		const char* summary = nullptr;
-		msg->FindString("name",    &name);
-		msg->FindString("summary", &summary);
-		if (name && std::string(name) == "WebFetch") {
-			fTab->fInWebFetch = true;
-			fTab->fWebFetchBuf.clear();
-		}
-		std::string line = "\n\xE2\x9A\x99 "; // ⚙
-		if (name)    { line += name;    line += ": "; }
-		if (summary) { line += summary; }
-		line += "\n";
-		_AppendToolLine(line);
-		break;
-	}
 
-	case gui::MSG_NOTICE: {
-		// Workflow nudge or similar advisory. Rendered in the tool-log
-		// style so it reads as system commentary, not assistant text.
-		// Flush any partial streamed line first so the nudge can't tear
-		// a half-rendered sentence or glue to it without a break.
-		if (fTab->fMdRenderer) fTab->fMdRenderer->Flush();
-		const char* text = nullptr;
-		if (msg->FindString("text", &text) == B_OK && text)
-			_AppendToolLine("\n" + std::string(text) + "\n");
-		break;
-	}
 
-	case gui::MSG_TOOL_DONE: {
-		const char* name = nullptr;
-		bool        ok   = true;
-		msg->FindString("name", &name);
-		msg->FindBool("ok",     &ok);
-		if (fTab->fInWebFetch) {
-			fTab->fInWebFetch = false;
-			if (!fTab->fWebFetchBuf.empty()) {
-				const std::string stripped = md::StripHtml(fTab->fWebFetchBuf);
-				if (fTab->fMdRenderer) fTab->fMdRenderer->Write(stripped + "\n");
-				else             _AppendText(stripped + "\n");
-				fTab->fWebFetchBuf.clear();
-			}
-		}
-		std::string line = ok ? "\xE2\x9C\x85 " : "\xE2\x9D\x8C "; // ✅/❌
-		if (name) line += name;
-		line += '\n';
-		_AppendToolLine(line);
-		++fTab->fToolsUsed;
-		break;
-	}
 
-	case gui::MSG_TOOL_DIFF: {
-		_SpinnerStop();
-		// Sampled before the first insert so a diff landing while the user
-		// reads further up doesn't drag them back down.
-		const bool diffStick = _IsNearBottom();
-		// Render a structured diff (from Edit/Write tools) as coloured lines.
-		// Each line in the "diff" string starts with a sigil:
-		//   '!' — header / meta line (path, ellipsis notice)
-		//   '+' — added line (green)
-		//   '-' — removed line (red)
-		//   ' ' — context line (dim grey)
-		const char* rawDiff = nullptr;
-		msg->FindString("diff", &rawDiff);
-		if (!rawDiff || !rawDiff[0]) break;
 
-		// Blank line before the diff block for visual separation.
-		AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
 
-		std::istringstream iss(rawDiff);
-		std::string line;
-		while (std::getline(iss, line)) {
-			if (line.empty()) {
-				AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
-				continue;
-			}
-			const char sigil = line[0];
-			const std::string text = line.substr(1) + "\n";
-			switch (sigil) {
-				case '!':
-					AppendWithColor(fTab->fOutput, text, kColorDiffHeader, fTab->fZoomFactor);
-					break;
-				case '+':
-					AppendWithColor(fTab->fOutput, "+ " + text, kColorDiffAdd, fTab->fZoomFactor);
-					break;
-				case '-':
-					AppendWithColor(fTab->fOutput, "- " + text, kColorDiffRemove, fTab->fZoomFactor);
-					break;
-				default: // ' ' context
-					AppendWithColor(fTab->fOutput, "  " + text, kColorToolLine, fTab->fZoomFactor);
-					break;
-			}
-		}
-		AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
-		if (diffStick) _ScrollToBottom();
-		break;
-	}
 
-	case gui::MSG_ASK_PERM:
-		_HandlePermRequest(msg);
-		break;
 
-	case gui::MSG_ASK_CHOICE:
-		_HandleChoiceRequest(msg);
-		break;
-
-	case gui::MSG_STATUS: {
-		int32 kind = 0;
-		msg->FindInt32("kind", &kind);
-		switch (static_cast<sink::StatusKind>(kind)) {
-			case sink::StatusKind::kThinking:
-				SetTitle("Claude");
-				break;
-			case sink::StatusKind::kCallingTool:
-				SetTitle("Claude");
-				break;
-			case sink::StatusKind::kIdle:
-				_UpdateTitle();
-				break;
-		}
-		break;
-	}
-
-	case gui::MSG_ERR: {
-		_SpinnerStop();
-		const char* text = nullptr;
-		if (msg->FindString("text", &text) == B_OK && text) {
-			AppendWithColor(fTab->fOutput,
-			    std::string("\n\xE2\x9A\xA0 ") + text + "\n", // ⚠
-			    kColorError, fTab->fZoomFactor);
-			// Deliberately unconditional: an error outranks the user's
-			// reading position — it should never scroll past unseen.
-			_ScrollToBottom();
-		}
-		break;
-	}
-
-	case gui::MSG_TOKENS: {
-		int32 input  = 0;
-		int32 output = 0;
-		int32 maxCtx = 0;
-		bool  ok     = true;
-		msg->FindInt32("input",  &input);
-		msg->FindInt32("output", &output);
-		msg->FindInt32("max",    &maxCtx);
-		msg->FindBool("ok",      &ok);
-		// Remember whether the turn completed cleanly so MSG_WORKER_DONE
-		// only commits the mutated history on success.
-		_Session()->SetTurnCommitted(ok);
-		_Session()->AddTokens(input, output);
-		if (fTab->fTokenBar) {
-			fTab->fTokenBar->SetTokens(_Session()->InputTokens(), maxCtx > 0 ? maxCtx : _Session()->MaxTokens());
-			fTab->fTokenBar->SetStats(_Session()->TurnCount(), _Session()->InputTokens(), _Session()->OutputTokens());
-		}
-		break;
-	}
-
-	case gui::MSG_WORKER_DONE: {
-		// Join the worker so the sink is only freed after the thread has
-		// fully exited (no use-after-free).
-		_Session()->Join();
-
-		// Stop spinner.
-		delete fTab->fSpinnerTimer;
-		fTab->fSpinnerTimer = nullptr;
-		_SpinnerStop();
-
-		// Flush any open code block.
-		if (fTab->fInCodeBlock) { fTab->fInCodeBlock = false; _FlushCodeBlock(); }
-		// Emit a final partial line (a response that didn't end in '\n')
-		// before flushing the renderer so trailing text isn't dropped.
-		if (!fTab->fLineBuffer.empty() && !fTab->fInCodeBlock) {
-			if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fLineBuffer);
-			else             _AppendText(fTab->fLineBuffer);
-		}
-		fTab->fLineBuffer.clear();
-		if (fTab->fMdRenderer)  fTab->fMdRenderer->Flush();
-		fTab->fInWebFetch = false;
-		fTab->fWebFetchBuf.clear();
-
-		// Commit the turn to history. ChatSession owns the rules (adopt the
-		// worker's array on success, rebuild from the pending text on
-		// cancellation, replace context on /compact) and reports what it
-		// did so we can render the right notice.
-		switch (_Session()->CommitTurn()) {
-			case ChatSession::TurnOutcome::kCompacted:
-				_AppendToolLine("\xE2\x9C\x93 context compacted \xE2\x80\x94 "
-					"conversation summarized; on-screen history kept\n");
-				break;
-			case ChatSession::TurnOutcome::kCompactFailed:
-				_AppendToolLine("[compact failed \xE2\x80\x94 history unchanged]\n");
-				break;
-			case ChatSession::TurnOutcome::kNormal:
-				break;
-		}
-
-		if (fTab->fTokenBar)
-			fTab->fTokenBar->SetStats(_Session()->TurnCount(), _Session()->InputTokens(), _Session()->OutputTokens());
-		_SetBusy(false);
-		_UpdateTitle();
-
-		// Streamed text is now inserted pre-scaled to the current zoom
-		// (the renderer and AppendWithColor honour fTab->fZoomFactor), so no
-		// retro-scaling is needed here.
-
-		// Auto-save session to BFS after every completed turn.
-		_SaveSession();
-
-		// A /learn turn may have written a new SKILL.md — rescan so it
-		// appears in Tools > Skills without needing a restart.
-		if (_Session()->LearnPending()) {
-			_Session()->SetLearnPending(false);
-			_RefreshSkillMenu();
-		}
-
-		// Keep the session window current if it's open (title/turn count
-		// may have changed, or this may be a brand-new session file).
-		if (fSessionWindow && !fSessionWindow->IsHidden())
-			_RefreshSessionList();
-
-		// Desktop notification — always fire for longer turns (>5 s) so
-		// the user knows the result is ready even while focused on the app
-		// doing something else. Short turns are silent to avoid noise.
-		{
-			const bigtime_t elapsed = system_time() - fTab->fTurnStartTime;
-			const int       elapsedSec = static_cast<int>(elapsed / 1000000LL);
-			const bool      longTurn   = elapsedSec >= _Session()->NotifyMinSeconds();
-			const bool      hadTools   = fTab->fToolsUsed > 0;
-
-			if (_Session()->NotificationsEnabled() && (longTurn || hadTools || !IsActive())) {
-				BNotification notif(B_INFORMATION_NOTIFICATION);
-				notif.SetGroup("Claude");
-				notif.SetMessageID("claude-response"); // replaces previous
-
-				// Title describes what happened.
-				if (hadTools) {
-					std::string t = "Done \xE2\x80\x94 ";  // em dash
-					t += std::to_string(fTab->fToolsUsed);
-					t += (fTab->fToolsUsed == 1) ? " tool run" : " tools run";
-					t += " (" + std::to_string(elapsedSec) + "s)";
-					notif.SetTitle(t.c_str());
-				} else {
-					std::string t = "Response ready";
-					if (longTurn)
-						t += " (" + std::to_string(elapsedSec) + "s)";
-					notif.SetTitle(t.c_str());
-				}
-
-				// Content: first non-empty line of the assistant reply.
-				std::string preview;
-				if (!_Session()->PendingAssistantText().empty()) {
-					// _Session()->PendingAssistantText() was already cleared above;
-					// use the last committed assistant message instead.
-					for (auto it = _Session()->Messages().rbegin(); it != _Session()->Messages().rend(); ++it) {
-						if ((*it).value("role", "") == "assistant") {
-							preview = (*it).value("content", "");
-							break;
-						}
-					}
-				}
-				// Strip leading whitespace / newlines.
-				const size_t start = preview.find_first_not_of(" \t\n\r");
-				if (start != std::string::npos) preview = preview.substr(start);
-				// Truncate to ~120 chars for the notification body.
-				if (preview.size() > 120) {
-					preview.resize(117);
-					preview += "\xE2\x80\xA6"; // …
-				}
-				if (!preview.empty())
-					notif.SetContent(preview.c_str());
-
-				notif.Send();
-			}
-		}
-		break;
-	}
 
 	case gui::MSG_ABOUT: {
 		// Build a native BAboutWindow with the app icon loaded from the
@@ -1385,7 +981,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_DEMO_MARKDOWN:
-		_ShowMarkdownDemo();
+		if (fTab) fTab->ShowMarkdownDemo();
 		break;
 
 	case gui::MSG_LUDICROUS: {
@@ -1393,11 +989,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const bool nowOn = !api::g_ludicrous_mode.load();
 		api::g_ludicrous_mode.store(nowOn);
 		if (fLudicrousItem) fLudicrousItem->SetMarked(nowOn);
-		if (fTab->fTokenBar) fTab->fTokenBar->SetLudicrous(nowOn);
 		const std::string notice = nowOn
 			? "\xE2\x9A\xA1 Ludicrous mode ON \xE2\x80\x94 all tool permissions auto-approved\n"
 			: "\xE2\x9A\xA1 Ludicrous mode OFF \xE2\x80\x94 permission prompts restored\n";
-		_AppendToolLine(notice);
+		if (fTab) {
+			fTab->SetLudicrousBadge(nowOn);
+			fTab->AppendNotice(notice);
+		}
 		break;
 	}
 
@@ -1406,11 +1004,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const bool nowOn = !api::g_plan_mode.load();
 		api::g_plan_mode.store(nowOn);
 		if (fPlanItem)  fPlanItem->SetMarked(nowOn);
-		if (fTab->fTokenBar)  fTab->fTokenBar->SetPlan(nowOn);
 		const std::string notice = nowOn
 			? "\xF0\x9F\x93\x8B Plan mode ON \xE2\x80\x94 read-only tools; Claude will propose a plan, not act\n"
 			: "\xF0\x9F\x93\x8B Plan mode OFF \xE2\x80\x94 full tools restored\n";
-		_AppendToolLine(notice);
+		if (fTab) {
+			fTab->SetPlanBadge(nowOn);
+			fTab->AppendNotice(notice);
+		}
 		break;
 	}
 
@@ -1418,48 +1018,27 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ToggleRemote();
 		break;
 
-	case gui::MSG_REMOTE_APPEND: {
-		// A remote (Telegram) turn finished. Append the user + assistant
-		// messages to the local history on the window thread so the GUI's
-		// _Session()->Messages() stays in sync and the exchange is saved, AND render the
-		// exchange into the transcript so the chat window mirrors what the
-		// phone saw. This is the Telegram -> GUI half of the bidirectional
-		// mirror (the GUI -> Telegram half lives in ChatSession::_Spawn).
-		const char* userStr = nullptr;
-		const char* asstStr = nullptr;
-		if (msg->FindString("user", &userStr) == B_OK
-		    && msg->FindString("assistant", &asstStr) == B_OK) {
-			try {
-				nlohmann::json userMsg = nlohmann::json::parse(userStr);
-				nlohmann::json asstMsg = nlohmann::json::parse(asstStr);
-
-				// Pull plain text out of each message for display. Content
-				// may be a string or an array of typed blocks; we render the
-				// text blocks and ignore images/tool_use for the transcript.
-				const std::string userText = _PlainTextFromContent(userMsg.value("content", nlohmann::json{}));
-				const std::string asstText = _PlainTextFromContent(asstMsg.value("content", nlohmann::json{}));
-
-				{
-					std::lock_guard<std::mutex> lock(_Session()->MessagesMutex());
-					_Session()->Messages().push_back(std::move(userMsg));
-					_Session()->Messages().push_back(std::move(asstMsg));
-				}
-				_SaveSession();
-
-				// Render the exchange. A dim 📡 marker on the user label
-				// signals the turn originated from Telegram, not the GUI.
-				_DismissWelcome();
-				AppendWithColor(fTab->fOutput, "\n\xF0\x9F\x93\xA1 you \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
-				_AppendText(userText + "\n");
-				AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-				if (!asstText.empty()) _AppendText(asstText + "\n");
-			} catch (const std::exception& e) {
-				config::LogLine(std::string("remote append parse failed: ")
-					+ e.what());
-			}
-		}
+	case gui::MSG_REMOTE_APPEND:
+		// The Telegram poller is per-window, so its appender targets the
+		// window; the history it appends to belongs to the front tab.
+		if (fTab) fTab->AppendRemoteTurn(msg);
 		break;
-	}
+
+	// ── Tab → window notifications (docs/TABS_PLAN.md §3) ───────────────────
+	case gui::MSG_TAB_STATE:
+		// The front tab's session changed underneath us (model, topic,
+		// loaded file, turn finished). Resync everything window-scoped that
+		// is derived from it.
+		_SyncChromeToSession();
+		break;
+
+	case gui::MSG_TAB_SAVE:
+		_SaveSession();
+		break;
+
+	case gui::MSG_TAB_TURN_DONE:
+		_OnTabTurnDone(msg);
+		break;
 
 	default:
 		BWindow::MessageReceived(msg);
@@ -1515,23 +1094,7 @@ bool ChatWindow::QuitRequested()
 // Output helpers
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_AppendText(const std::string& text)
-{
-	// Capture the position BEFORE inserting: appending changes the scroll
-	// range, so asking afterwards would always look like "at the bottom".
-	// Only follow the output if the user was already there — otherwise
-	// leave their scroll position alone so they can read undisturbed.
-	const bool stick = _IsNearBottom();
-	AppendWithColor(fTab->fOutput, text, kColorText, fTab->fZoomFactor);
-	if (stick) _ScrollToBottom();
-}
 
-void ChatWindow::_AppendToolLine(const std::string& text)
-{
-	const bool stick = _IsNearBottom();
-	AppendWithColor(fTab->fOutput, text, kColorToolLine, fTab->fZoomFactor);
-	if (stick) _ScrollToBottom();
-}
 
 // ── Inline thinking spinner ────────────────────────────────────────────────
 // Renders a CLI-style "⣾ Thinking… 3s" line in the dedicated spinner strip
@@ -1541,352 +1104,31 @@ void ChatWindow::_AppendToolLine(const std::string& text)
 // a reply. The strip keeps its height at all times, so starting and stopping
 // the spinner never moves anything.
 
-static std::string SpinnerLineText(int step, int verb, bigtime_t start)
-{
-	const char* glyph = kGuiSpinnerGlyphs[step % kGuiGlyphCount];
-	const char* v     = kGuiSpinnerVerbs[verb % kGuiVerbCount];
-	const int total = static_cast<int>((system_time() - start) / 1000000LL);
-	char elapsed[24];
-	if (total < 60)
-		std::snprintf(elapsed, sizeof(elapsed), "%ds", total);
-	else
-		std::snprintf(elapsed, sizeof(elapsed), "%dm %ds", total / 60, total % 60);
-	return std::string(glyph) + " " + v + "\xE2\x80\xA6  " + elapsed;
-}
 
-void ChatWindow::_SpinnerStart()
-{
-	fTab->fSpinnerStep   = 0;
-	fTab->fSpinnerVerb   = static_cast<int>((system_time() / 1000) % kGuiVerbCount);
-	fTab->fSpinnerStart  = system_time();
-	fTab->fSpinnerActive = true;
-	if (fTab->fSpinnerView)
-		fTab->fSpinnerView->SetText(SpinnerLineText(fTab->fSpinnerStep, fTab->fSpinnerVerb,
-		                                      fTab->fSpinnerStart).c_str());
-}
 
-void ChatWindow::_SpinnerTick()
-{
-	if (!fTab->fSpinnerActive) return;
-	fTab->fSpinnerStep++;
-	if (fTab->fSpinnerView)
-		fTab->fSpinnerView->SetText(SpinnerLineText(fTab->fSpinnerStep, fTab->fSpinnerVerb,
-		                                      fTab->fSpinnerStart).c_str());
-}
 
-void ChatWindow::_SpinnerStop()
-{
-	if (!fTab->fSpinnerActive) return;
-	fTab->fSpinnerActive = false;
-	// Clear the text but keep the strip's reserved height.
-	if (fTab->fSpinnerView) fTab->fSpinnerView->SetText("");
-}
 
-void ChatWindow::_ScrollToBottom()
-{
-	fTab->fOutput->ScrollToOffset(fTab->fOutput->TextLength());
-}
 
-void ChatWindow::_DismissWelcome()
-{
-	// Collapse the startup splash the first time the chat gets real
-	// content. Safe to call repeatedly — Hide() on an already-hidden
-	// view is a no-op.
-	if (fTab->fWelcome != nullptr && !fTab->fWelcome->IsHidden())
-		fTab->fWelcome->Hide();
-}
 
-bool ChatWindow::_IsNearBottom() const
-{
-	const BScrollBar* sb = fTab->fScroll->ScrollBar(B_VERTICAL);
-	if (!sb) return true;
-	float sbMin = 0.0f, sbMax = 0.0f;
-	sb->GetRange(&sbMin, &sbMax);
-	return (sbMax - sb->Value()) < 24.0f;
-}
 
 // ---------------------------------------------------------------------------
 // _ProcessChunk — fenced-code-block detection
 // ---------------------------------------------------------------------------
 
-static bool IsFence(const std::string& line, std::string& lang)
-{
-	if (line.size() < 3) return false;
-	if (line[0] != '`' || line[1] != '`' || line[2] != '`') return false;
-	lang.clear();
-	for (size_t i = 3; i < line.size(); ++i) {
-		const char c = line[i];
-		if (c == '\n' || c == '\r' || c == ' ') break;
-		lang += c;
-	}
-	return true;
-}
 
-void ChatWindow::_ProcessChunk(const std::string& chunk)
-{
-	for (char c : chunk) {
-		fTab->fLineBuffer += c;
-		if (c != '\n') continue;
-
-		const std::string line = fTab->fLineBuffer;
-		fTab->fLineBuffer.clear();
-
-		std::string lang;
-		if (!fTab->fInCodeBlock) {
-			if (IsFence(line, lang)) {
-				if (fTab->fMdRenderer) fTab->fMdRenderer->Flush();
-				fTab->fInCodeBlock = true;
-				fTab->fCodeLang    = lang;
-				fTab->fCodeBuffer.clear();
-			} else {
-				if (fTab->fMdRenderer) fTab->fMdRenderer->Write(line);
-				else             _AppendText(line);
-			}
-		} else {
-			if (IsFence(line, lang) && lang.empty()) {
-				fTab->fInCodeBlock = false;
-				_FlushCodeBlock();
-			} else {
-				fTab->fCodeBuffer += line;
-			}
-		}
-	}
-
-	// A trailing partial line (no terminating '\n' yet) is intentionally
-	// left in fTab->fLineBuffer: the next chunk appends to it and the fence /
-	// markdown logic above runs once the line actually completes. The
-	// renderer also buffers internally, so passing partial text here would
-	// either render nothing (held until newline) or risk processing an
-	// incomplete fence marker. The end-of-turn handler flushes any final
-	// partial line via the explicit fTab->fLineBuffer write + fTab->fMdRenderer->Flush().
-}
 
 // ---------------------------------------------------------------------------
 // _FlushCodeBlock — render accumulated code in a BScintillaView
 // ---------------------------------------------------------------------------
 
-// Map a syntax::TokenKind to an rgb_color and bold flag for BTextView.
-// Colours are chosen to read well on the dark code-block background.
-static void TokenStyle(syntax::TokenKind kind,
-                       rgb_color& color, bool& bold)
-{
-	bold = false;
-	switch (kind) {
-		case syntax::TokenKind::Keyword:
-			color = {220, 100, 220, 255}; bold = true;  break; // bold magenta
-		case syntax::TokenKind::Type:
-			color = { 80, 200, 220, 255}; bold = true;  break; // bold cyan
-		case syntax::TokenKind::Preprocessor:
-			color = {200, 100, 200, 255};                break; // magenta
-		case syntax::TokenKind::String:
-			color = {100, 200, 100, 255};                break; // green
-		case syntax::TokenKind::Number:
-			color = { 80, 200, 200, 255};                break; // cyan
-		case syntax::TokenKind::Comment:
-			color = {130, 130, 140, 255};                break; // dim grey
-		case syntax::TokenKind::Operator:
-			color = {210, 180,  80, 255};                break; // yellow
-		case syntax::TokenKind::Constant:
-			color = {220, 180,  60, 255}; bold = true;  break; // bold yellow
-		case syntax::TokenKind::Builtin:
-			color = { 80, 200,  80, 255}; bold = true;  break; // bold green
-		case syntax::TokenKind::Variable:
-			color = { 80, 200, 200, 255};                break; // cyan
-		case syntax::TokenKind::Special:
-			color = {220,  80,  80, 255}; bold = true;  break; // bold red
-		default: // Plain
-			color = {200, 200, 160, 255};                break; // warm cream
-	}
-}
 
-void ChatWindow::_FlushCodeBlock()
-{
-	if (fTab->fCodeBuffer.empty()) return;
-
-	// Sampled before any insert, for the same reason as _AppendText().
-	const bool stick = _IsNearBottom();
-
-	// Render the code block as styled text in the BTextView.
-	// Embedding BScintillaView as a child of BTextView is unreliable —
-	// Scintilla's internal state isn't ready until the view is fully
-	// attached to the screen, causing GPF crashes on SendMessage().
-	// Styled BTextView runs are simpler and crash-free.
-
-	if (fTab->fMdRenderer) {
-		// ── Language label (italic, dim) ─────────────────────────────────
-		if (!fTab->fCodeLang.empty()) {
-			md::Run langRun;
-			langRun.text     = fTab->fCodeLang + "\n";
-			langRun.hasColor = true;
-			langRun.color    = {120, 120, 140, 255};
-			langRun.italic   = true;
-			langRun.monospace = true;
-			fTab->fMdRenderer->AppendRun(langRun);
-		}
-
-		// ── Syntax-highlighted body ───────────────────────────────────────
-		// Split the accumulated buffer into lines and tokenise each one.
-		// Each token span becomes its own md::Run so BTextView renders it
-		// in the correct colour.  Adjacent spans of the same kind are
-		// already merged by syntax::Tokenise's push() helper, so the
-		// run count is minimal.
-		const std::string& buf = fTab->fCodeBuffer;
-		size_t lineStart = 0;
-		while (lineStart <= buf.size()) {
-			const size_t nl = buf.find('\n', lineStart);
-			const bool   atEnd = (nl == std::string::npos);
-			const std::string line = atEnd
-			    ? buf.substr(lineStart)
-			    : buf.substr(lineStart, nl - lineStart + 1); // include '\n'
-
-			if (!line.empty()) {
-				// Tokenise without the trailing newline, then re-attach it.
-				const std::string bare = (line.back() == '\n')
-				    ? line.substr(0, line.size() - 1)
-				    : line;
-
-				const auto spans = syntax::Tokenise(fTab->fCodeLang, bare);
-				for (const auto& span : spans) {
-					md::Run r;
-					r.text      = span.text;
-					r.monospace = true;
-					r.hasColor  = true;
-					TokenStyle(span.kind, r.color, r.bold);
-					fTab->fMdRenderer->AppendRun(r);
-				}
-				// Re-emit the newline as a plain monospace run so the
-				// colour doesn't bleed into the next line's background.
-				if (line.back() == '\n') {
-					md::Run nlRun;
-					nlRun.text      = "\n";
-					nlRun.monospace = true;
-					nlRun.hasColor  = true;
-					nlRun.color     = {200, 200, 160, 255};
-					fTab->fMdRenderer->AppendRun(nlRun);
-				}
-			}
-
-			if (atEnd) break;
-			lineStart = nl + 1;
-		}
-
-		// Trailing blank line to separate the block from the next paragraph.
-		md::Run sep;
-		sep.text = "\n";
-		fTab->fMdRenderer->AppendRun(sep);
-		if (stick) fTab->fMdRenderer->ScrollToEnd();
-	} else {
-		_AppendText(fTab->fCodeBuffer);
-	}
-
-	if (stick) _ScrollToBottom();
-	fTab->fCodeBuffer.clear();
-	fTab->fCodeLang.clear();
-}
 
 // ---------------------------------------------------------------------------
 // Turn lifecycle
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_SendTurn()
-{
-	const char* raw = fTab->fInput->Text();
-	if (!raw || raw[0] == '\0') return;
-	std::string userText(raw);
 
-	// The GUI has no slash commands — everything the CLI exposes via
-	// /commands is available through the menus here. Any text starting with
-	// '/' is sent verbatim as a normal turn.
 
-	fTab->fInput->SetText("");
-	if (userText == std::string(raw)) fTab->fInput->PushHistory(userText);
-
-	// If this is the first turn, set the conversation topic for the title.
-	if (_Session()->Topic().empty()) {
-		_Session()->SetTopic(userText.size() > 60
-		    ? userText.substr(0, 57) + "\xE2\x80\xA6"
-		    : userText);
-	}
-
-	// Emit user label + text into the output.
-	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);   // ▸
-	_AppendText(userText + "\n");
-	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-
-	// Sending is an explicit "show me this exchange" action: snap to the
-	// bottom and disable the jump button so streaming follows the reply.
-	_ScrollToBottom();
-	if (fTab->fJumpBtn) fTab->fJumpBtn->SetEnabled(false);
-
-	_LaunchWorker(userText);
-}
-
-void ChatWindow::_LaunchWorker(const std::string& userText)
-{
-	_DismissWelcome();
-
-	_Session()->PendingUserText().clear();
-	_Session()->PendingAssistantText().clear();
-	_Session()->PendingUserText() = userText;
-	fTab->fInCodeBlock     = false;
-	fTab->fCodeBuffer.clear();
-	fTab->fLineBuffer.clear();
-	fTab->fInWebFetch      = false;
-	fTab->fWebFetchBuf.clear();
-
-	_SetBusy(true);
-
-	// Record turn start time and reset tool counter for this turn.
-	fTab->fTurnStartTime = system_time();
-	fTab->fToolsUsed     = 0;
-
-	// Start spinner timer (80ms ticks).
-	_SpinnerStart();
-	BMessage tickMsg(gui::MSG_TICK);
-	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
-
-	// The session composes the outgoing array (history + this turn's user
-	// message, plus any dropped images) and spawns the worker.
-	_Session()->StartTurn(userText);
-}
-
-// Run /compact: ask Claude to (1) persist file summaries via WriteAttr and
-// (2) summarize the conversation, then replace the underlying context with
-// the summary while leaving the on-screen transcript intact. Mirrors the
-// CLI's /compact (commands.cpp), reusing the worker + GuiSink so the
-// summary streams into the chat like a normal reply.
-void ChatWindow::_LaunchCompact()
-{
-	if (_Session()->IsBusy()) return;          // a turn is already running
-	if (_Session()->Messages().empty()) {
-		_AppendToolLine("[nothing to compact]\n");
-		return;
-	}
-
-	_DismissWelcome();
-
-	// Visible markers in the scrollback so the user sees what happened.
-	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
-	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-
-	_Session()->PendingUserText().clear();
-	_Session()->PendingAssistantText().clear();
-	fTab->fInCodeBlock = false;
-	fTab->fCodeBuffer.clear();
-	fTab->fLineBuffer.clear();
-	fTab->fInWebFetch = false;
-	fTab->fWebFetchBuf.clear();
-
-	_SetBusy(true);
-	fTab->fTurnStartTime = system_time();
-	fTab->fToolsUsed     = 0;
-
-	_SpinnerStart();
-	BMessage tickMsg(gui::MSG_TICK);
-	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
-
-	_Session()->StartCompact();
-}
 
 // Rebuild Tools > Skills from the on-disk skill set. Called once when the
 // menu is built and again after /learn, so a freshly authored skill shows
@@ -1922,300 +1164,24 @@ void ChatWindow::_RefreshSkillMenu()
 	fSkillMenu->SetTargetForItems(this);
 }
 
-// Run a skill from the Skills menu: expand it exactly as the CLI's
-// /skill-name does (including {{args}} and !`cmd`) and send the result as
-// a normal user turn. This is the GUI's manual invocation path — the model
-// can also reach the same skills autonomously via the Skill tool.
-void ChatWindow::_RunSkill(const std::string& name)
-{
-	if (_Session()->IsBusy()) return;
 
-	// A skill whose body runs shell gets an explicit confirmation here.
-	// Typing /skill-name in the CLI is itself the consent; picking a menu
-	// item is a weaker signal, and the commands are worth seeing first.
-	if (skills::BodyRunsShell(name)) {
-		std::string body = "The skill \"" + name + "\" runs shell commands "
-		                   "when expanded:\n\n";
-		nlohmann::json in;
-		in["name"] = name;
-		body += tools::Preview("Skill", in);
-		body += "\nRun it?";
-		BAlert* confirm = new BAlert("Run Skill", body.c_str(),
-		    "Cancel", "Run", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		confirm->SetShortcut(0, B_ESCAPE);
-		if (confirm->Go() != 1) return;
-	}
 
-	bool found = false;
-	const std::string expanded = skills::Expand(name, std::string(), found);
-	if (!found || expanded.empty()) {
-		_AppendToolLine("[skill '" + name + "' could not be expanded]\n");
-		return;
-	}
 
-	_DismissWelcome();
-	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
-	_AppendText("/" + name + "\n");
-	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
-	_LaunchWorker(expanded);
-}
 
-// Tools > Learn a Skill…: distil a reusable Agent Skill from whatever the
-// user names — a directory, a URL, pasted notes — or, when the field is
-// left empty, from the conversation so far. Mirrors the CLI's /learn.
-//
-// The GUI has no slash commands (see _SendTurn), so this menu item is the
-// only surface for /learn here. It runs as a normal turn: learn::BuildPrompt
-// returns one instruction and the model does the work with the tools it
-// already has, writing the SKILL.md via the Write tool.
-void ChatWindow::_LaunchLearn()
-{
-	if (_Session()->IsBusy()) return;          // a turn is already running
 
-	// Ask what to learn from. An empty field is meaningful here (= "this
-	// conversation"), so we distinguish it from Cancel via the out-param
-	// rather than by testing the returned string for emptiness.
-	RenameModal* modal = new RenameModal(
-		"",
-		"Learn a Skill",
-		"Sources or focus (blank = this conversation):",
-		"Learn",
-		gui::ScalePx(460));
-	bool accepted = false;
-	const std::string request = modal->Go(&accepted);   // self-quits
-	if (!accepted) return;                              // Cancel / Esc / close
-
-	// Blank field means "distil the conversation" — which needs one to exist.
-	if (request.empty() && _Session()->Messages().empty()) {
-		BAlert* none = new BAlert("Learn a Skill",
-		    "There is no conversation yet to learn from.\n\n"
-		    "Either have a conversation first, or name a directory, "
-		    "file, or URL to learn from.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
-		none->SetType(B_INFO_ALERT);
-		none->Go();
-		return;
-	}
-
-	_DismissWelcome();
-
-	// Visible markers in the scrollback so the turn reads like any other.
-	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
-	_AppendText(request.empty()
-		? std::string("Learn a skill from this conversation\n")
-		: std::string("Learn a skill: " + request + "\n"));
-	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-
-	_Session()->PendingUserText().clear();
-	_Session()->PendingAssistantText().clear();
-	fTab->fInCodeBlock = false;
-	fTab->fCodeBuffer.clear();
-	fTab->fLineBuffer.clear();
-	fTab->fInWebFetch = false;
-	fTab->fWebFetchBuf.clear();
-
-	_SetBusy(true);
-	fTab->fTurnStartTime = system_time();
-	fTab->fToolsUsed     = 0;
-
-	_SpinnerStart();
-	BMessage tickMsg(gui::MSG_TICK);
-	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
-
-	_Session()->StartLearn(request);
-}
-
-void ChatWindow::_CancelWorker()
-{
-	_Session()->Cancel();
-	// _SetBusy(false) happens when MSG_WORKER_DONE arrives.
-}
-
-void ChatWindow::_NewChat()
-{
-	_CancelWorker();
-	_ClearOutput();
-	_Session()->Reset();
-	if (fTab->fTokenBar) {
-		fTab->fTokenBar->SetTokens(0, _Session()->MaxTokens());
-		fTab->fTokenBar->SetStats(0, 0, 0);
-	}
-	_UpdateTitle();
-
-	// Always restore the input to a ready state — _CancelWorker() only
-	// requests interruption and leaves _SetBusy(false) to MSG_WORKER_DONE,
-	// but if no worker was running the input would stay disabled/hidden.
-	_SetBusy(false);
-}
-
-void ChatWindow::_ClearOutput()
-{
-	fTab->fOutput->SetText("");
-	// Remove all embedded code views.
-	for (BView* v : fTab->fCodeViews) {
-		fTab->fOutput->RemoveChild(v);
-		delete v;
-	}
-	fTab->fCodeViews.clear();
-	// Reset the TextRect to fit the now-empty view.
-	fTab->fOutput->SetTextRect(fTab->fOutput->Bounds().InsetByCopy(4, 4));
-	// The buffer is empty; keep the user's chosen factor so new text is
-	// inserted pre-scaled to it. fTab->fAppliedZoom tracks the buffer's uniform
-	// zoom (nothing on screen, so it equals the current factor).
-	fTab->fAppliedZoom = fTab->fZoomFactor;
-	if (fTab->fMdRenderer) fTab->fMdRenderer->SetZoom(fTab->fZoomFactor);
-
-	// The output is empty again — bring back the welcome splash with the
-	// app icon and greeting, just as on a fresh window.
-	if (fTab->fWelcome != nullptr && fTab->fWelcome->IsHidden())
-		fTab->fWelcome->Show();
-}
-
-void ChatWindow::_HandlePermRequest(BMessage* msg)
-{
-	const char* tool    = nullptr;
-	const char* preview = nullptr;
-	msg->FindString("tool",    &tool);
-	msg->FindString("preview", &preview);
-
-	const std::string toolName = tool ? tool : "(unknown)";
-
-	std::string body = "Allow tool: ";
-	body += toolName;
-	if (preview && preview[0]) {
-		body += "\n\n";
-		const std::string pv(preview);
-		body += (pv.size() > 400) ? pv.substr(0, 400) + "\xE2\x80\xA6" : pv;
-	}
-
-	// Three-button alert:
-	//   button 0 (B_ESCAPE shortcut) — Deny
-	//   button 1                     — Allow once
-	//   button 2                     — Always allow this tool (session)
-	//
-	// "Always allow" adds the tool name to api::AlwaysAllowed(), the
-	// same session-scoped allowlist the CLI uses. Subsequent calls to
-	// the same tool short-circuit in GuiSink::AskPermission and never
-	// reach this dialog again. (The blanket "⚡ Allow All" / ludicrous
-	// mode lives in the Tools menu for users who want it.)
-	//
-	// The worker thread is parked on fPermSem while this runs, so
-	// mutating api::AlwaysAllowed() here is race-free.
-	std::string alwaysLabel = "Always allow " + toolName;
-	BAlert* alert = new BAlert("Tool Permission", body.c_str(),
-	    "Deny", "Allow Once", alwaysLabel.c_str(),
-	    B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetShortcut(0, B_ESCAPE);
-	const int32 choice = alert->Go();
-
-	if (choice == 2) {
-		// Add to the session allowlist so this tool is never prompted
-		// again for the rest of the session.
-		api::AlwaysAllowed().insert(toolName);
-		_AppendToolLine("\xE2\x9C\x93 " + toolName
-			+ " allowed for this session\n");
-		if (_Session()->Sink()) _Session()->Sink()->DeliverPermissionReply(true);
-	} else {
-		// choice 1 = allow once; choice 0 / Esc = deny.
-		if (_Session()->Sink()) _Session()->Sink()->DeliverPermissionReply(choice == 1);
-	}
-}
-
-void ChatWindow::_HandleChoiceRequest(BMessage* msg)
-{
-	const char* prompt = nullptr;
-	msg->FindString("prompt", &prompt);
-
-	std::vector<std::string> options;
-	const char* opt = nullptr;
-	for (int32 i = 0; msg->FindString("options", i, &opt) == B_OK; ++i)
-		options.emplace_back(opt ? opt : "");
-
-	if (options.empty()) {
-		if (_Session()->Sink()) _Session()->Sink()->DeliverChoiceReply(-1);
-		return;
-	}
-
-	const std::string promptStr = prompt && prompt[0] ? prompt : "Choose an option";
-
-	int chosen = -1;
-	if (options.size() <= 3) {
-		// Native BAlert handles up to three buttons. Button order matches
-		// option order (button 0 = option 0). Esc cancels to -1.
-		BAlert* alert = new BAlert("Choose", promptStr.c_str(),
-		    options.size() > 0 ? options[0].c_str() : nullptr,
-		    options.size() > 1 ? options[1].c_str() : nullptr,
-		    options.size() > 2 ? options[2].c_str() : nullptr,
-		    B_WIDTH_AS_USUAL, B_OFFSET_SPACING, B_INFO_ALERT);
-		alert->SetShortcut(options.size() - 1, B_ESCAPE);
-		chosen = static_cast<int>(alert->Go());
-	} else {
-		// More than three options — use the scrolling button modal.
-		ChoiceModal* modal = new ChoiceModal(promptStr, options);
-		chosen = modal->Go();   // deletes itself via Quit()
-	}
-
-	if (_Session()->Sink()) _Session()->Sink()->DeliverChoiceReply(chosen);
-}
 
 // ---------------------------------------------------------------------------
 // Toolbar / UI state
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_SetBusy(bool busy)
-{
-	if (busy) {
-		fTab->fSend->Hide();
-		fTab->fStop->Show();
-	} else {
-		fTab->fStop->Hide();
-		fTab->fSend->Show();
-		fTab->fInput->MakeFocus(true);
-	}
-	// The input stays enabled, dark, and cyan throughout — busy state no
-	// longer disables or recolours it (type-ahead friendly; matches the
-	// CLI which keeps the prompt live). Progress is shown by the in-chat
-	// spinner instead.
-}
 
 void ChatWindow::_UpdateTitle()
 {
 	SetTitle("Claude");
 }
 
-// Look up the active model's per-million-token pricing and hand it to
-// the token bar so it can show a running cost estimate. Uses the
-// built-in fallback price table (config "prices" overrides aren't
-// plumbed into the GUI yet).
-void ChatWindow::_UpdateTokenBarPrice()
-{
-	if (!fTab->fTokenBar) return;
-	const models::PriceEntry price =
-		models::GetPrice(_Session()->Model(), nlohmann::json());
-	fTab->fTokenBar->SetPrice(price.input, price.output);
-}
 
-// Extract displayable plain text from a message "content" field. A bare
-// string is returned as-is; an array of blocks yields the concatenated
-// "text" blocks (image and tool_use blocks are skipped).
-std::string ChatWindow::_PlainTextFromContent(const nlohmann::json& content)
-{
-	if (content.is_string())
-		return content.get<std::string>();
-	if (!content.is_array())
-		return std::string();
-
-	std::string out;
-	for (const auto& block : content) {
-		if (!block.is_object()) continue;
-		if (block.value("type", std::string()) == "text") {
-			if (!out.empty()) out += "\n";
-			out += block.value("text", std::string());
-		}
-	}
-	return out;
-}
 
 // ── Multi-session registration (Phase 2a) ───────────────────────────────────
 
@@ -2236,8 +1202,8 @@ void ChatWindow::_ToggleRemote()
 		fRemote->Stop();
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
-		if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(false);
-		_AppendToolLine("\xF0\x9F\x93\xA1 Remote control OFF "
+		if (fTab) fTab->SetRemoteBadge(false);
+		if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control OFF "
 			"\xE2\x80\x94 Telegram poller stopped\n");
 		return;
 	}
@@ -2247,7 +1213,7 @@ void ChatWindow::_ToggleRemote()
 	const config::Config cfg = config::Load();
 	std::string why;
 	if (!telegram::RemoteControl::ConfigIsValid(cfg, &why)) {
-		_AppendToolLine("\xF0\x9F\x93\xA1 Remote control: " + why + "\n"
+		if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: " + why + "\n"
 			"  Add a 'telegram' block to config.json with a bot_token and "
 			"allowed_user_ids. See README.md.\n");
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
@@ -2275,8 +1241,8 @@ void ChatWindow::_ToggleRemote()
 		if (!fRemote->Preflight(&preflightWhy)) {
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
-			if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(false);
-			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control: "
+			if (fTab) fTab->SetRemoteBadge(false);
+			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
 				+ preflightWhy + "\n");
 			return;
 		}
@@ -2306,53 +1272,131 @@ void ChatWindow::_ToggleRemote()
 			// this borrowed pointer (see ChatSession::_Spawn).
 			_Session()->SetRemote(fRemote.get());
 			if (fRemoteItem) fRemoteItem->SetMarked(true);
-			if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(true);
-			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control ON "
+			if (fTab) fTab->SetRemoteBadge(true);
+			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control ON "
 				"\xE2\x80\x94 Telegram poller started\n");
 		} else {
 			_Session()->SetRemote(nullptr);
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
-			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control: "
+			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
 				"failed to start (already running?)\n");
 		}
 	} catch (const std::exception& e) {
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
-		_AppendToolLine(std::string("\xF0\x9F\x93\xA1 Remote control error: ")
+		if (fTab) fTab->AppendNotice(std::string("\xF0\x9F\x93\xA1 Remote control error: ")
 			+ e.what() + "\n");
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Tab → window notifications
+// ---------------------------------------------------------------------------
+
+// Resync every piece of window chrome that is derived from the front tab's
+// session: the title, the View ▸ Input checkmark, the settings dialog fields
+// and the model menu's checkmark. Sent by a tab (MSG_TAB_STATE) whenever it
+// changes session state the window is showing — loading a session, finishing
+// a turn, revealing the input pane.
+void ChatWindow::_SyncChromeToSession()
+{
+	ChatSession* session = _Session();
+	if (session == nullptr) return;
+
+	_UpdateTitle();
+
+	if (fInputItem && fTab) fInputItem->SetMarked(fTab->InputVisible());
+
+	// fSettings is a separate BWindow (its own looper); lock it before
+	// touching its views from this thread.
+	if (fSettings && fSettings->Lock()) {
+		fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
+		                     session->NotifyMinSeconds(), session->WorkingDir());
+		// The model menu lives in that dialog, so mark it under the lock.
+		if (fModelMenu) {
+			for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
+				BMenuItem* item = fModelMenu->ItemAt(i);
+				if (item)
+					item->SetMarked(item->Label() != nullptr
+						&& session->Model() == item->Label());
+			}
+		}
+		fSettings->Unlock();
+	}
+}
+
+
+// The window-scoped tail of a finished turn. The tab has already committed
+// the history and updated its own transcript; what is left is chrome — the
+// skill menu, the session browser, and the desktop notification.
+//
+// The facts travel in the message rather than being re-read from the front
+// tab: with several tabs open, a background tab can finish while another is
+// in front, and the notification must describe the tab that actually
+// finished (docs/TABS_PLAN.md §6.3).
+void ChatWindow::_OnTabTurnDone(const BMessage* msg)
+{
+	int32 tools   = 0;
+	int32 seconds = 0;
+	int32 minSec  = 0;
+	bool  learn   = false;
+	bool  notify  = true;
+	const char* preview = nullptr;
+	msg->FindInt32("tools",   &tools);
+	msg->FindInt32("seconds", &seconds);
+	msg->FindInt32("minsec",  &minSec);
+	msg->FindBool("learn",    &learn);
+	msg->FindBool("notify",   &notify);
+	msg->FindString("preview", &preview);
+
+	// A /learn turn may have written a new SKILL.md — rescan so it appears
+	// in Tools ▸ Skills without needing a restart.
+	if (learn)
+		_RefreshSkillMenu();
+
+	// Keep the session browser current if it is open (title/turn count may
+	// have changed, or this may be a brand-new session file).
+	if (fSessionWindow && !fSessionWindow->IsHidden())
+		_RefreshSessionList();
+
+	// Desktop notification — fire for longer turns so the user knows the
+	// result is ready even while focused elsewhere. Short, tool-free turns
+	// in the active window stay silent to avoid noise.
+	const bool longTurn = seconds >= minSec;
+	const bool hadTools = tools > 0;
+	if (!notify || !(longTurn || hadTools || !IsActive()))
+		return;
+
+	BNotification notification(B_INFORMATION_NOTIFICATION);
+	notification.SetGroup("Claude");
+	notification.SetMessageID("claude-response");   // replaces the previous
+
+	if (hadTools) {
+		std::string title = "Done \xE2\x80\x94 ";   // em dash
+		title += std::to_string(tools);
+		title += (tools == 1) ? " tool run" : " tools run";
+		title += " (" + std::to_string(seconds) + "s)";
+		notification.SetTitle(title.c_str());
+	} else {
+		std::string title = "Response ready";
+		if (longTurn)
+			title += " (" + std::to_string(seconds) + "s)";
+		notification.SetTitle(title.c_str());
+	}
+
+	if (preview != nullptr && preview[0] != '\0')
+		notification.SetContent(preview);
+
+	notification.Send();
+}
+
 
 void ChatWindow::_SaveSession()
 {
 	_Session()->Save();
 }
 
-// Serialize the conversation to a Markdown file. The serialization itself
-// lives in transcript::ToMarkdown (pure, unit-tested); this method keeps
-// only the BFile write and the Tracker MIME stamp.
-void ChatWindow::_ExportTranscript(const std::string& path)
-{
-	const std::string out = transcript::ToMarkdown(
-		_Session()->Topic(), _Session()->Model(), _Session()->TurnCount(), _Session()->Messages());
-
-	BFile file(path.c_str(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-	if (file.InitCheck() != B_OK) {
-		BAlert* alert = new BAlert("Export failed",
-		    "Could not write the transcript to that location.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		alert->Go();
-		return;
-	}
-	file.Write(out.data(), out.size());
-
-	// Stamp a text MIME type so Tracker opens it sensibly.
-	BNodeInfo nodeInfo(&file);
-	nodeInfo.SetType("text/markdown");
-
-	_AppendToolLine("\xE2\x9C\x93 transcript exported to " + path + "\n");
-}
 
 // Find in conversation (_ToggleFindBar / _FindNext) moved to
 // chat_window_find.cpp.
@@ -2361,56 +1405,7 @@ void ChatWindow::_ExportTranscript(const std::string& path)
 // Font zoom (Cmd +/-/0)
 // ---------------------------------------------------------------------------
 
-// delta: +1 = zoom in, -1 = zoom out, 0 = reset to 100%.
-void ChatWindow::_Zoom(int delta)
-{
-	// 5% per step gives fine-grained zoom control; the range spans 60%–250%.
-	constexpr float kStep = 0.05f;
-	constexpr float kMin  = 0.6f;
-	constexpr float kMax  = 2.5f;
 
-	if (delta == 0) {
-		fTab->fZoomFactor = 1.0f;
-	} else {
-		fTab->fZoomFactor += (delta > 0 ? kStep : -kStep);
-		if (fTab->fZoomFactor < kMin) fTab->fZoomFactor = kMin;
-		if (fTab->fZoomFactor > kMax) fTab->fZoomFactor = kMax;
-	}
-	// Rescale text already on screen to the new factor, and make the
-	// renderer emit future streamed runs pre-scaled so new replies match.
-	_ApplyZoom();
-	if (fTab->fMdRenderer) fTab->fMdRenderer->SetZoom(fTab->fZoomFactor);
-}
-
-// Rescale all on-screen text from the previously-applied zoom
-// (fTab->fAppliedZoom) to the current one (fTab->fZoomFactor). Because new text is now
-// inserted pre-scaled to fTab->fZoomFactor by the renderer and AppendWithColor,
-// the whole buffer is always at a single uniform zoom, so one incremental
-// rescale by (fTab->fZoomFactor / fTab->fAppliedZoom) covers everything. Relative sizes
-// the markdown renderer chose (headings vs body) are preserved because each
-// run is scaled multiplicatively. Called only from _Zoom().
-void ChatWindow::_ApplyZoom()
-{
-	if (!fTab->fOutput) return;
-	const int32 len = fTab->fOutput->TextLength();
-	if (len <= 0) { fTab->fAppliedZoom = fTab->fZoomFactor; return; }
-
-	// Incremental ratio from the last applied zoom to the new one.
-	const float ratio = (fTab->fAppliedZoom > 0.0f) ? (fTab->fZoomFactor / fTab->fAppliedZoom)
-	                                           : fTab->fZoomFactor;
-	if (ratio != 1.0f) {
-		text_run_array* runs = fTab->fOutput->RunArray(0, len);
-		if (runs) {
-			for (int32 i = 0; i < runs->count; ++i)
-				runs->runs[i].font.SetSize(runs->runs[i].font.Size() * ratio);
-			fTab->fOutput->SetRunArray(0, len, runs);
-			free(runs);
-		}
-	}
-
-	fTab->fAppliedZoom = fTab->fZoomFactor;
-	fTab->fOutput->Invalidate();
-}
 
 // Session sidebar methods (_ToggleSessionList / _RefreshSessionList /
 // _LoadSelectedSession / _DeleteSelectedSession / _RenameSelectedSession)
@@ -2418,116 +1413,6 @@ void ChatWindow::_ApplyZoom()
 // GUI preferences (_LoadGuiPrefs / _SaveGuiPrefs) moved to
 // chat_window_prefs.cpp.
 
-void ChatWindow::_LoadSession(const std::string& path)
-{
-	_DismissWelcome();
-	if (path.empty()) return;
-	nlohmann::json loaded = session::Load(path);
-	if (loaded.empty()) return;
-
-	// Cancel any running worker first.
-	_CancelWorker();
-	_ClearOutput();
-
-	// ChatSession adopts the history and the stored per-session settings
-	// (model, system prompt, working dir, max-tokens) so continuing the
-	// conversation uses the context it was created with. Absent fields in
-	// older files keep the session's current values.
-	_Session()->Load(path);
-	{
-		// Reflect the restored values in the UI.
-		_UpdateTitle();
-		if (fSettings && fSettings->Lock()) {
-			fSettings->SetValues(_Session()->SystemPrompt(), _Session()->MaxTokens(),
-			                     _Session()->NotifyMinSeconds(), _Session()->WorkingDir());
-			// Mark the matching model menu item (menu is in this looper).
-			if (fModelMenu) {
-				for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
-					BMenuItem* it = fModelMenu->ItemAt(i);
-					if (it) it->SetMarked(it->Label() && _Session()->Model() == it->Label());
-				}
-			}
-			fSettings->Unlock();
-		}
-		// Refresh the cost estimate for the restored model.
-		_UpdateTokenBarPrice();
-	}
-
-	// Replay the conversation into the output view so the user can see it.
-	for (const auto& turn : _Session()->Messages()) {
-		if (!turn.is_object()) continue;
-		const std::string role = turn.value("role", "");
-
-		// Sessions that used tools store "content" as an array of
-		// content blocks (text / tool_use / tool_result), not a plain
-		// string. Flatten it to displayable text; calling
-		// turn.value("content", "") on an array throws type_error.302
-		// and aborts the whole app.
-		std::string content;
-		if (turn.contains("content")) {
-			const nlohmann::json& c = turn["content"];
-			if (c.is_string()) {
-				content = c.get<std::string>();
-			} else if (c.is_array()) {
-				for (const auto& block : c) {
-					if (!block.is_object()) continue;
-					const std::string type = block.value("type", "");
-					if (type == "text") {
-						content += block.value("text", "");
-					} else if (type == "tool_use") {
-						content += "\n> \xF0\x9F\x94\xA7 tool call: "
-						         + block.value("name", "?") + "\n";
-					} else if (type == "tool_result") {
-						const auto& rc = block.contains("content")
-							? block["content"] : nlohmann::json();
-						if (rc.is_string())
-							content += rc.get<std::string>();
-						else if (rc.is_array())
-							for (const auto& cb : rc)
-								if (cb.is_object()
-								    && cb.value("type", "") == "text")
-									content += cb.value("text", "");
-					}
-				}
-			}
-		}
-		if (content.empty()) continue;
-
-		if (role == "user") {
-			if (_Session()->Topic().empty()) {
-				_Session()->SetTopic(content.size() > 60
-				    ? content.substr(0, 57) + "\xE2\x80\xA6"
-				    : content);
-			}
-			AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
-			_AppendText(content + "\n");
-			_Session()->SetTurnCount(_Session()->TurnCount() + 1);
-		} else if (role == "assistant") {
-			AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-			if (fTab->fMdRenderer) {
-				fTab->fMdRenderer->Write(content);
-				fTab->fMdRenderer->Flush();
-			} else {
-				_AppendText(content + "\n");
-			}
-		}
-	}
-
-	_UpdateTitle();
-	_ScrollToBottom();
-	fTab->fInput->MakeFocus(true);
-
-	// Apply the current zoom to the replayed transcript.
-	if (fTab->fZoomFactor != 1.0f) _ApplyZoom();
-
-	// Loaded sessions don't carry token totals; reset and show the
-	// replayed turn count so the bar stays consistent with the CLI.
-	_Session()->ResetTokens();
-	if (fTab->fTokenBar) {
-		fTab->fTokenBar->SetTokens(0, _Session()->MaxTokens());
-		fTab->fTokenBar->SetStats(_Session()->TurnCount(), 0, 0);
-	}
-}
 
 void ChatWindow::_RefsReceived(BMessage* msg)
 {
@@ -2539,7 +1424,7 @@ void ChatWindow::_RefsReceived(BMessage* msg)
 		BEntry entry(&ref);
 		BPath  path;
 		if (entry.GetPath(&path) == B_OK)
-			_InsertFileContent(path.Path());
+			if (fTab) fTab->InsertFileContent(path.Path());
 	}
 }
 
@@ -2576,238 +1461,4 @@ void ChatWindow::_ShowDiagnostics()
 	win->Show();
 }
 
-void ChatWindow::_ShowMarkdownDemo()
-{
-	_DismissWelcome();
 
-	// Emit a user "question" label so the demo looks like a real turn.
-	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
-	_AppendText("Show me a markdown rendering demo\n");
-	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
-
-	// ── Rich markdown sample ─────────────────────────────────────────────────
-	// Every feature supported by md::MdRenderer is exercised here so the
-	// developer can visually verify the renderer at a glance.
-	static const char kDemo[] =
-		// H1 heading
-		"# Markdown Rendering Demo\n"
-		"\n"
-		"Welcome to the **Claude GUI** markdown renderer. "
-		"This demo exercises every feature supported by `md::MdRenderer`.\n"
-		"\n"
-		// H2 heading
-		"## Inline Formatting\n"
-		"\n"
-		"You can write **bold text**, *italic text*, or `inline code` "
-		"within a paragraph. Links look like this: "
-		"[Haiku OS](https://www.haiku-os.org). "
-		"Combinations like **bold and *nested italic*** fall back gracefully.\n"
-		"\n"
-		// H3 heading
-		"### Emphasis Variants\n"
-		"\n"
-		"- __double-underscore bold__\n"
-		"- _single-underscore italic_\n"
-		"- `backtick code` in a list item\n"
-		"- Plain text for comparison\n"
-		"\n"
-		// Horizontal rule
-		"---\n"
-		"\n"
-		// H2
-		"## Lists\n"
-		"\n"
-		"**Unordered** (hyphen markers):\n"
-		"\n"
-		"- Haiku R1 beta 4\n"
-		"- Haiku R1 beta 5\n"
-		"- Haiku R1 (upcoming stable release)\n"
-		"\n"
-		"**Ordered** list:\n"
-		"\n"
-		"1. Clone the repository\n"
-		"2. Run `make` to build\n"
-		"3. Run `make test` to verify\n"
-		"4. Enjoy native Claude on Haiku!\n"
-		"\n"
-		"**Nested** unordered list (two-space indent):\n"
-		"\n"
-		"- Widgets\n"
-		"  - BTextView\n"
-		"  - BButton\n"
-		"  - BScrollView\n"
-		"- Layout\n"
-		"  - BGroupLayout\n"
-		"  - BLayoutBuilder\n"
-		"\n"
-		// Horizontal rule
-		"---\n"
-		"\n"
-		// H2
-		"## Blockquote\n"
-		"\n"
-		"> *\"The best way to predict the future is to invent it.\"*\n"
-		"> \xE2\x80\x94 Alan Kay\n"  // — Alan Kay
-		"\n"
-		// H2
-		"## Headings at Every Level\n"
-		"\n"
-		"# H1 \xE2\x80\x94 golden, large\n"    // em dash
-		"## H2 \xE2\x80\x94 sky-blue, medium\n"
-		"### H3 \xE2\x80\x94 soft-green, slight\n"
-		"\n"
-		// H2
-		"## Table\n"
-		"\n"
-		"| Language   | Paradigm     | Year |\n"
-		"| ---------- | ------------ | ---- |\n"
-		"| C++        | Multi-paradigm | 1985 |\n"
-		"| Python     | Imperative   | 1991 |\n"
-		"| Rust       | Systems      | 2010 |\n"
-		"| Haskell    | Functional   | 1990 |\n"
-		"\n"
-		// H2
-		"## Horizontal Rules\n"
-		"\n"
-		"Three variants all render as the same box-drawing separator:\n"
-		"\n"
-		"---\n"
-		"\n"
-		"***\n"
-		"\n"
-		"___\n"
-		"\n"
-		// H2
-		"## Code Block (via ChatWindow fence handler)\n"
-		"\n"
-		"Fenced code blocks (` ``` `) are handled upstream by `_ProcessChunk` "
-		"and `_FlushCodeBlock`, then rendered as monospace styled runs:\n"
-		"\n"
-		"```cpp\n"
-		"// Say hello from Haiku!\n"
-		"#include <stdio.h>\n"
-		"int main() {\n"
-		"    printf(\"Hello from Haiku!\\n\");\n"
-		"    return 0;\n"
-		"}\n"
-		"```\n"
-		"\n"
-		// Closing paragraph
-		"---\n"
-		"\n"
-		"That covers **all** features. "
-		"Use **Help \xE2\x86\x92 Show Markdown Demo** any time to re-run this. "  // →
-		"Happy hacking on Haiku! \xF0\x9F\x90\xBE\n";  // 🐾
-
-	if (fTab->fMdRenderer) {
-		fTab->fMdRenderer->Write(kDemo);
-		fTab->fMdRenderer->Flush();
-	} else {
-		_AppendText(kDemo);
-	}
-	_ScrollToBottom();
-}
-
-void ChatWindow::_InsertFileContent(const std::string& path)
-{
-	// ── Image files become base64 `image` content blocks ─────────────────────
-	// Anthropic supports JPEG / PNG / GIF / WebP up to ~5 MB each. We read
-	// the raw bytes, base64-encode them, and stash them in _Session()->PendingImages() so
-	// _LaunchWorker can emit them as image blocks alongside the text. A chip
-	// is inserted into the input so the user sees the attachment.
-	if (const std::string mediaType = ImageMediaType(path); !mediaType.empty()) {
-		constexpr off_t kMaxImageBytes = 5 * 1024 * 1024;
-		BFile imgFile(path.c_str(), B_READ_ONLY);
-		if (imgFile.InitCheck() != B_OK) return;
-		off_t imgSize = 0;
-		imgFile.GetSize(&imgSize);
-		if (imgSize <= 0) return;
-		if (imgSize > kMaxImageBytes) {
-			BAlert* alert = new BAlert("Image too large",
-			    "That image exceeds the 5 MB limit and cannot be attached.",
-			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-			alert->Go();
-			return;
-		}
-		std::string raw(static_cast<size_t>(imgSize), '\0');
-		if (imgFile.Read(&raw[0], raw.size()) <= 0) return;
-
-		_Session()->PendingImages().emplace_back(mediaType, Base64Encode(raw));
-
-		// Insert a visible chip and focus the input.
-		std::string name = path;
-		if (const auto slash = name.rfind('/'); slash != std::string::npos)
-			name = name.substr(slash + 1);
-		const std::string chip = "\n[\xF0\x9F\x96\xBC image: " + name + "]\n";
-		const int32 end = fTab->fInput->TextLength();
-		fTab->fInput->Insert(end, chip.c_str(), static_cast<int32>(chip.size()));
-		fTab->fInput->Select(fTab->fInput->TextLength(), fTab->fInput->TextLength());
-		fTab->fInput->MakeFocus(true);
-		return;
-	}
-
-	// Read the file — cap at 64 KB to avoid flooding the context.
-	constexpr size_t kMaxBytes = 64 * 1024;
-	BFile file(path.c_str(), B_READ_ONLY);
-	if (file.InitCheck() != B_OK) return;
-
-	off_t size = 0;
-	file.GetSize(&size);
-	if (size <= 0) return;
-
-	const size_t readLen = static_cast<size_t>(
-	    std::min(static_cast<off_t>(kMaxBytes), size));
-	std::string content(readLen, '\0');
-	if (file.Read(&content[0], readLen) <= 0) return;
-
-	// Detect if the content looks like binary — if more than 10% of
-	// the first 512 bytes are non-printable, skip it.
-	const size_t sample = std::min(readLen, size_t(512));
-	size_t nonPrint = 0;
-	for (size_t i = 0; i < sample; ++i) {
-		const unsigned char c = static_cast<unsigned char>(content[i]);
-		if (c < 32 && c != '\t' && c != '\n' && c != '\r') ++nonPrint;
-	}
-	if (nonPrint > sample / 10) {
-		BAlert* alert = new BAlert("Binary file",
-		    "That file appears to be binary and cannot be attached as text.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		alert->Go();
-		return;
-	}
-
-	// Truncation notice.
-	bool truncated = (static_cast<off_t>(readLen) < size);
-
-	// Derive a language hint from the file extension for the fence.
-	const std::string spath(path);
-	std::string lang;
-	const auto dot = spath.rfind('.');
-	if (dot != std::string::npos) lang = spath.substr(dot + 1);
-	// Map common extensions.
-	if (lang == "h" || lang == "cc" || lang == "cxx") lang = "cpp";
-	if (lang == "py") lang = "python";
-	if (lang == "js") lang = "javascript";
-	if (lang == "md") lang = "markdown";
-	if (lang == "sh") lang = "bash";
-
-	// Extract just the filename for the header.
-	std::string filename = spath;
-	const auto slash = spath.rfind('/');
-	if (slash != std::string::npos) filename = spath.substr(slash + 1);
-
-	// Build the fenced block to insert.
-	std::string block = "\n`" + filename + "`\n";
-	block += "```" + lang + "\n";
-	block += content;
-	if (!content.empty() && content.back() != '\n') block += '\n';
-	if (truncated)
-		block += "... [truncated at 64 KB]\n";
-	block += "```\n";
-
-	// Append to whatever is already in the input.
-	const int32 end = fTab->fInput->TextLength();
-	fTab->fInput->Insert(end, block.c_str(), static_cast<int32>(block.size()));
-	fTab->fInput->Select(fTab->fInput->TextLength(), fTab->fInput->TextLength());
-	fTab->fInput->MakeFocus(true);
-}
