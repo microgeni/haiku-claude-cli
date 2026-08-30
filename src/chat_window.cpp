@@ -223,6 +223,37 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 }
 
 
+// Any change of front tab — clicking a tab, Cmd-1..9, closing one, or a new
+// tab being selected — must resync the window chrome, which is all derived
+// from the front tab's session: title, tab label, plan-mode checkmark,
+// View menu state, and the settings dialog's fields. Posted rather than
+// called directly because GTabView invokes this during selection changes.
+void
+ClaudeTabView::OnTabSelected(GTab* /*tab*/)
+{
+	if (Window() != nullptr)
+		Window()->PostMessage(gui::MSG_TAB_STATE);
+}
+
+
+void
+ClaudeTabView::SelectTabAt(int32 index)
+{
+	if (Container() == nullptr) return;
+	if (index < 0 || index >= Container()->CountTabs()) return;
+	if (GTab* tab = Container()->TabAt(index))
+		SelectTab(tab);
+}
+
+
+void
+ClaudeTabView::SelectLastTab()
+{
+	if (Container() != nullptr)
+		SelectTabAt(Container()->CountTabs() - 1);
+}
+
+
 // The view whose card is showing. Derived from the BCardView rather than
 // cached: a stale front-tab pointer would silently address the wrong
 // conversation, which is the same trap _Session() avoids.
@@ -328,6 +359,14 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	AddShortcut('=', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_IN));
 	AddShortcut('-', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_OUT));
 	AddShortcut('0', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_RESET));
+
+	// Cmd-1..8 select that tab; Cmd-9 selects the LAST one regardless of
+	// count, which is the convention in browsers and Terminal.
+	for (int i = 1; i <= 9; ++i) {
+		BMessage* pick = new BMessage(gui::MSG_SELECT_TAB);
+		pick->AddInt32("index", (i == 9) ? -1 : i - 1);
+		AddShortcut('0' + i, B_COMMAND_KEY, pick);
+	}
 
 	// Restore window frame, zoom, and last model from the prefs file.
 	_LoadGuiPrefs();
@@ -438,6 +477,12 @@ void ChatWindow::_BuildMenuBar()
 
 	// ── View ────────────────────────────────────────────────────────────────
 	BMenu* viewMenu = new BMenu("View");
+	// WebPositive's "Show tabs if only one page is open", same wording
+	// intent: when off, a lone tab hides the strip entirely.
+	fTabBarItem = new BMenuItem("Always Show Tab Bar",
+		new BMessage(gui::MSG_TOGGLE_TAB_BAR));
+	viewMenu->AddItem(fTabBarItem);
+	viewMenu->AddSeparatorItem();
 	viewMenu->AddItem(new BMenuItem("Sessions",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B'));
 	fInputItem = new BMenuItem("Input",
@@ -720,6 +765,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_CANCEL:
 		if (_Tab() != nullptr) _Tab()->CancelTurn();
+		break;
+
+	case gui::MSG_SELECT_TAB: {
+		int32 index = 0;
+		if (fTabView == nullptr || msg->FindInt32("index", &index) != B_OK)
+			break;
+		if (index < 0) fTabView->SelectLastTab();
+		else           fTabView->SelectTabAt(index);
+		break;
+	}
+
+	case gui::MSG_TOGGLE_TAB_BAR:
+		if (fTabView != nullptr) {
+			const bool on = !fTabView->AlwaysShowTabBar();
+			fTabView->SetAlwaysShowTabBar(on);
+			if (fTabBarItem) fTabBarItem->SetMarked(on);
+			_SaveGuiPrefs();
+		}
 		break;
 
 	case gui::MSG_NEW_TAB:

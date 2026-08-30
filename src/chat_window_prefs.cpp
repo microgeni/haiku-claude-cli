@@ -92,6 +92,14 @@ void ChatWindow::_LoadGuiPrefs()
 			_Tab()->SetInputPaneWeight(inputWeight);
 	}
 
+	// "Always show tab bar" — app-wide, like WebPositive's equivalent.
+	bool alwaysTabs = false;
+	if (prefs.FindBool("always_show_tabs", &alwaysTabs) == B_OK
+			&& fTabView != nullptr) {
+		fTabView->SetAlwaysShowTabBar(alwaysTabs);
+		if (fTabBarItem) fTabBarItem->SetMarked(alwaysTabs);
+	}
+
 	// App-wide project directory: the base every session inherits unless it
 	// has its own working directory (config::ResolveWorkingDir).
 	const char* projectDir = nullptr;
@@ -131,6 +139,8 @@ void ChatWindow::_SaveGuiPrefs()
 	prefs.AddFloat("zoom", _Tab()->ZoomFactor());
 	prefs.AddString("model", _Session()->Model().c_str());
 	prefs.AddString("project_dir", fProjectDir.c_str());
+	prefs.AddBool("always_show_tabs",
+	              fTabView != nullptr && fTabView->AlwaysShowTabBar());
 	// Splitter weight (relative width of the sidebar).
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));

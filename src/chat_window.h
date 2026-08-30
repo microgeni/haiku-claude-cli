@@ -94,6 +94,12 @@ public:
 	// protected Container() so ChatWindow need not reach into GTabView.
 	void SetFrontTabLabel(const char* label);
 
+	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
+	void SelectTabAt(int32 index);
+
+	// Bring the last tab to the front (Cmd-9, browser convention).
+	void SelectLastTab();
+
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
 	void SetAlwaysShowTabBar(bool on);
@@ -102,6 +108,7 @@ public:
 protected:
 	void OnTabAdded(GTab* tab, BView* view) override;
 	void OnTabRemoved(GTab* tab) override;
+	void OnTabSelected(GTab* tab) override;
 
 private:
 	void _UpdateTabBarVisibility();
@@ -206,6 +213,7 @@ private:
 	BMenu*         fSkillMenu    = nullptr;  // Tools > Skills (rebuilt on demand)
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
+	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar
 	std::string    fProjectDir;               // app-wide default working dir
 	BMenuField*    fModelField    = nullptr;
 	BPopUpMenu*    fModelMenu     = nullptr;
