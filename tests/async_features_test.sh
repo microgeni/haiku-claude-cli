@@ -59,13 +59,15 @@ pass
 
 # ── B4: Ctrl+X also sets g_interrupted (aborts the curl transfer) ────────────
 step "B4: Ctrl+X branch sets both g_cancel_retype and g_interrupted"
-# Both assignments must appear close together (within 5 lines) in the
-# Ctrl+X branch.
+# Both must appear close together (within 5 lines) in the Ctrl+X branch.
+# The interrupt is raised via api::RequestInterrupt() since phase 2 made
+# cancellation per-turn; on the CLI (no per-turn flag installed) that still
+# sets g_interrupted, so the behaviour asserted here is unchanged.
 LINE_CR=$(grep -n 'g_cancel_retype = 1' "$API" | head -1 | cut -d: -f1)
 LINE_GI=$(awk -v after="$LINE_CR" \
-    'NR > after && NR <= after+5 && /g_interrupted.*= 1/ {print NR; exit}' "$API")
+    'NR > after && NR <= after+5 && (/g_interrupted.*= 1/ || /RequestInterrupt\(\)/) {print NR; exit}' "$API")
 [ -n "$LINE_CR" ] || fail "g_cancel_retype = 1 not found in $API"
-[ -n "$LINE_GI" ] || fail "g_interrupted = 1 not found within 5 lines of g_cancel_retype = 1"
+[ -n "$LINE_GI" ] || fail "interrupt request not found within 5 lines of g_cancel_retype = 1"
 pass
 
 # ── B5: Ctrl+X branch is distinct from the ESC branch ────────────────────────

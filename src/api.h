@@ -103,6 +103,38 @@ extern std::map<std::string, std::string> g_last_rate_headers;
 // /remote-control start (to prevent carry-over between sessions).
 std::unordered_set<std::string>& AlwaysAllowed();
 
+// ── Per-turn cancellation ───────────────────────────────────────────────
+// g_interrupted is a process-global set by the SIGINT handler, which is
+// exactly right for the CLI: one conversation, and Ctrl-C means "cancel
+// it". The GUI can have turns in flight in several tabs at once, where a
+// single global is wrong twice over — Stop in one tab would cancel every
+// other, and *starting* a turn (which clears the flag) would silently
+// discard another tab's pending cancel.
+//
+// A session installs its own flag for the duration of its turn, on the
+// thread that runs it. With none installed these fall back to
+// g_interrupted, so the CLI path is bit-for-bit unchanged.
+// See docs/TABS_PLAN.md §4.
+class ScopedCancelFlag {
+public:
+	explicit ScopedCancelFlag(std::atomic<bool>* flag);
+	~ScopedCancelFlag();
+	ScopedCancelFlag(const ScopedCancelFlag&)            = delete;
+	ScopedCancelFlag& operator=(const ScopedCancelFlag&) = delete;
+
+private:
+	std::atomic<bool>* fPrev = nullptr;
+};
+
+// True when the caller's turn has been asked to stop.
+bool Interrupted();
+
+// Ask the caller's turn to stop, and clear that request. NOT for use from
+// a signal handler — handle_sigint still writes g_interrupted directly,
+// since only that is async-signal-safe.
+void RequestInterrupt();
+void ClearInterrupt();
+
 // Install a SIGINT handler that sets g_interrupted. RAII-scoped so
 // the previous handler is restored on destruction.
 class InterruptGuard {

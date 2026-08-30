@@ -118,9 +118,10 @@ public:
 	void StartLearn(const std::string& prompt); // distil a SKILL.md
 
 	// Ask the in-flight turn to stop. Does not block; MSG_WORKER_DONE
-	// still arrives. Per-session, NOT the old process-global g_interrupted
-	// (see docs/TABS_PLAN.md §4 — de-globalising that is phase 2, so for
-	// now this still sets the global and is documented as such).
+	// still arrives. Genuinely per-session now: it sets THIS session's
+	// flag, which the worker installed via api::ScopedCancelFlag, so Stop
+	// in one tab cannot cancel a turn running in another
+	// (docs/TABS_PLAN.md §4).
 	void Cancel();
 
 	// Join the worker and destroy the sink. Called from the tab's
@@ -219,6 +220,11 @@ private:
 	BMessenger          fTarget;
 	std::thread         fWorker;
 	std::atomic<bool>   fWorkerRunning { false };
+
+	// This session's cancel flag. The worker installs it for the duration
+	// of a turn (api::ScopedCancelFlag) so every interruption check inside
+	// api:: resolves to this session rather than the process global.
+	std::atomic<bool>   fCancel { false };
 	gui::GuiSink*       fSink = nullptr;
 	nlohmann::json      fWorkerMessages;
 	std::string         fPendingUserText;

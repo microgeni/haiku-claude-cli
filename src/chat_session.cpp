@@ -21,7 +21,6 @@
 // de-globalising it into a per-session atomic is phase 2 of the plan
 // (docs/TABS_PLAN.md §4). Safe for now because phase 1 keeps exactly one
 // tab per window.
-extern volatile sig_atomic_t g_interrupted;
 
 
 ChatSession::ChatSession(const config::Auth& auth, const std::string& model,
@@ -47,7 +46,7 @@ ChatSession::~ChatSession()
 	// Defensive: the owning view is expected to have called Join() already.
 	// Never detach — that would leave the worker racing on a freed sink.
 	if (fWorker.joinable()) {
-		g_interrupted = 1;
+		fCancel.store(true, std::memory_order_relaxed);
 		fWorker.join();
 	}
 	delete fSink;
@@ -302,6 +301,11 @@ ChatSession::_Spawn()
 		// get their own sandbox root instead of sharing the process cwd
 		// (docs/TABS_PLAN.md §4).
 		tools::ScopedContext toolContext({workingDir});
+		// Route every interruption check in api:: to THIS session's flag,
+		// so Stop in one tab cannot cancel a turn in another — and so
+		// starting a turn here cannot clear another tab's pending cancel.
+		api::ScopedCancelFlag cancelScope(&fCancel);
+		fCancel.store(false, std::memory_order_relaxed);
 
 		// With no remote, the active sink is just the GuiSink. With remote
 		// active, tee the GuiSink and a TelegramSink so the turn appears on
@@ -352,7 +356,7 @@ void
 ChatSession::Cancel()
 {
 	if (!fWorkerRunning.load()) return;
-	g_interrupted = 1;
+	fCancel.store(true, std::memory_order_relaxed);
 	// The view's MSG_WORKER_DONE handler restores the idle state.
 }
 

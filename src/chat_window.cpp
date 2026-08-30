@@ -1026,10 +1026,12 @@ bool ChatWindow::QuitRequested()
 	// Persist prompt history so future GUI sessions can recall these prompts.
 	if (fTab) fTab->SavePromptHistory(paths::GuiHistoryPath());
 
-	if (_Session()->IsBusy()) {
-		// Ask the in-flight request to abort, then wait for the worker
-		// thread to actually exit before tearing down the sink it holds.
-		g_interrupted = 1;
+	if (_Session() != nullptr && _Session()->IsBusy()) {
+		// Ask this session's in-flight request to abort, then wait for the
+		// worker to actually exit before tearing down the sink it holds.
+		// Per-session, so closing one window cannot cancel a turn running
+		// in another.
+		_Session()->Cancel();
 		_Session()->Join();
 	}
 

@@ -63,17 +63,24 @@ std::unordered_set<std::string>& AlwaysAllowed() {
 
 namespace {
 
+// Per-turn cancel flag for the calling thread; null means "use the
+// process-global g_interrupted". See api.h.
+thread_local std::atomic<bool>* tl_cancel = nullptr;
+
 constexpr const char* kApiUrl      = "https://api.anthropic.com/v1/messages";
 constexpr const char* kOAuthSystem = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 extern "C" void handle_sigint(int) {
+	// Async-signal-safe: writes the sig_atomic_t global directly. A GUI
+	// session's own flag is not reachable (or safe) from here, and the CLI
+	// is the only context that receives SIGINT anyway.
 	g_interrupted = 1;
 }
 
 int xfer_callback(void* /*clientp*/,
 				  curl_off_t /*dltotal*/, curl_off_t /*dlnow*/,
 				  curl_off_t /*ultotal*/, curl_off_t /*ulnow*/) {
-	return g_interrupted ? 1 : 0;
+	return Interrupted() ? 1 : 0;
 }
 
 // RAII helper that puts stdin into cbreak mode during an in-flight
@@ -162,14 +169,14 @@ public:
 				// lone-byte case as cancel so a twitchy arrow-key
 				// press during streaming doesn't kill the turn.
 				if (n == 1 && buf[0] == '\x1b') {
-					g_interrupted = 1;
+					RequestInterrupt();
 					return;
 				}
 				// Ctrl+X (0x18) — cancel and restore input to the
 				// edit buffer ("amend" rather than discard).
 				if (n == 1 && buf[0] == '\x18') {
 					g_cancel_retype = 1;
-					g_interrupted   = 1;
+					RequestInterrupt();
 					return;
 				}
 			}
@@ -326,7 +333,7 @@ std::string ShortInputSummary(const json& input) {
 }
 
 InterruptGuard::InterruptGuard() {
-	g_interrupted = 0;
+	ClearInterrupt();
 	struct sigaction sa {};
 	sa.sa_handler = handle_sigint;
 	sigemptyset(&sa.sa_mask);
@@ -470,6 +477,36 @@ void ApplyMessageCacheMarkers(json& messages, int budget) {
 
 } // namespace
 
+
+ScopedCancelFlag::ScopedCancelFlag(std::atomic<bool>* flag)
+	: fPrev(tl_cancel)
+{
+	tl_cancel = flag;
+}
+
+ScopedCancelFlag::~ScopedCancelFlag()
+{
+	tl_cancel = fPrev;
+}
+
+bool Interrupted()
+{
+	if (tl_cancel != nullptr) return tl_cancel->load(std::memory_order_relaxed);
+	return g_interrupted != 0;
+}
+
+void RequestInterrupt()
+{
+	if (tl_cancel != nullptr) tl_cancel->store(true, std::memory_order_relaxed);
+	else                      g_interrupted = 1;
+}
+
+void ClearInterrupt()
+{
+	if (tl_cancel != nullptr) tl_cancel->store(false, std::memory_order_relaxed);
+	else                      g_interrupted = 0;
+}
+
 SendResult SendConversation(config::Auth auth, const std::string& model,
                             int max_tokens, const json& messages,
                             const std::string& custom_system, bool include_tools,
@@ -606,7 +643,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 60L);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 30L);
 
-	g_interrupted = 0;
+	ClearInterrupt();
 	// ESC guard covers just the curl transfer. When called from
 	// SendWithTools, g_active_esc_guard is already set and the outer
 	// guard's thread is handling ESC detection for the whole turn —
@@ -629,7 +666,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
 	curl_slist_free_all(headers);
 
-	if (g_interrupted) {
+	if (Interrupted()) {
 		std::cout << "\n";
 		sink.OnMeta("[interrupted]");
 		return {1, state.text, state.input_tokens.load(), state.output_tokens.load(),
@@ -646,7 +683,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			res == CURLE_GOT_NOTHING ||
 			res == CURLE_RECV_ERROR ||
 			res == CURLE_SEND_ERROR;
-		if (curl_retryable && !g_interrupted && attempt < kMaxRetries) {
+		if (curl_retryable && !Interrupted() && attempt < kMaxRetries) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
 			            + "/" + std::to_string(kMaxRetries)
@@ -654,7 +691,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + curl_easy_strerror(res) + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " curl=" + std::to_string(res));
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -676,7 +713,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 		if (http_status == 401
 			&& auth.kind == config::AuthKind::OAuth
-			&& !g_interrupted
+			&& !Interrupted()
 			&& attempt < kMaxRetries) {
 			sink.OnDiag("[HTTP 401 — refreshing OAuth token and retrying]");
 			config::LogLine("HTTP 401 — attempting token refresh (attempt="
@@ -691,7 +728,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		}
 
 		const bool http_retryable =
-			(http_status == 429 || http_status >= 500) && !g_interrupted;
+			(http_status == 429 || http_status >= 500) && !Interrupted();
 		if (http_retryable && attempt < kMaxRetries) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
@@ -700,7 +737,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + std::to_string(http_status) + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " http=" + std::to_string(http_status));
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -741,7 +778,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		const bool stream_retryable =
 			(state.stream_error_type == "overloaded_error"
 			 || state.stream_error_type == "api_error")
-			&& !g_interrupted && attempt < kMaxRetries;
+			&& !Interrupted() && attempt < kMaxRetries;
 		if (stream_retryable) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
@@ -750,7 +787,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + state.stream_error_type + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " stream_error=" + state.stream_error_type);
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -819,7 +856,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	// race where a stale ESC byte left in the kernel tty buffer is
 	// read by the new guard thread and sets g_interrupted=1 AFTER
 	// the main thread's g_interrupted=0 clear.
-	g_interrupted = 0;
+	ClearInterrupt();
 	if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
 
 	// Keep stdin in cbreak mode for the entire multi-turn tool loop
@@ -836,7 +873,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	int iterations_used = 0;
 
 	while (true) {
-		if (g_interrupted) {
+		if (Interrupted()) {
 			sink.OnMeta("[interrupted]");
 			aggregate.exit_code = 1;
 			return aggregate;
