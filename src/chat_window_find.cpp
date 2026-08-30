@@ -19,36 +19,36 @@
 
 void ChatWindow::_ToggleFindBar()
 {
-	if (!fFindBar) return;
-	if (fFindBar->IsHidden()) {
+	if (!fTab->fFindBar) return;
+	if (fTab->fFindBar->IsHidden()) {
 		// The find bar lives inside the input pane; if that pane is collapsed
 		// (View > Input), revealing the find bar alone would draw nothing.
 		// Show the pane first so the find bar is actually visible.
-		if (fInputPane && fInputPane->IsHidden()) {
-			fInputPane->Show();
+		if (fTab->fInputPane && fTab->fInputPane->IsHidden()) {
+			fTab->fInputPane->Show();
 			if (fInputItem) fInputItem->SetMarked(true);
-			if (fVSplit) {
-				fVSplit->InvalidateLayout(true);
-				fVSplit->Relayout();
+			if (fTab->fVSplit) {
+				fTab->fVSplit->InvalidateLayout(true);
+				fTab->fVSplit->Relayout();
 			}
 		}
-		fFindBar->Show();
-		if (fFindField) {
+		fTab->fFindBar->Show();
+		if (fTab->fFindField) {
 			// Pre-fill with the current selection, if any, then focus.
 			int32 selStart = 0, selEnd = 0;
-			fOutput->GetSelection(&selStart, &selEnd);
+			fTab->fOutput->GetSelection(&selStart, &selEnd);
 			if (selEnd > selStart && (selEnd - selStart) < 128) {
-				std::string sel(fOutput->Text() + selStart, selEnd - selStart);
-				fFindField->SetText(sel.c_str());
+				std::string sel(fTab->fOutput->Text() + selStart, selEnd - selStart);
+				fTab->fFindField->SetText(sel.c_str());
 			}
-			fFindField->MakeFocus(true);
-			if (BTextView* tv = fFindField->TextView())
+			fTab->fFindField->MakeFocus(true);
+			if (BTextView* tv = fTab->fFindField->TextView())
 				tv->SelectAll();
 		}
-		fFindMatchStart = -1;
+		fTab->fFindMatchStart = -1;
 	} else {
-		fFindBar->Hide();
-		fInput->MakeFocus(true);
+		fTab->fFindBar->Hide();
+		fTab->fInput->MakeFocus(true);
 	}
 }
 
@@ -57,11 +57,11 @@ void ChatWindow::_ToggleFindBar()
 // around the ends. Updates the "n / total" counter.
 void ChatWindow::_FindNext(bool forward)
 {
-	if (!fFindField || !fOutput) return;
-	const char* raw = fFindField->Text();
+	if (!fTab->fFindField || !fTab->fOutput) return;
+	const char* raw = fTab->fFindField->Text();
 	const std::string needle = raw ? raw : "";
 	if (needle.empty()) {
-		if (fFindStatus) fFindStatus->SetText("");
+		if (fTab->fFindStatus) fTab->fFindStatus->SetText("");
 		return;
 	}
 
@@ -70,31 +70,31 @@ void ChatWindow::_FindNext(bool forward)
 		for (char& c : s) c = static_cast<char>(std::tolower((unsigned char)c));
 		return s;
 	};
-	const std::string hay = lower(fOutput->Text());
+	const std::string hay = lower(fTab->fOutput->Text());
 	const std::string ndl = lower(needle);
 
 	// Count all matches and find the current/next one in the chosen
-	// direction relative to fFindMatchStart.
+	// direction relative to fTab->fFindMatchStart.
 	std::vector<size_t> matches;
 	for (size_t p = hay.find(ndl); p != std::string::npos;
 	     p = hay.find(ndl, p + 1))
 		matches.push_back(p);
 
 	if (matches.empty()) {
-		if (fFindStatus) fFindStatus->SetText("not found");
-		fFindMatchStart = -1;
+		if (fTab->fFindStatus) fTab->fFindStatus->SetText("not found");
+		fTab->fFindMatchStart = -1;
 		return;
 	}
 
 	// Pick the target index relative to the current match (wraps).
 	int target = 0;
-	if (fFindMatchStart < 0) {
+	if (fTab->fFindMatchStart < 0) {
 		target = forward ? 0 : static_cast<int>(matches.size()) - 1;
 	} else {
 		// Locate the current match's index.
 		int cur = 0;
 		for (size_t i = 0; i < matches.size(); ++i)
-			if (static_cast<int32>(matches[i]) == fFindMatchStart) { cur = static_cast<int>(i); break; }
+			if (static_cast<int32>(matches[i]) == fTab->fFindMatchStart) { cur = static_cast<int>(i); break; }
 		const int n = static_cast<int>(matches.size());
 		target = forward ? (cur + 1) % n : (cur - 1 + n) % n;
 	}
@@ -102,14 +102,14 @@ void ChatWindow::_FindNext(bool forward)
 	const size_t start = matches[target];
 	const int32  s = static_cast<int32>(start);
 	const int32  e = static_cast<int32>(start + ndl.size());
-	fFindMatchStart = s;
+	fTab->fFindMatchStart = s;
 
-	fOutput->Select(s, e);
-	fOutput->ScrollToSelection();
+	fTab->fOutput->Select(s, e);
+	fTab->fOutput->ScrollToSelection();
 
-	if (fFindStatus) {
+	if (fTab->fFindStatus) {
 		const std::string label = std::to_string(target + 1) + " / "
 		                        + std::to_string(matches.size());
-		fFindStatus->SetText(label.c_str());
+		fTab->fFindStatus->SetText(label.c_str());
 	}
 }

@@ -70,9 +70,9 @@ void ChatWindow::_LoadGuiPrefs()
 	float zoom = 1.0f;
 	if (prefs.FindFloat("zoom", &zoom) == B_OK
 			&& zoom >= 0.6f && zoom <= 2.5f) {
-		fZoomFactor  = zoom;
-		fAppliedZoom = zoom;   // empty buffer; new text arrives pre-scaled
-		if (fMdRenderer) fMdRenderer->SetZoom(zoom);
+		fTab->fZoomFactor  = zoom;
+		fTab->fAppliedZoom = zoom;   // empty buffer; new text arrives pre-scaled
+		if (fTab->fMdRenderer) fTab->fMdRenderer->SetZoom(zoom);
 	}
 
 	// Restore the splitter weight of the sidebar relative to the chat.
@@ -85,12 +85,12 @@ void ChatWindow::_LoadGuiPrefs()
 	}
 
 	// Restore the splitter weight of the chat relative to the input pane.
-	if (fVSplit) {
+	if (fTab->fVSplit) {
 		float inputWeight = 0.0f;
 		if (prefs.FindFloat("input_weight", &inputWeight) == B_OK
 				&& inputWeight > 0.0f && inputWeight < 5.0f)
-			fVSplit->SetItemWeight((int32)1, inputWeight, false);
-		fVSplit->SetItemWeight((int32)0, 1.0f, true);
+			fTab->fVSplit->SetItemWeight((int32)1, inputWeight, false);
+		fTab->fVSplit->SetItemWeight((int32)0, 1.0f, true);
 	}
 
 	// Last-used model — only adopt the auto-saved GUI model when the user
@@ -122,15 +122,15 @@ void ChatWindow::_SaveGuiPrefs()
 	paths::MkdirP(paths::ConfigDir());
 	BMessage prefs('GPRF');
 	prefs.AddRect("frame", Frame());
-	prefs.AddFloat("zoom", fZoomFactor);
+	prefs.AddFloat("zoom", fTab->fZoomFactor);
 	prefs.AddString("model", fSession->Model().c_str());
 	// Splitter weight (relative width of the sidebar).
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
 	}
 	// Splitter weight (relative height of the input pane).
-	if (fVSplit) {
-		prefs.AddFloat("input_weight",  fVSplit->ItemWeight((int32)1));
+	if (fTab->fVSplit) {
+		prefs.AddFloat("input_weight",  fTab->fVSplit->ItemWeight((int32)1));
 	}
 
 	BFile file(paths::GuiPrefsPath().c_str(),

@@ -56,9 +56,15 @@ class ChatWindow;
 // card in its BCardView) and deletes it on tab close.
 // ─────────────────────────────────────────────────────────────────────────────
 class ChatTabView : public BView {
+	// TRANSITIONAL: the streaming handlers still live in ChatWindow and
+	// reach straight into these widgets. Removed in phase 1b step 2, when
+	// the handlers move here and the sink is retargeted to this view.
+	friend class ChatWindow;
+
 public:
-	explicit ChatTabView(std::unique_ptr<ChatSession> session,
-	                     styling::CodeStyler* styler);
+	// Phase 1b step 1 takes only the styler: the widgets and layout move
+	// first, the session and the streaming handlers in the next step.
+	explicit ChatTabView(styling::CodeStyler* styler);
 	~ChatTabView() override;
 
 	void AttachedToWindow() override;
@@ -66,6 +72,12 @@ public:
 	void FrameResized(float w, float h) override;
 
 	ChatSession* Session() const { return fSession.get(); }
+
+	// Derived layout floors, computed in _BuildLayout while the local
+	// container views are still in scope. The window adds the menu bar and
+	// frame slack to reach the window minimum.
+	float MinContentWidth() const  { return fMinContentW; }
+	float MinContentHeight() const { return fMinContentH; }
 
 	// Label shown on the GTab; derived from the session topic.
 	std::string TabLabel() const;
@@ -131,7 +143,12 @@ private:
 	void _NotifyWindowStateChanged();
 
 	// ── Owned model ──────────────────────────────────────────────────────
+	// Null until phase 1b step 2 moves ownership here from ChatWindow.
 	std::unique_ptr<ChatSession> fSession;
+
+	// Derived layout floors (see MinContentWidth/Height).
+	float fMinContentW = 360.0f;
+	float fMinContentH = 300.0f;
 
 	// ── Widgets (all owned by the view hierarchy) ────────────────────────
 	BTextView*      fOutput      = nullptr;

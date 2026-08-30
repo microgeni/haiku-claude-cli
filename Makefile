@@ -113,6 +113,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_sink.cpp          \
     $(SRCDIR)/gui_stubs.cpp         \
     $(SRCDIR)/chat_session.cpp      \
+    $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/code_styler.cpp       \
     $(SRCDIR)/md_renderer.cpp       \
     $(SRCDIR)/syntax_highlight.cpp  \
@@ -256,6 +257,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
     $(SRCDIR)/chat_session.cpp      \
+    $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/telegram.cpp          \
     $(SRCDIR)/tool_bar.cpp          \
     $(SRCDIR)/chat_window.cpp       \

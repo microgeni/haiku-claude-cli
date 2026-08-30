@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include "chat_session.h"
+#include "chat_tab_view.h"
 #include "gtab/GTabView.h"
 #include "code_styler.h"
 #include "config.h"
@@ -207,39 +208,20 @@ private:
 	BMenuItem*     fRemoteItem    = nullptr;  // Tools > Remote Control (checkmark)
 	BMenu*         fSkillMenu    = nullptr;  // Tools > Skills (rebuilt on demand)
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
-	BTextView*     fOutput        = nullptr;
-	WelcomeView*   fWelcome       = nullptr;  // startup splash, collapsed on first turn
-	BScrollView*   fScroll        = nullptr;
-	BButton*       fJumpBtn       = nullptr;  // "↓" on the spinner row, enabled when needed
-	TokenBar*      fTokenBar      = nullptr;
-	InputView*     fInput         = nullptr;
-	BScrollView*   fInputScroll   = nullptr;  // vertical scrollbar around fInput
-	InputContainer* fInputHost    = nullptr;  // Genio TerminalTab-style host for fInputScroll
-	BButton*       fSend          = nullptr;  // bottom input pane button column
-	BButton*       fStop          = nullptr;  // shown in Send's place while busy
 	BMenuField*    fModelField    = nullptr;
 	BPopUpMenu*    fModelMenu     = nullptr;
-	BButton*       fClearBtn      = nullptr;  // bottom input pane button column
 	SettingsDialog* fSettings      = nullptr;
 
 	// ── Bottom input pane + find bar ───────────────────────────────────────────
-	BGroupView*    fInputPane     = nullptr;  // bottom split item: find bar + input bar
-	BGroupView*    fInputBar      = nullptr;  // bottom strip: input + button toolbar
-	BView*         fFindBar       = nullptr;  // hidden container, between chat + input
-	BTextControl*  fFindField     = nullptr;  // query input
-	BStringView*   fFindStatus    = nullptr;  // "3 / 12" match counter
-	int32          fFindMatchStart = -1;      // offset of the current match
 
 	// ── Font zoom ──────────────────────────────────────────────────────────────
-	float          fZoomFactor    = 1.0f;     // desired output font multiplier
-	float          fAppliedZoom   = 1.0f;     // uniform zoom currently applied to the buffer
 
 	// ── Session window (separate floating window) ────────────────────────────
 	SessionWindow* fSessionWindow = nullptr;  // standalone session list (lazy)
 	BListView*     fSessionList   = nullptr;  // list inside fSessionWindow
 	BSplitView*    fSplit         = nullptr;  // (unused; chat has no sidebar now)
-	BSplitView*    fVSplit        = nullptr;  // draggable divider: chat | input pane
 	ClaudeTabView* fTabView       = nullptr;  // hosts the session tab(s)
+	ChatTabView*   fTab           = nullptr;  // the single tab (phase 1)
 
 	// Window minimum size (computed in _BuildLayout from the fixed row
 	// heights); used to clamp a restored frame so it never starts below
@@ -255,26 +237,17 @@ private:
 	std::unique_ptr<ChatSession> fSession;
 
 	// ── Code-block streaming state ───────────────────────────────────────────
-	bool           fInCodeBlock   = false;
-	std::string    fCodeLang;
-	std::string    fCodeBuffer;
-	std::string    fLineBuffer;
 
 	// ── WebFetch HTML stripping ──────────────────────────────────────────────
-	bool           fInWebFetch    = false;
 	// True once a thinking chunk has arrived this turn, so the first real
 	// text chunk can insert a separator after the dim reasoning block.
-	bool           fInThinking    = false;
-	std::string    fWebFetchBuf;
 
 	// ── Styling ─────────────────────────────────────────────────────────────
 	styling::Theme       fTheme;
 	styling::LanguageSet fLangSet;
 	styling::CodeStyler* fStyler      = nullptr;
-	md::MdRenderer*      fMdRenderer  = nullptr;
 
 	// Code views kept for cleanup.
-	std::vector<BView*>  fCodeViews;
 
 	// ── Export transcript ─────────────────────────────────────────────────────
 	BFilePanel*    fExportPanel   = nullptr;  // lazily created B_SAVE_PANEL
@@ -287,7 +260,6 @@ private:
 	// end — which is what defeated scrolling back to read.
 
 	// ── Spinner timer ────────────────────────────────────────────────────────
-	BMessageRunner* fSpinnerTimer  = nullptr;
 
 	// ── Inline thinking spinner state ─────────────────────────────────────────
 	// The spinner frame is drawn in fSpinnerView, a fixed-height strip
@@ -295,15 +267,8 @@ private:
 	// rewriting trailing text every 80 ms reflowed the document and fought
 	// the scroll position, which made the view jitter during a reply.
 	// fSpinnerActive guards the tick. A fresh verb + clock per turn.
-	BStringView* fSpinnerView   = nullptr;
-	bool       fSpinnerActive = false;
-	int        fSpinnerStep   = 0;
-	int        fSpinnerVerb   = 0;
-	bigtime_t  fSpinnerStart  = 0;
 
 	// ── Turn timing & tool tracking ───────────────────────────────────────────
-	bigtime_t       fTurnStartTime        = 0;
-	int             fToolsUsed            = 0;
 
 	// ── Worker thread ────────────────────────────────────────────────────────
 	// Owned by fSession now; the window only observes it (IsBusy) and

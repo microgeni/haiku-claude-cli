@@ -277,14 +277,14 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	_BuildMenuBar();
 	_BuildLayout();
 
-	// Markdown renderer (needs fOutput to exist).
-	fMdRenderer = new md::MdRenderer(fOutput);
+	// Markdown renderer (needs fTab->fOutput to exist).
+	fTab->fMdRenderer = new md::MdRenderer(fTab->fOutput);
 	// ChatWindow owns scroll positioning: it does a single _ScrollToBottom()
 	// per streamed chunk. Disable the renderer's own per-line ScrollToEnd()
 	// calls so the two don't issue several competing ScrollToOffset()s while
 	// the buffer is still reflowing — that fight is what makes the view
 	// jitter up and down after Send when the user had scrolled up.
-	fMdRenderer->SetAutoScroll(false);
+	fTab->fMdRenderer->SetAutoScroll(false);
 
 	// Update title with model name.
 	_UpdateTitle();
@@ -317,12 +317,12 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	// requested. Posted (not called inline) so it runs after the window is
 	// shown and the layout has settled.
 	if (!initialPrompt.empty()) {
-		fInput->SetText(initialPrompt.c_str());
+		fTab->fInput->SetText(initialPrompt.c_str());
 		if (autoSend) {
 			BMessage send(gui::MSG_SEND);
 			PostMessage(&send);
 		} else {
-			fInput->MakeFocus(true);
+			fTab->fInput->MakeFocus(true);
 		}
 	}
 }
@@ -341,8 +341,8 @@ ChatWindow::~ChatWindow()
 		fSession->SetRemote(nullptr);
 	}
 	delete fStyler;
-	delete fMdRenderer;
-	delete fSpinnerTimer;
+	delete fTab->fMdRenderer;
+	delete fTab->fSpinnerTimer;
 	delete fExportPanel;
 }
 
@@ -480,112 +480,6 @@ void ChatWindow::_BuildMenuBar()
 
 void ChatWindow::_BuildLayout()
 {
-	// ── Output BTextView (always-dark chat area) ─────────────────────────────
-	// B_FOLLOW_ALL so the text view fills its enclosing BScrollView (the chat
-	// uses all available space). The scroll view — not this view — is what
-	// the window layout sizes; we give fScroll explicit min AND max sizes
-	// below so the layout is free to shrink/grow it without the BTextView's
-	// content-derived minimum freezing the whole window's width.
-	fOutput = new ChatTextView(BRect(0, 0, 600, 400), "output",
-	                        BRect(4, 4, 596, 396),
-	                        B_FOLLOW_ALL, B_WILL_DRAW | B_FRAME_EVENTS);
-	fOutput->MakeEditable(false);
-	fOutput->MakeSelectable(true);
-	fOutput->SetWordWrap(true);
-	fOutput->SetStylable(true);
-	fOutput->SetViewColor(kColorChatBg);
-	fOutput->SetLowColor(kColorChatBg);
-	fOutput->SetHighColor(kColorText);
-	fOutput->SetFontAndColor(be_fixed_font, B_FONT_ALL, &kColorText);
-	// Pin a small explicit minimum directly on the text view. A bare
-	// BTextView reports a content-derived minimum (often its current
-	// width), which propagates up through the BScrollView and the
-	// BSplitView and freezes the whole window's minimum width at the
-	// current content width. An explicit small min keeps the window
-	// freely shrinkable; B_FOLLOW_ALL still lets it fill the scroll view.
-	fOutput->SetExplicitMinSize(BSize(80, 40));
-
-	// B_NO_BORDER: a bordered scroll view draws a light grey bevel whose
-	// bottom edge reads as a divider between the chat and the spinner row
-	// below it. Without it the chat surface and the spinner row share one
-	// continuous background (both kColorChatBg) and read as a single pane.
-	fScroll = new BScrollView("scroll", fOutput,
-	                          B_FOLLOW_NONE, 0, false, true, B_NO_BORDER);
-	// Decouple the chat's layout size from the BTextView's content-derived
-	// size: an explicit min lets it yield space to the fixed bottom strip,
-	// and an explicit *max* of unlimited tells the layout it may grow to
-	// fill all available space (so the chat uses the whole window) without
-	// the inner BTextView's intrinsic minimum freezing the window width.
-	fScroll->SetExplicitMinSize(BSize(120, 50));
-	fScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
-	// Also pin the *preferred* width small. The BScrollView otherwise
-	// derives a preferred width from its target's current content width and
-	// the window's BGroupLayout latches that as a minimum, re-freezing the
-	// window (and clipping the bottom buttons) once the frame shrinks past
-	// the current content width.
-	fScroll->SetExplicitPreferredSize(BSize(120, 50));
-
-	// ── Welcome splash (shown above the chat until the first turn) ───────────
-	fWelcome = new WelcomeView();
-
-	// Jump-to-newest button. It lives in the bottom button column beside
-	// Send/Clear rather than floating over the chat: as a window-level
-	// overlay it was positioned from fScroll->Frame(), which is in the
-	// chat column's coordinate space, so it landed near the top-left of
-	// the window instead of over the chat. Keeping it in the layout also
-	// means it can never drift out of place on resize.
-	//
-	// It lives at the right end of the spinner strip below the chat (see
-	// the strip's construction further down), so it sits with the chat it
-	// acts on rather than among the input controls. Permanently visible
-	// and enabled only when there is content below the viewport — on a
-	// fixed-height row a disabled button costs nothing and keeps the row
-	// from ever changing shape.
-	fJumpBtn = new BButton("jumpbtn", "\xE2\x86\x93", // ↓
-	                        new BMessage(gui::MSG_JUMP_BOTTOM));
-	fJumpBtn->SetToolTip("Scroll down to the newest message");
-	fJumpBtn->SetEnabled(false);
-
-	// ── Token bar ────────────────────────────────────────────────────────────
-	fTokenBar = new TokenBar();
-	// Mirror any pre-existing ludicrous state (e.g. restored session) so the
-	// badge matches the Tools menu checkmark from the start.
-	fTokenBar->SetLudicrous(api::g_ludicrous_mode.load());
-
-	// ── Session list ─────────────────────────────────────────────────────────
-	// The saved-session browser lives in its own floating SessionWindow now
-	// (View ▸ Sessions toggles it), not a docked sidebar. It is created lazily
-	// the first time the user opens it (_ToggleSessionList) so the chat window
-	// stays lean; fSessionList points at the list inside that window once it
-	// exists.
-
-	// ── Input area ───────────────────────────────────────────────────────────
-	fInput = new InputView("input");
-	// Wrap the input in a BScrollView so a vertical scrollbar appears on the
-	// right when the typed text grows taller than the visible area. Horizontal
-	// scrolling stays off (the input word-wraps).
-	fInputScroll = new BScrollView("inputscroll", fInput,
-		B_FOLLOW_ALL, B_FRAME_EVENTS, false /*horizontal*/, true /*vertical*/,
-		B_NO_BORDER);
-	// A BTextView only grows to its content height, so when the typed text is
-	// shorter than the input area the scroll view shows its own background
-	// below the text — a grey strip against the dark input. Paint the scroll
-	// view (and its inner document area) in the same dark chat colour so that
-	// empty region blends seamlessly with the input instead of showing grey.
-	fInputScroll->SetViewColor(kColorChatBg);
-	fInputScroll->SetLowColor(kColorChatBg);
-	// Host the scroll view in an InputContainer (Genio TerminalTab pattern):
-	// the container claims the layout space and manually resizes the scroll
-	// view to fill it, so the input reliably takes the whole bottom-bar area
-	// without any content-driven size overrides. The starting height is a
-	// few text lines tall.
-	font_height ifh;
-	be_plain_font->GetHeight(&ifh);
-	const float kInputLineH = ifh.ascent + ifh.descent + ifh.leading + 1.0f;
-	const float kInputRowH  = 5.0f * kInputLineH + 12.0f;
-	fInputHost = new InputContainer("inputhost");
-	fInputHost->SetContent(fInputScroll, kInputRowH);
-
 	// ── Model picker ─────────────────────────────────────────────────────────
 	fModelMenu  = new BPopUpMenu(fSession->Model().c_str());
 	fModelField = new BMenuField("modelpicker", "Model:", fModelMenu);
@@ -594,242 +488,16 @@ void ChatWindow::_BuildLayout()
 	// ── Settings dialog (separate window, created hidden) ─────────────────────
 	// The model picker lives inside the dialog (reparented there by the
 	// layout builder). The dialog is shown/hidden via File ▸ Settings.
-	fSettings = new SettingsDialog(this, fSession->SystemPrompt(), fSession->MaxTokens(),
-	                               fSession->NotifyMinSeconds(), fSession->WorkingDir(), fModelField);
+	fSettings = new SettingsDialog(this, fSession->SystemPrompt(),
+	                               fSession->MaxTokens(),
+	                               fSession->NotifyMinSeconds(),
+	                               fSession->WorkingDir(), fModelField);
 
-	// ── Find bar (hidden until Cmd-F) ─────────────────────────────────────────
-	// A thin horizontal strip: query field | ◀ | ▶ | counter | ✕.
-	fFindField = new BTextControl("findfield", nullptr, "",
-	                              new BMessage(gui::MSG_FIND_NEXT));
-	fFindField->SetModificationMessage(new BMessage(gui::MSG_FIND_LIVE));
-	// Esc inside the find field closes the find bar. The filter must go on the
-	// inner BTextView (the view that is actually focused and receives key
-	// events) — a filter on the BTextControl itself never sees the keystroke.
-	if (BTextView* findTV = fFindField->TextView()) {
-		findTV->AddFilter(new BMessageFilter(B_KEY_DOWN,
-			[](BMessage* msg, BHandler** /*target*/, BMessageFilter* filter)
-				-> filter_result {
-				const char* bytes = nullptr;
-				if (msg->FindString("bytes", &bytes) == B_OK
-				    && bytes != nullptr && bytes[0] == B_ESCAPE) {
-					if (BLooper* looper = filter->Looper())
-						looper->PostMessage(gui::MSG_FIND_CLOSE);
-					return B_SKIP_MESSAGE;
-				}
-				return B_DISPATCH_MESSAGE;
-			}));
-	}
-	fFindStatus = new BStringView("findstatus", "");
-	BButton* findPrev  = new BButton("findprev",  "\xE2\x97\x80", // ◀
-	                                  new BMessage(gui::MSG_FIND_PREV));
-	BButton* findNext  = new BButton("findnext",  "\xE2\x96\xB6", // ▶
-	                                  new BMessage(gui::MSG_FIND_NEXT));
-	BButton* findClose = new BButton("findclose", "\xE2\x9C\x95", // ✕
-	                                  new BMessage(gui::MSG_FIND_CLOSE));
-	findPrev->SetExplicitSize(BSize(ScalePx(32), B_SIZE_UNSET));
-	findNext->SetExplicitSize(BSize(ScalePx(32), B_SIZE_UNSET));
-	findClose->SetExplicitSize(BSize(ScalePx(32), B_SIZE_UNSET));
-
-	fFindBar = new BView("findbar", B_WILL_DRAW | B_SUPPORTS_LAYOUT);
-	fFindBar->SetResizingMode(B_FOLLOW_NONE);
-	fFindBar->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Group<>(fFindBar, B_HORIZONTAL, B_USE_SMALL_SPACING)
-		.SetInsets(B_USE_SMALL_INSETS, 4, B_USE_SMALL_INSETS, 4)
-		.Add(new BStringView("findlabel", "Find:"), 0.0f)
-		.Add(fFindField, 1.0f)
-		.Add(findPrev, 0.0f)
-		.Add(findNext, 0.0f)
-		.Add(fFindStatus, 0.0f)
-		.Add(findClose, 0.0f)
-	.End();
-
-	// ── Layout ────────────────────────────────────────────────────────────────
-	// The chat area is now the sole horizontal content — the saved-session
-	// browser lives in its own floating SessionWindow, so there is no docked
-	// sidebar or horizontal splitter here. The chat column (welcome splash +
-	// scroll) is a BGroupView so its own layout reflows its children on
-	// resize.
-	BGroupView* chatColumn = new BGroupView("chatcolumn", B_VERTICAL, 0.0f);
-	BLayoutBuilder::Group<>(chatColumn)
-		.Add(fWelcome, 0.0f)
-		.Add(fScroll, 1.0f)
-	.End();
-
-	// ── Bottom input pane ─────────────────────────────────────────────────────
-	// Built to match Genio's ConsoleIOTabView verbatim — the golden-standard
-	// pane with a content area and a side button column:
-	//
-	//   Group(this, B_HORIZONTAL, 0.0f)
-	//     .Add(content, 3.0f)
-	//     .AddGroup(B_VERTICAL, 0.0f)
-	//       .SetInsets(B_USE_SMALL_SPACING)
-	//       .AddGlue()
-	//       .Add(button)…
-	//     .End()
-	//
-	// The input takes weight 3 (fills all leftover width); the buttons live
-	// in a weight-0 vertical sub-group with a leading glue, so they keep
-	// their natural width pinned to the right and never get clipped or
-	// stretched. fInputBar is a BGroupView so its own layout reflows its
-	// children on a live resize (no LayoutView/InvalidateTree hack needed).
-	// ── Bottom input pane ─────────────────────────────────────────────────────
-	// Genio ConsoleIOTabView idiom: input fills the width (weight 1), a
-	// compact button column sits on the right. The input scroll view is told
-	// to FILL the row height (B_SIZE_UNLIMITED max) so it is exactly as tall
-	// as the button column — no top/bottom misalignment or dead gap. The row
-	// height is therefore driven by the buttons (two visible at a time, since
-	// Send and Stop share a slot), giving a comfortable multi-line input.
-	fSend = new BButton("send", "Send", new BMessage(gui::MSG_SEND));
-	fSend->MakeDefault(true);
-	fStop = new BButton("stop", "Stop", new BMessage(gui::MSG_CANCEL));
-	fStop->Hide();   // hidden until busy; Send shows in its place
-	fClearBtn = new BButton("clearbtn", "Clear",
-		new BMessage(gui::MSG_CLEAR_OUTPUT));
-	// A uniform button width keeps the column tidy.
-	float inBtnW = std::max({ fSend->PreferredSize().Width(),
-	                          fStop->PreferredSize().Width(),
-	                          fClearBtn->PreferredSize().Width() });
-	fSend->SetExplicitSize(BSize(inBtnW, B_SIZE_UNSET));
-	fStop->SetExplicitSize(BSize(inBtnW, B_SIZE_UNSET));
-	fClearBtn->SetExplicitSize(BSize(inBtnW, B_SIZE_UNSET));
-
-	fInputBar = new BGroupView("inputbar", B_HORIZONTAL, B_USE_SMALL_SPACING);
-	fInputBar->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Group<>(fInputBar)
-		.SetInsets(0.0f, 0.0f, 0.0f, 0.0f)
-		.Add(fInputHost, 1.0f)
-		.AddGroup(B_VERTICAL, B_USE_SMALL_SPACING, 0.0f)
-			.SetInsets(0.0f, 0.0f, 2.0f, 2.0f)
-			// Trailing glue pushes the button column to the TOP of the input
-			// pane, so Send/Stop/Clear sit at the top edge of the input area.
-			.Add(fSend)
-			.Add(fStop)
-			.Add(fClearBtn)
-			.AddGlue()
-		.End()
-	.End();
-
-	// ── Bottom pane container ──────────────────────────────────────────────────
-	// The find bar and input bar form one logical "input pane" that docks
-	// against the chat area. Grouping them into a single BGroupView lets the
-	// whole pane be the bottom item of a vertical BSplitView, so the divider
-	// between chat and input is draggable (Genio editor/output split idiom).
-	// The token bar is NOT part of this pane: it belongs to the chat area
-	// above the divider, so the divider sits directly below the token bar and
-	// the usage readout stays pinned to the chat output it describes.
-	BGroupView* inputPane = new BGroupView("inputpane", B_VERTICAL, 0.0f);
-	fInputPane = inputPane;   // keep a member handle for show/hide toggling
-	inputPane->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Group<>(inputPane)
-		.Add(fFindBar, 0.0f)
-		.Add(fInputBar, 1.0f)
-	.End();
-	// Do NOT force an explicit minimum on the pane. Genio's ConsoleIOTabView
-	// lets the layout engine derive the pane's minimum from its children, so
-	// the button column (Send/Stop/Clear) always reserves its full height and
-	// the buttons never clip when the window or splitter shrinks the pane.
-	// The input host carries its own small min; the derived pane min is the
-	// taller of the input row and the button column.
-
-	// ── Chat area (top of the vertical split) ──────────────────────────────────
-	// The sidebar/chat split plus the token bar form the top item. Keeping the
-	// token bar here — above the divider — means the draggable divider sits
-	// directly below the token bar, and the usage readout stays attached to the
-	// chat output it summarises rather than riding up and down with the input.
-	// ── Spinner strip ────────────────────────────────────────────────────────
-	// A thin row directly below the chat holding the "thinking…" indicator
-	// on the left and the jump-to-latest button on the right. Its height is
-	// reserved permanently.
-	//
-	// The spinner used to be written into the chat BTextView and rewritten
-	// every 80 ms, which changed the document length on every tick —
-	// reflowing the text and fighting the scroll position. That was the
-	// jitter during a reply. A dedicated row never changes the layout, so
-	// ticking it costs one SetText().
-	fSpinnerView = new BStringView("spinnertext", "");
-	fSpinnerView->SetViewColor(kColorChatBg);
-	fSpinnerView->SetLowColor(kColorChatBg);
-	fSpinnerView->SetHighColor(kColorInputCyan);
-
-	BGroupView* spinnerRow = new BGroupView("spinnerrow", B_HORIZONTAL,
-	                                        B_USE_SMALL_SPACING);
-	spinnerRow->SetViewColor(kColorChatBg);
-	{
-		font_height sfh;
-		be_plain_font->GetHeight(&sfh);
-		const float textH = std::ceil(sfh.ascent + sfh.descent + sfh.leading);
-		// Tall enough for a compact square button, so the row height is
-		// stable whether or not the button is showing.
-		const float rowH  = std::max(textH + ScalePx(4.0f), ScalePx(22.0f));
-		// Match the chat's vertical scrollbar so the button lines up with
-		// the scrollbar column above it. GetScrollBarWidth() returns the
-		// BRect-style width (right - left), which spans one more pixel
-		// column than its value — measured 31.0 for a 32-pixel bar — so
-		// add one to get the pixel width the layout wants.
-		//
-		// B_V_SCROLL_BAR_WIDTH is only a last-resort fallback: it is a
-		// static 14.0 and is badly wrong wherever the user has resized
-		// their scrollbars (31.0 on this system).
-		float sbW = B_V_SCROLL_BAR_WIDTH;
-		if (be_control_look != nullptr) {
-			const float w = be_control_look->GetScrollBarWidth(B_VERTICAL);
-			if (w > 0.0f) sbW = w;
-		}
-		fJumpBtn->SetExplicitSize(BSize(sbW + 1.0f, rowH));
-		spinnerRow->SetExplicitSize(BSize(B_SIZE_UNSET, rowH));
-		spinnerRow->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, rowH));
-	}
-	BLayoutBuilder::Group<>(spinnerRow)
-		// No right inset: any padding there shows as a black gap between
-		// the button and the window edge. Left inset only, to keep the
-		// spinner text off the edge.
-		.SetInsets(B_USE_SMALL_INSETS, 0.0f, 0.0f, 0.0f)
-		// Glue rather than a weight on the label: a BStringView will not
-		// stretch past its preferred width, so a weight would leave the
-		// button parked right after the text instead of at the edge. The
-		// glue absorbs all spare width and pins the button hard right.
-		.Add(fSpinnerView, 0.0f)
-		.AddGlue()
-		.Add(fJumpBtn,     0.0f)
-	.End();
-
-	// Outer bar: panel grey. The spinner row is a sibling of the chat
-	// column, so it runs the full width and its surface aligns with the
-	// chat's left edge (no sidebar splitter to inset around any more).
-	BGroupView* spinnerBar = new BGroupView("spinnerbar", B_HORIZONTAL, 0.0f);
-	spinnerBar->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Group<>(spinnerBar)
-		.SetInsets(0.0f, 0.0f, 0.0f, 0.0f)
-		.Add(spinnerRow, 1.0f)
-	.End();
-
-	BGroupView* chatArea = new BGroupView("chatarea", B_VERTICAL, 0.0f);
-	chatArea->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Group<>(chatArea)
-		.Add(chatColumn, 1.0f)
-		.Add(spinnerBar, 0.0f)
-		.Add(fTokenBar,  0.0f)
-	.End();
-
-	// ── Vertical split: chat (top) over input pane (bottom) ────────────────────
-	// Mirrors Genio's nested AddSplit(B_VERTICAL): the chat area (sidebar/chat
-	// split + token bar) is the top item, the input pane the bottom item, so
-	// dragging the divider trades height between the chat output and the input.
-	fVSplit = new BSplitView(B_VERTICAL, 1.0f);
-	fVSplit->SetName("vsplit");
-	BLayoutBuilder::Split<>(fVSplit)
-		.Add(chatArea,  0.89f)   // chat area — takes most of the height
-		.Add(inputPane, 0.11f);  // input pane — collapsible (~half its old size)
-	// The input pane is collapsible; the chat (index 0) is not.
-	fVSplit->SetCollapsible(0, false);
-	fVSplit->SetCollapsible(1, true);
-
-	// The whole chat surface (chat area + input pane) becomes the content
-	// of a single tab. With one tab the strip is hidden, so this is
-	// pixel-identical to the pre-tabs layout — which is exactly the check
-	// that tells us the split has not changed anything visible.
+	// The chat surface is the content of a single tab. With one tab the
+	// strip is hidden, so this is pixel-identical to the pre-tabs layout.
+	fTab     = new ChatTabView(fStyler);
 	fTabView = new ClaudeTabView("tabs", this);
-	fTabView->AddTab("Chat", fVSplit);
+	fTabView->AddTab("Chat", fTab);
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 		.Add(fMenuBar, 0.0f)
@@ -847,39 +515,24 @@ void ChatWindow::_BuildLayout()
 	// views' real derived minimums (not magic numbers, and not Frame(), which
 	// is still empty before the first layout pass).
 
-	const float kInputPaneMinH = fInputBar->MinSize().height;
-	// Keep the chat area itself usable; its derived min (a tiny BTextView min
-	// plus the token bar) can be near-zero, so floor it to a few visible lines.
-	const float kChatAreaMinH  = std::max(ScalePx(120.0f), chatArea->MinSize().height);
-	const float kMenuH         = fMenuBar ? fMenuBar->PreferredSize().height
-	                                      : ScalePx(20.0f);
-	const float kSplitterH     = fVSplit->SplitterSize();
-
-	const float minH = kMenuH + kChatAreaMinH + kSplitterH + kInputPaneMinH
+	const float kMenuH = fMenuBar ? fMenuBar->PreferredSize().height
+	                              : ScalePx(20.0f);
+	// The tab computes its own content floors while it still has the local
+	// views in scope; the window only adds the menu bar and frame slack.
+	// NOTE: the tab strip's height is deliberately NOT included — it is
+	// hidden at one tab. It must be added when a second tab can appear
+	// (docs/TABS_PLAN.md, phase 3).
+	const float minH = kMenuH + fTab->MinContentHeight()
 	                 + ScalePx(8.0f) /*frame slack*/;
 
 	// Horizontal floor: the window must be at least as wide as the widest of
 	// its full-width rows — the input bar (input field + button column) and
 	// the chat area (chat split + token bar) — plus a little frame slack, so
 	// the button column is never pushed off the right edge.
-	const float minW = std::max({ ScalePx(360.0f),
-	                              fInputBar->MinSize().width + ScalePx(8.0f),
-	                              chatArea->MinSize().width + ScalePx(8.0f) });
+	const float minW = fTab->MinContentWidth();
 	SetSizeLimits(minW, 32767, minH, 32767);
 	fWindowMinH = minH;
 	fWindowMinW = minW;
-
-	// Belt-and-suspenders: pin the pane's minimum height to the input bar's
-	// own derived minimum (the button column / input row), NOT the whole
-	// pane's (which includes the currently-hidden find bar). This gives the
-	// vertical BSplitView an unambiguous floor so it can never crush the pane
-	// and clip the Send/Stop/Clear buttons, without wasting input height on
-	// the find bar while it is hidden.
-	inputPane->SetExplicitMinSize(BSize(B_SIZE_UNSET,
-	                                     fInputBar->MinSize().height));
-
-	// Find bar starts hidden; Cmd-F reveals it.
-	if (fFindBar) fFindBar->Hide();
 
 	// The session browser is a separate floating window created on demand by
 	// View ▸ Sessions; nothing to hide here.
@@ -896,10 +549,10 @@ void ChatWindow::_BuildLayout()
 	// Load persisted prompt history so Up/Down recalls prompts from previous
 	// GUI sessions (a plain-text file, separate from the CLI's libedit
 	// repl_history).
-	if (fInput) fInput->LoadHistory(paths::GuiHistoryPath());
+	if (fTab->fInput) fTab->fInput->LoadHistory(paths::GuiHistoryPath());
 
 	// Give input focus on startup.
-	fInput->MakeFocus(true);
+	fTab->fInput->MakeFocus(true);
 }
 
 void ChatWindow::_PopulateModelMenu()
@@ -980,9 +633,9 @@ void ChatWindow::FrameResized(float w, float h)
 		fSplit->InvalidateLayout(true);
 		fSplit->Relayout();
 	}
-	if (fVSplit) {
-		fVSplit->InvalidateLayout(true);
-		fVSplit->Relayout();
+	if (fTab->fVSplit) {
+		fTab->fVSplit->InvalidateLayout(true);
+		fTab->fVSplit->Relayout();
 	}
 
 	// During a live drag the app_server issues a continuous stream of
@@ -991,30 +644,30 @@ void ChatWindow::FrameResized(float w, float h)
 	// — the Send/Stop/Clear column can be left un-redrawn and appear to vanish.
 	// Force the whole input bar (and each button) to repaint every tick so the
 	// buttons stay on screen throughout the drag.
-	if (fInputBar) {
-		fInputBar->Invalidate();
-		if (fSend) fSend->Invalidate();
-		if (fStop) fStop->Invalidate();
-		if (fClearBtn) fClearBtn->Invalidate();
+	if (fTab->fInputBar) {
+		fTab->fInputBar->Invalidate();
+		if (fTab->fSend) fTab->fSend->Invalidate();
+		if (fTab->fStop) fTab->fStop->Invalidate();
+		if (fTab->fClearBtn) fTab->fClearBtn->Invalidate();
 	}
 
-	if (fInputPane && fInputPane->IsHidden()
+	if (fTab->fInputPane && fTab->fInputPane->IsHidden()
 			&& fInputItem && fInputItem->IsMarked()) {
-		fInputPane->Show();
+		fTab->fInputPane->Show();
 	}
 	// The TokenBar text is drawn by hand; repaint it so its right-aligned
 	// context label re-runs the collision logic at the new width.
-	if (fTokenBar)
-		fTokenBar->Invalidate();
+	if (fTab->fTokenBar)
+		fTab->fTokenBar->Invalidate();
 	_RepositionOverlays();
 	// Keep output text rect in sync with the view bounds so word-wrap
 	// and Insert() render correctly after the window is resized.
-	if (fOutput) {
-		BRect b = fOutput->Bounds();
-		fOutput->SetTextRect(b.InsetByCopy(4.0f, 4.0f));
+	if (fTab->fOutput) {
+		BRect b = fTab->fOutput->Bounds();
+		fTab->fOutput->SetTextRect(b.InsetByCopy(4.0f, 4.0f));
 	}
-	if (fInput && fInput->IsFocus())
-		fInput->Invalidate();
+	if (fTab->fInput && fTab->fInput->IsFocus())
+		fTab->fInput->Invalidate();
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,7 +697,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_JUMP_BOTTOM:
 		_ScrollToBottom();
-		if (fJumpBtn) fJumpBtn->SetEnabled(false);
+		if (fTab->fJumpBtn) fTab->fJumpBtn->SetEnabled(false);
 		break;
 
 	case gui::MSG_SETTINGS:
@@ -1105,18 +758,18 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// in the split and shows as a grey strip. Hiding the whole pane lets
 		// the vertical split give its space back to the chat area, so the chat
 		// fills down to the window's bottom edge.
-		if (fInputPane) {
-			if (fInputPane->IsHidden()) {
-				fInputPane->Show();
+		if (fTab->fInputPane) {
+			if (fTab->fInputPane->IsHidden()) {
+				fTab->fInputPane->Show();
 				if (fInputItem) fInputItem->SetMarked(true);
-				if (fInput) fInput->MakeFocus(true);
+				if (fTab->fInput) fTab->fInput->MakeFocus(true);
 			} else {
-				fInputPane->Hide();
+				fTab->fInputPane->Hide();
 				if (fInputItem) fInputItem->SetMarked(false);
 			}
-			if (fVSplit) {
-				fVSplit->InvalidateLayout(true);
-				fVSplit->Relayout();
+			if (fTab->fVSplit) {
+				fTab->fVSplit->InvalidateLayout(true);
+				fTab->fVSplit->Relayout();
 			}
 		}
 		break;
@@ -1150,7 +803,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_CLEAR_HISTORY: {
 		// Confirm before wiping persisted prompt history.
-		const size_t n = fInput ? fInput->HistoryCount() : 0;
+		const size_t n = fTab->fInput ? fTab->fInput->HistoryCount() : 0;
 		if (n == 0) {
 			BAlert* none = new BAlert("Prompt History",
 				"There are no saved prompts to clear.", "OK");
@@ -1166,7 +819,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 		confirm->SetShortcut(0, B_ESCAPE);
 		if (confirm->Go() == 1) {   // "Clear"
-			if (fInput) fInput->ClearHistory();
+			if (fTab->fInput) fTab->fInput->ClearHistory();
 			// Remove the on-disk file so the cleared state persists.
 			BEntry(paths::GuiHistoryPath().c_str()).Remove();
 		}
@@ -1185,7 +838,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_FIND_LIVE:
 		// Query text changed — re-search from the top without advancing
 		// past the current match.
-		fFindMatchStart = -1;
+		fTab->fFindMatchStart = -1;
 		_FindNext(true);
 		break;
 
@@ -1194,9 +847,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_FIND_CLOSE:
-		if (fFindBar && !fFindBar->IsHidden()) {
-			fFindBar->Hide();
-			fInput->MakeFocus(true);
+		if (fTab->fFindBar && !fTab->fFindBar->IsHidden()) {
+			fTab->fFindBar->Hide();
+			fTab->fInput->MakeFocus(true);
 		}
 		break;
 
@@ -1339,21 +992,21 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			// First real output of the turn — erase the thinking spinner.
 			_SpinnerStop();
 			// If we streamed a thinking block, separate it from the reply.
-			if (fInThinking) {
+			if (fTab->fInThinking) {
 				_AppendText("\n");
-				fInThinking = false;
+				fTab->fInThinking = false;
 			}
-			if (fInWebFetch) {
-				fWebFetchBuf += text;
+			if (fTab->fInWebFetch) {
+				fTab->fWebFetchBuf += text;
 				// If clearly not HTML after 40 chars, emit directly.
-				if (fWebFetchBuf.find("text/html") == std::string::npos &&
-				    fWebFetchBuf.find("<html")     == std::string::npos &&
-				    fWebFetchBuf.find("<HTML")     == std::string::npos &&
-				    fWebFetchBuf.size() > 40) {
-					fInWebFetch = false;
-					if (fMdRenderer) fMdRenderer->Write(fWebFetchBuf);
-					else             _AppendText(fWebFetchBuf);
-					fWebFetchBuf.clear();
+				if (fTab->fWebFetchBuf.find("text/html") == std::string::npos &&
+				    fTab->fWebFetchBuf.find("<html")     == std::string::npos &&
+				    fTab->fWebFetchBuf.find("<HTML")     == std::string::npos &&
+				    fTab->fWebFetchBuf.size() > 40) {
+					fTab->fInWebFetch = false;
+					if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fWebFetchBuf);
+					else             _AppendText(fTab->fWebFetchBuf);
+					fTab->fWebFetchBuf.clear();
 				}
 			} else {
 				_ProcessChunk(text);
@@ -1365,8 +1018,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			// fighting several competing ScrollToOffset() calls.
 			if (stick)
 				_ScrollToBottom();
-			else if (fJumpBtn)
-				fJumpBtn->SetEnabled(true);  // new content is below the fold
+			else if (fTab->fJumpBtn)
+				fTab->fJumpBtn->SetEnabled(true);  // new content is below the fold
 		}
 		break;
 	}
@@ -1377,28 +1030,28 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			const bool stick = _IsNearBottom();
 			_SpinnerStop();
 			// Header once per turn, then stream the reasoning dim.
-			if (!fInThinking) {
-				AppendWithColor(fOutput, "\xF0\x9F\x92\xAD thinking\xE2\x80\xA6\n",
-				                kColorToolLine, fZoomFactor);
-				fInThinking = true;
+			if (!fTab->fInThinking) {
+				AppendWithColor(fTab->fOutput, "\xF0\x9F\x92\xAD thinking\xE2\x80\xA6\n",
+				                kColorToolLine, fTab->fZoomFactor);
+				fTab->fInThinking = true;
 			}
-			AppendWithColor(fOutput, text, kColorToolLine, fZoomFactor);
+			AppendWithColor(fTab->fOutput, text, kColorToolLine, fTab->fZoomFactor);
 			if (stick) _ScrollToBottom();
 		}
 		break;
 	}
 
 	case gui::MSG_DONE:
-		if (fInCodeBlock) { fInCodeBlock = false; _FlushCodeBlock(); }
+		if (fTab->fInCodeBlock) { fTab->fInCodeBlock = false; _FlushCodeBlock(); }
 		// Emit a trailing partial line before flushing so it isn't lost.
-		if (!fLineBuffer.empty() && !fInCodeBlock) {
-			if (fMdRenderer) fMdRenderer->Write(fLineBuffer);
-			else             _AppendText(fLineBuffer);
+		if (!fTab->fLineBuffer.empty() && !fTab->fInCodeBlock) {
+			if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fLineBuffer);
+			else             _AppendText(fTab->fLineBuffer);
 		}
-		fLineBuffer.clear();
-		if (fMdRenderer)  fMdRenderer->Flush();
-		fInWebFetch = false;
-		fWebFetchBuf.clear();
+		fTab->fLineBuffer.clear();
+		if (fTab->fMdRenderer)  fTab->fMdRenderer->Flush();
+		fTab->fInWebFetch = false;
+		fTab->fWebFetchBuf.clear();
 		break;
 
 	case gui::MSG_TOOL_START: {
@@ -1409,8 +1062,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		msg->FindString("name",    &name);
 		msg->FindString("summary", &summary);
 		if (name && std::string(name) == "WebFetch") {
-			fInWebFetch = true;
-			fWebFetchBuf.clear();
+			fTab->fInWebFetch = true;
+			fTab->fWebFetchBuf.clear();
 		}
 		std::string line = "\n\xE2\x9A\x99 "; // ⚙
 		if (name)    { line += name;    line += ": "; }
@@ -1425,7 +1078,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// style so it reads as system commentary, not assistant text.
 		// Flush any partial streamed line first so the nudge can't tear
 		// a half-rendered sentence or glue to it without a break.
-		if (fMdRenderer) fMdRenderer->Flush();
+		if (fTab->fMdRenderer) fTab->fMdRenderer->Flush();
 		const char* text = nullptr;
 		if (msg->FindString("text", &text) == B_OK && text)
 			_AppendToolLine("\n" + std::string(text) + "\n");
@@ -1437,20 +1090,20 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		bool        ok   = true;
 		msg->FindString("name", &name);
 		msg->FindBool("ok",     &ok);
-		if (fInWebFetch) {
-			fInWebFetch = false;
-			if (!fWebFetchBuf.empty()) {
-				const std::string stripped = md::StripHtml(fWebFetchBuf);
-				if (fMdRenderer) fMdRenderer->Write(stripped + "\n");
+		if (fTab->fInWebFetch) {
+			fTab->fInWebFetch = false;
+			if (!fTab->fWebFetchBuf.empty()) {
+				const std::string stripped = md::StripHtml(fTab->fWebFetchBuf);
+				if (fTab->fMdRenderer) fTab->fMdRenderer->Write(stripped + "\n");
 				else             _AppendText(stripped + "\n");
-				fWebFetchBuf.clear();
+				fTab->fWebFetchBuf.clear();
 			}
 		}
 		std::string line = ok ? "\xE2\x9C\x85 " : "\xE2\x9D\x8C "; // ✅/❌
 		if (name) line += name;
 		line += '\n';
 		_AppendToolLine(line);
-		++fToolsUsed;
+		++fTab->fToolsUsed;
 		break;
 	}
 
@@ -1470,33 +1123,33 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (!rawDiff || !rawDiff[0]) break;
 
 		// Blank line before the diff block for visual separation.
-		AppendWithColor(fOutput, "\n", kColorToolLine, fZoomFactor);
+		AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
 
 		std::istringstream iss(rawDiff);
 		std::string line;
 		while (std::getline(iss, line)) {
 			if (line.empty()) {
-				AppendWithColor(fOutput, "\n", kColorToolLine, fZoomFactor);
+				AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
 				continue;
 			}
 			const char sigil = line[0];
 			const std::string text = line.substr(1) + "\n";
 			switch (sigil) {
 				case '!':
-					AppendWithColor(fOutput, text, kColorDiffHeader, fZoomFactor);
+					AppendWithColor(fTab->fOutput, text, kColorDiffHeader, fTab->fZoomFactor);
 					break;
 				case '+':
-					AppendWithColor(fOutput, "+ " + text, kColorDiffAdd, fZoomFactor);
+					AppendWithColor(fTab->fOutput, "+ " + text, kColorDiffAdd, fTab->fZoomFactor);
 					break;
 				case '-':
-					AppendWithColor(fOutput, "- " + text, kColorDiffRemove, fZoomFactor);
+					AppendWithColor(fTab->fOutput, "- " + text, kColorDiffRemove, fTab->fZoomFactor);
 					break;
 				default: // ' ' context
-					AppendWithColor(fOutput, "  " + text, kColorToolLine, fZoomFactor);
+					AppendWithColor(fTab->fOutput, "  " + text, kColorToolLine, fTab->fZoomFactor);
 					break;
 			}
 		}
-		AppendWithColor(fOutput, "\n", kColorToolLine, fZoomFactor);
+		AppendWithColor(fTab->fOutput, "\n", kColorToolLine, fTab->fZoomFactor);
 		if (diffStick) _ScrollToBottom();
 		break;
 	}
@@ -1530,9 +1183,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_SpinnerStop();
 		const char* text = nullptr;
 		if (msg->FindString("text", &text) == B_OK && text) {
-			AppendWithColor(fOutput,
+			AppendWithColor(fTab->fOutput,
 			    std::string("\n\xE2\x9A\xA0 ") + text + "\n", // ⚠
-			    kColorError, fZoomFactor);
+			    kColorError, fTab->fZoomFactor);
 			// Deliberately unconditional: an error outranks the user's
 			// reading position — it should never scroll past unseen.
 			_ScrollToBottom();
@@ -1553,9 +1206,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// only commits the mutated history on success.
 		fSession->SetTurnCommitted(ok);
 		fSession->AddTokens(input, output);
-		if (fTokenBar) {
-			fTokenBar->SetTokens(fSession->InputTokens(), maxCtx > 0 ? maxCtx : fSession->MaxTokens());
-			fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
+		if (fTab->fTokenBar) {
+			fTab->fTokenBar->SetTokens(fSession->InputTokens(), maxCtx > 0 ? maxCtx : fSession->MaxTokens());
+			fTab->fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
 		}
 		break;
 	}
@@ -1566,22 +1219,22 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		fSession->Join();
 
 		// Stop spinner.
-		delete fSpinnerTimer;
-		fSpinnerTimer = nullptr;
+		delete fTab->fSpinnerTimer;
+		fTab->fSpinnerTimer = nullptr;
 		_SpinnerStop();
 
 		// Flush any open code block.
-		if (fInCodeBlock) { fInCodeBlock = false; _FlushCodeBlock(); }
+		if (fTab->fInCodeBlock) { fTab->fInCodeBlock = false; _FlushCodeBlock(); }
 		// Emit a final partial line (a response that didn't end in '\n')
 		// before flushing the renderer so trailing text isn't dropped.
-		if (!fLineBuffer.empty() && !fInCodeBlock) {
-			if (fMdRenderer) fMdRenderer->Write(fLineBuffer);
-			else             _AppendText(fLineBuffer);
+		if (!fTab->fLineBuffer.empty() && !fTab->fInCodeBlock) {
+			if (fTab->fMdRenderer) fTab->fMdRenderer->Write(fTab->fLineBuffer);
+			else             _AppendText(fTab->fLineBuffer);
 		}
-		fLineBuffer.clear();
-		if (fMdRenderer)  fMdRenderer->Flush();
-		fInWebFetch = false;
-		fWebFetchBuf.clear();
+		fTab->fLineBuffer.clear();
+		if (fTab->fMdRenderer)  fTab->fMdRenderer->Flush();
+		fTab->fInWebFetch = false;
+		fTab->fWebFetchBuf.clear();
 
 		// Commit the turn to history. ChatSession owns the rules (adopt the
 		// worker's array on success, rebuild from the pending text on
@@ -1599,13 +1252,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				break;
 		}
 
-		if (fTokenBar)
-			fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
+		if (fTab->fTokenBar)
+			fTab->fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
 		_SetBusy(false);
 		_UpdateTitle();
 
 		// Streamed text is now inserted pre-scaled to the current zoom
-		// (the renderer and AppendWithColor honour fZoomFactor), so no
+		// (the renderer and AppendWithColor honour fTab->fZoomFactor), so no
 		// retro-scaling is needed here.
 
 		// Auto-save session to BFS after every completed turn.
@@ -1627,10 +1280,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// the user knows the result is ready even while focused on the app
 		// doing something else. Short turns are silent to avoid noise.
 		{
-			const bigtime_t elapsed = system_time() - fTurnStartTime;
+			const bigtime_t elapsed = system_time() - fTab->fTurnStartTime;
 			const int       elapsedSec = static_cast<int>(elapsed / 1000000LL);
 			const bool      longTurn   = elapsedSec >= fSession->NotifyMinSeconds();
-			const bool      hadTools   = fToolsUsed > 0;
+			const bool      hadTools   = fTab->fToolsUsed > 0;
 
 			if (fSession->NotificationsEnabled() && (longTurn || hadTools || !IsActive())) {
 				BNotification notif(B_INFORMATION_NOTIFICATION);
@@ -1640,8 +1293,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				// Title describes what happened.
 				if (hadTools) {
 					std::string t = "Done \xE2\x80\x94 ";  // em dash
-					t += std::to_string(fToolsUsed);
-					t += (fToolsUsed == 1) ? " tool run" : " tools run";
+					t += std::to_string(fTab->fToolsUsed);
+					t += (fTab->fToolsUsed == 1) ? " tool run" : " tools run";
 					t += " (" + std::to_string(elapsedSec) + "s)";
 					notif.SetTitle(t.c_str());
 				} else {
@@ -1742,7 +1395,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const bool nowOn = !api::g_ludicrous_mode.load();
 		api::g_ludicrous_mode.store(nowOn);
 		if (fLudicrousItem) fLudicrousItem->SetMarked(nowOn);
-		if (fTokenBar) fTokenBar->SetLudicrous(nowOn);
+		if (fTab->fTokenBar) fTab->fTokenBar->SetLudicrous(nowOn);
 		const std::string notice = nowOn
 			? "\xE2\x9A\xA1 Ludicrous mode ON \xE2\x80\x94 all tool permissions auto-approved\n"
 			: "\xE2\x9A\xA1 Ludicrous mode OFF \xE2\x80\x94 permission prompts restored\n";
@@ -1755,7 +1408,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const bool nowOn = !api::g_plan_mode.load();
 		api::g_plan_mode.store(nowOn);
 		if (fPlanItem)  fPlanItem->SetMarked(nowOn);
-		if (fTokenBar)  fTokenBar->SetPlan(nowOn);
+		if (fTab->fTokenBar)  fTab->fTokenBar->SetPlan(nowOn);
 		const std::string notice = nowOn
 			? "\xF0\x9F\x93\x8B Plan mode ON \xE2\x80\x94 read-only tools; Claude will propose a plan, not act\n"
 			: "\xF0\x9F\x93\x8B Plan mode OFF \xE2\x80\x94 full tools restored\n";
@@ -1798,9 +1451,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				// Render the exchange. A dim 📡 marker on the user label
 				// signals the turn originated from Telegram, not the GUI.
 				_DismissWelcome();
-				AppendWithColor(fOutput, "\n\xF0\x9F\x93\xA1 you \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
+				AppendWithColor(fTab->fOutput, "\n\xF0\x9F\x93\xA1 you \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 				_AppendText(userText + "\n");
-				AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+				AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 				if (!asstText.empty()) _AppendText(asstText + "\n");
 			} catch (const std::exception& e) {
 				config::LogLine(std::string("remote append parse failed: ")
@@ -1821,7 +1474,7 @@ bool ChatWindow::QuitRequested()
 	_SaveGuiPrefs();
 
 	// Persist prompt history so future GUI sessions can recall these prompts.
-	if (fInput) fInput->SaveHistory(paths::GuiHistoryPath());
+	if (fTab->fInput) fTab->fInput->SaveHistory(paths::GuiHistoryPath());
 
 	if (fSession->IsBusy()) {
 		// Ask the in-flight request to abort, then wait for the worker
@@ -1871,20 +1524,20 @@ void ChatWindow::_AppendText(const std::string& text)
 	// Only follow the output if the user was already there — otherwise
 	// leave their scroll position alone so they can read undisturbed.
 	const bool stick = _IsNearBottom();
-	AppendWithColor(fOutput, text, kColorText, fZoomFactor);
+	AppendWithColor(fTab->fOutput, text, kColorText, fTab->fZoomFactor);
 	if (stick) _ScrollToBottom();
 }
 
 void ChatWindow::_AppendToolLine(const std::string& text)
 {
 	const bool stick = _IsNearBottom();
-	AppendWithColor(fOutput, text, kColorToolLine, fZoomFactor);
+	AppendWithColor(fTab->fOutput, text, kColorToolLine, fTab->fZoomFactor);
 	if (stick) _ScrollToBottom();
 }
 
 // ── Inline thinking spinner ────────────────────────────────────────────────
 // Renders a CLI-style "⣾ Thinking… 3s" line in the dedicated spinner strip
-// below the chat (fSpinnerView). It is deliberately NOT written into the
+// below the chat (fTab->fSpinnerView). It is deliberately NOT written into the
 // chat text view: rewriting trailing text every 80 ms reflowed the document
 // and fought the scroll position, which is what made the view jitter during
 // a reply. The strip keeps its height at all times, so starting and stopping
@@ -1905,35 +1558,35 @@ static std::string SpinnerLineText(int step, int verb, bigtime_t start)
 
 void ChatWindow::_SpinnerStart()
 {
-	fSpinnerStep   = 0;
-	fSpinnerVerb   = static_cast<int>((system_time() / 1000) % kGuiVerbCount);
-	fSpinnerStart  = system_time();
-	fSpinnerActive = true;
-	if (fSpinnerView)
-		fSpinnerView->SetText(SpinnerLineText(fSpinnerStep, fSpinnerVerb,
-		                                      fSpinnerStart).c_str());
+	fTab->fSpinnerStep   = 0;
+	fTab->fSpinnerVerb   = static_cast<int>((system_time() / 1000) % kGuiVerbCount);
+	fTab->fSpinnerStart  = system_time();
+	fTab->fSpinnerActive = true;
+	if (fTab->fSpinnerView)
+		fTab->fSpinnerView->SetText(SpinnerLineText(fTab->fSpinnerStep, fTab->fSpinnerVerb,
+		                                      fTab->fSpinnerStart).c_str());
 }
 
 void ChatWindow::_SpinnerTick()
 {
-	if (!fSpinnerActive) return;
-	fSpinnerStep++;
-	if (fSpinnerView)
-		fSpinnerView->SetText(SpinnerLineText(fSpinnerStep, fSpinnerVerb,
-		                                      fSpinnerStart).c_str());
+	if (!fTab->fSpinnerActive) return;
+	fTab->fSpinnerStep++;
+	if (fTab->fSpinnerView)
+		fTab->fSpinnerView->SetText(SpinnerLineText(fTab->fSpinnerStep, fTab->fSpinnerVerb,
+		                                      fTab->fSpinnerStart).c_str());
 }
 
 void ChatWindow::_SpinnerStop()
 {
-	if (!fSpinnerActive) return;
-	fSpinnerActive = false;
+	if (!fTab->fSpinnerActive) return;
+	fTab->fSpinnerActive = false;
 	// Clear the text but keep the strip's reserved height.
-	if (fSpinnerView) fSpinnerView->SetText("");
+	if (fTab->fSpinnerView) fTab->fSpinnerView->SetText("");
 }
 
 void ChatWindow::_ScrollToBottom()
 {
-	fOutput->ScrollToOffset(fOutput->TextLength());
+	fTab->fOutput->ScrollToOffset(fTab->fOutput->TextLength());
 }
 
 void ChatWindow::_DismissWelcome()
@@ -1941,13 +1594,13 @@ void ChatWindow::_DismissWelcome()
 	// Collapse the startup splash the first time the chat gets real
 	// content. Safe to call repeatedly — Hide() on an already-hidden
 	// view is a no-op.
-	if (fWelcome != nullptr && !fWelcome->IsHidden())
-		fWelcome->Hide();
+	if (fTab->fWelcome != nullptr && !fTab->fWelcome->IsHidden())
+		fTab->fWelcome->Hide();
 }
 
 bool ChatWindow::_IsNearBottom() const
 {
-	const BScrollBar* sb = fScroll->ScrollBar(B_VERTICAL);
+	const BScrollBar* sb = fTab->fScroll->ScrollBar(B_VERTICAL);
 	if (!sb) return true;
 	float sbMin = 0.0f, sbMax = 0.0f;
 	sb->GetRange(&sbMin, &sbMax);
@@ -1974,40 +1627,40 @@ static bool IsFence(const std::string& line, std::string& lang)
 void ChatWindow::_ProcessChunk(const std::string& chunk)
 {
 	for (char c : chunk) {
-		fLineBuffer += c;
+		fTab->fLineBuffer += c;
 		if (c != '\n') continue;
 
-		const std::string line = fLineBuffer;
-		fLineBuffer.clear();
+		const std::string line = fTab->fLineBuffer;
+		fTab->fLineBuffer.clear();
 
 		std::string lang;
-		if (!fInCodeBlock) {
+		if (!fTab->fInCodeBlock) {
 			if (IsFence(line, lang)) {
-				if (fMdRenderer) fMdRenderer->Flush();
-				fInCodeBlock = true;
-				fCodeLang    = lang;
-				fCodeBuffer.clear();
+				if (fTab->fMdRenderer) fTab->fMdRenderer->Flush();
+				fTab->fInCodeBlock = true;
+				fTab->fCodeLang    = lang;
+				fTab->fCodeBuffer.clear();
 			} else {
-				if (fMdRenderer) fMdRenderer->Write(line);
+				if (fTab->fMdRenderer) fTab->fMdRenderer->Write(line);
 				else             _AppendText(line);
 			}
 		} else {
 			if (IsFence(line, lang) && lang.empty()) {
-				fInCodeBlock = false;
+				fTab->fInCodeBlock = false;
 				_FlushCodeBlock();
 			} else {
-				fCodeBuffer += line;
+				fTab->fCodeBuffer += line;
 			}
 		}
 	}
 
 	// A trailing partial line (no terminating '\n' yet) is intentionally
-	// left in fLineBuffer: the next chunk appends to it and the fence /
+	// left in fTab->fLineBuffer: the next chunk appends to it and the fence /
 	// markdown logic above runs once the line actually completes. The
 	// renderer also buffers internally, so passing partial text here would
 	// either render nothing (held until newline) or risk processing an
 	// incomplete fence marker. The end-of-turn handler flushes any final
-	// partial line via the explicit fLineBuffer write + fMdRenderer->Flush().
+	// partial line via the explicit fTab->fLineBuffer write + fTab->fMdRenderer->Flush().
 }
 
 // ---------------------------------------------------------------------------
@@ -2050,7 +1703,7 @@ static void TokenStyle(syntax::TokenKind kind,
 
 void ChatWindow::_FlushCodeBlock()
 {
-	if (fCodeBuffer.empty()) return;
+	if (fTab->fCodeBuffer.empty()) return;
 
 	// Sampled before any insert, for the same reason as _AppendText().
 	const bool stick = _IsNearBottom();
@@ -2061,16 +1714,16 @@ void ChatWindow::_FlushCodeBlock()
 	// attached to the screen, causing GPF crashes on SendMessage().
 	// Styled BTextView runs are simpler and crash-free.
 
-	if (fMdRenderer) {
+	if (fTab->fMdRenderer) {
 		// ── Language label (italic, dim) ─────────────────────────────────
-		if (!fCodeLang.empty()) {
+		if (!fTab->fCodeLang.empty()) {
 			md::Run langRun;
-			langRun.text     = fCodeLang + "\n";
+			langRun.text     = fTab->fCodeLang + "\n";
 			langRun.hasColor = true;
 			langRun.color    = {120, 120, 140, 255};
 			langRun.italic   = true;
 			langRun.monospace = true;
-			fMdRenderer->AppendRun(langRun);
+			fTab->fMdRenderer->AppendRun(langRun);
 		}
 
 		// ── Syntax-highlighted body ───────────────────────────────────────
@@ -2079,7 +1732,7 @@ void ChatWindow::_FlushCodeBlock()
 		// in the correct colour.  Adjacent spans of the same kind are
 		// already merged by syntax::Tokenise's push() helper, so the
 		// run count is minimal.
-		const std::string& buf = fCodeBuffer;
+		const std::string& buf = fTab->fCodeBuffer;
 		size_t lineStart = 0;
 		while (lineStart <= buf.size()) {
 			const size_t nl = buf.find('\n', lineStart);
@@ -2094,14 +1747,14 @@ void ChatWindow::_FlushCodeBlock()
 				    ? line.substr(0, line.size() - 1)
 				    : line;
 
-				const auto spans = syntax::Tokenise(fCodeLang, bare);
+				const auto spans = syntax::Tokenise(fTab->fCodeLang, bare);
 				for (const auto& span : spans) {
 					md::Run r;
 					r.text      = span.text;
 					r.monospace = true;
 					r.hasColor  = true;
 					TokenStyle(span.kind, r.color, r.bold);
-					fMdRenderer->AppendRun(r);
+					fTab->fMdRenderer->AppendRun(r);
 				}
 				// Re-emit the newline as a plain monospace run so the
 				// colour doesn't bleed into the next line's background.
@@ -2111,7 +1764,7 @@ void ChatWindow::_FlushCodeBlock()
 					nlRun.monospace = true;
 					nlRun.hasColor  = true;
 					nlRun.color     = {200, 200, 160, 255};
-					fMdRenderer->AppendRun(nlRun);
+					fTab->fMdRenderer->AppendRun(nlRun);
 				}
 			}
 
@@ -2122,15 +1775,15 @@ void ChatWindow::_FlushCodeBlock()
 		// Trailing blank line to separate the block from the next paragraph.
 		md::Run sep;
 		sep.text = "\n";
-		fMdRenderer->AppendRun(sep);
-		if (stick) fMdRenderer->ScrollToEnd();
+		fTab->fMdRenderer->AppendRun(sep);
+		if (stick) fTab->fMdRenderer->ScrollToEnd();
 	} else {
-		_AppendText(fCodeBuffer);
+		_AppendText(fTab->fCodeBuffer);
 	}
 
 	if (stick) _ScrollToBottom();
-	fCodeBuffer.clear();
-	fCodeLang.clear();
+	fTab->fCodeBuffer.clear();
+	fTab->fCodeLang.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -2139,7 +1792,7 @@ void ChatWindow::_FlushCodeBlock()
 
 void ChatWindow::_SendTurn()
 {
-	const char* raw = fInput->Text();
+	const char* raw = fTab->fInput->Text();
 	if (!raw || raw[0] == '\0') return;
 	std::string userText(raw);
 
@@ -2147,8 +1800,8 @@ void ChatWindow::_SendTurn()
 	// /commands is available through the menus here. Any text starting with
 	// '/' is sent verbatim as a normal turn.
 
-	fInput->SetText("");
-	if (userText == std::string(raw)) fInput->PushHistory(userText);
+	fTab->fInput->SetText("");
+	if (userText == std::string(raw)) fTab->fInput->PushHistory(userText);
 
 	// If this is the first turn, set the conversation topic for the title.
 	if (fSession->Topic().empty()) {
@@ -2158,14 +1811,14 @@ void ChatWindow::_SendTurn()
 	}
 
 	// Emit user label + text into the output.
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);   // ▸
+	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);   // ▸
 	_AppendText(userText + "\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
 	// Sending is an explicit "show me this exchange" action: snap to the
 	// bottom and disable the jump button so streaming follows the reply.
 	_ScrollToBottom();
-	if (fJumpBtn) fJumpBtn->SetEnabled(false);
+	if (fTab->fJumpBtn) fTab->fJumpBtn->SetEnabled(false);
 
 	_LaunchWorker(userText);
 }
@@ -2177,22 +1830,22 @@ void ChatWindow::_LaunchWorker(const std::string& userText)
 	fSession->PendingUserText().clear();
 	fSession->PendingAssistantText().clear();
 	fSession->PendingUserText() = userText;
-	fInCodeBlock     = false;
-	fCodeBuffer.clear();
-	fLineBuffer.clear();
-	fInWebFetch      = false;
-	fWebFetchBuf.clear();
+	fTab->fInCodeBlock     = false;
+	fTab->fCodeBuffer.clear();
+	fTab->fLineBuffer.clear();
+	fTab->fInWebFetch      = false;
+	fTab->fWebFetchBuf.clear();
 
 	_SetBusy(true);
 
 	// Record turn start time and reset tool counter for this turn.
-	fTurnStartTime = system_time();
-	fToolsUsed     = 0;
+	fTab->fTurnStartTime = system_time();
+	fTab->fToolsUsed     = 0;
 
 	// Start spinner timer (80ms ticks).
 	_SpinnerStart();
 	BMessage tickMsg(gui::MSG_TICK);
-	fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
+	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
 	// The session composes the outgoing array (history + this turn's user
 	// message, plus any dropped images) and spawns the worker.
@@ -2215,24 +1868,24 @@ void ChatWindow::_LaunchCompact()
 	_DismissWelcome();
 
 	// Visible markers in the scrollback so the user sees what happened.
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
+	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
 	fSession->PendingUserText().clear();
 	fSession->PendingAssistantText().clear();
-	fInCodeBlock = false;
-	fCodeBuffer.clear();
-	fLineBuffer.clear();
-	fInWebFetch = false;
-	fWebFetchBuf.clear();
+	fTab->fInCodeBlock = false;
+	fTab->fCodeBuffer.clear();
+	fTab->fLineBuffer.clear();
+	fTab->fInWebFetch = false;
+	fTab->fWebFetchBuf.clear();
 
 	_SetBusy(true);
-	fTurnStartTime = system_time();
-	fToolsUsed     = 0;
+	fTab->fTurnStartTime = system_time();
+	fTab->fToolsUsed     = 0;
 
 	_SpinnerStart();
 	BMessage tickMsg(gui::MSG_TICK);
-	fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
+	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
 	fSession->StartCompact();
 }
@@ -2303,9 +1956,9 @@ void ChatWindow::_RunSkill(const std::string& name)
 	}
 
 	_DismissWelcome();
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 	_AppendText("/" + name + "\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
 	_LaunchWorker(expanded);
 }
@@ -2350,27 +2003,27 @@ void ChatWindow::_LaunchLearn()
 	_DismissWelcome();
 
 	// Visible markers in the scrollback so the turn reads like any other.
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 	_AppendText(request.empty()
 		? std::string("Learn a skill from this conversation\n")
 		: std::string("Learn a skill: " + request + "\n"));
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
 	fSession->PendingUserText().clear();
 	fSession->PendingAssistantText().clear();
-	fInCodeBlock = false;
-	fCodeBuffer.clear();
-	fLineBuffer.clear();
-	fInWebFetch = false;
-	fWebFetchBuf.clear();
+	fTab->fInCodeBlock = false;
+	fTab->fCodeBuffer.clear();
+	fTab->fLineBuffer.clear();
+	fTab->fInWebFetch = false;
+	fTab->fWebFetchBuf.clear();
 
 	_SetBusy(true);
-	fTurnStartTime = system_time();
-	fToolsUsed     = 0;
+	fTab->fTurnStartTime = system_time();
+	fTab->fToolsUsed     = 0;
 
 	_SpinnerStart();
 	BMessage tickMsg(gui::MSG_TICK);
-	fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
+	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
 	fSession->StartLearn(request);
 }
@@ -2386,9 +2039,9 @@ void ChatWindow::_NewChat()
 	_CancelWorker();
 	_ClearOutput();
 	fSession->Reset();
-	if (fTokenBar) {
-		fTokenBar->SetTokens(0, fSession->MaxTokens());
-		fTokenBar->SetStats(0, 0, 0);
+	if (fTab->fTokenBar) {
+		fTab->fTokenBar->SetTokens(0, fSession->MaxTokens());
+		fTab->fTokenBar->SetStats(0, 0, 0);
 	}
 	_UpdateTitle();
 
@@ -2400,25 +2053,25 @@ void ChatWindow::_NewChat()
 
 void ChatWindow::_ClearOutput()
 {
-	fOutput->SetText("");
+	fTab->fOutput->SetText("");
 	// Remove all embedded code views.
-	for (BView* v : fCodeViews) {
-		fOutput->RemoveChild(v);
+	for (BView* v : fTab->fCodeViews) {
+		fTab->fOutput->RemoveChild(v);
 		delete v;
 	}
-	fCodeViews.clear();
+	fTab->fCodeViews.clear();
 	// Reset the TextRect to fit the now-empty view.
-	fOutput->SetTextRect(fOutput->Bounds().InsetByCopy(4, 4));
+	fTab->fOutput->SetTextRect(fTab->fOutput->Bounds().InsetByCopy(4, 4));
 	// The buffer is empty; keep the user's chosen factor so new text is
-	// inserted pre-scaled to it. fAppliedZoom tracks the buffer's uniform
+	// inserted pre-scaled to it. fTab->fAppliedZoom tracks the buffer's uniform
 	// zoom (nothing on screen, so it equals the current factor).
-	fAppliedZoom = fZoomFactor;
-	if (fMdRenderer) fMdRenderer->SetZoom(fZoomFactor);
+	fTab->fAppliedZoom = fTab->fZoomFactor;
+	if (fTab->fMdRenderer) fTab->fMdRenderer->SetZoom(fTab->fZoomFactor);
 
 	// The output is empty again — bring back the welcome splash with the
 	// app icon and greeting, just as on a fresh window.
-	if (fWelcome != nullptr && fWelcome->IsHidden())
-		fWelcome->Show();
+	if (fTab->fWelcome != nullptr && fTab->fWelcome->IsHidden())
+		fTab->fWelcome->Show();
 }
 
 void ChatWindow::_HandlePermRequest(BMessage* msg)
@@ -2515,12 +2168,12 @@ void ChatWindow::_HandleChoiceRequest(BMessage* msg)
 void ChatWindow::_SetBusy(bool busy)
 {
 	if (busy) {
-		fSend->Hide();
-		fStop->Show();
+		fTab->fSend->Hide();
+		fTab->fStop->Show();
 	} else {
-		fStop->Hide();
-		fSend->Show();
-		fInput->MakeFocus(true);
+		fTab->fStop->Hide();
+		fTab->fSend->Show();
+		fTab->fInput->MakeFocus(true);
 	}
 	// The input stays enabled, dark, and cyan throughout — busy state no
 	// longer disables or recolours it (type-ahead friendly; matches the
@@ -2539,10 +2192,10 @@ void ChatWindow::_UpdateTitle()
 // plumbed into the GUI yet).
 void ChatWindow::_UpdateTokenBarPrice()
 {
-	if (!fTokenBar) return;
+	if (!fTab->fTokenBar) return;
 	const models::PriceEntry price =
 		models::GetPrice(fSession->Model(), nlohmann::json());
-	fTokenBar->SetPrice(price.input, price.output);
+	fTab->fTokenBar->SetPrice(price.input, price.output);
 }
 
 // Extract displayable plain text from a message "content" field. A bare
@@ -2585,7 +2238,7 @@ void ChatWindow::_ToggleRemote()
 		fRemote->Stop();
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
-		if (fTokenBar)   fTokenBar->SetRemote(false);
+		if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(false);
 		_AppendToolLine("\xF0\x9F\x93\xA1 Remote control OFF "
 			"\xE2\x80\x94 Telegram poller stopped\n");
 		return;
@@ -2624,7 +2277,7 @@ void ChatWindow::_ToggleRemote()
 		if (!fRemote->Preflight(&preflightWhy)) {
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
-			if (fTokenBar)   fTokenBar->SetRemote(false);
+			if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(false);
 			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control: "
 				+ preflightWhy + "\n");
 			return;
@@ -2655,7 +2308,7 @@ void ChatWindow::_ToggleRemote()
 			// this borrowed pointer (see ChatSession::_Spawn).
 			fSession->SetRemote(fRemote.get());
 			if (fRemoteItem) fRemoteItem->SetMarked(true);
-			if (fTokenBar)   fTokenBar->SetRemote(true);
+			if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(true);
 			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control ON "
 				"\xE2\x80\x94 Telegram poller started\n");
 		} else {
@@ -2719,46 +2372,46 @@ void ChatWindow::_Zoom(int delta)
 	constexpr float kMax  = 2.5f;
 
 	if (delta == 0) {
-		fZoomFactor = 1.0f;
+		fTab->fZoomFactor = 1.0f;
 	} else {
-		fZoomFactor += (delta > 0 ? kStep : -kStep);
-		if (fZoomFactor < kMin) fZoomFactor = kMin;
-		if (fZoomFactor > kMax) fZoomFactor = kMax;
+		fTab->fZoomFactor += (delta > 0 ? kStep : -kStep);
+		if (fTab->fZoomFactor < kMin) fTab->fZoomFactor = kMin;
+		if (fTab->fZoomFactor > kMax) fTab->fZoomFactor = kMax;
 	}
 	// Rescale text already on screen to the new factor, and make the
 	// renderer emit future streamed runs pre-scaled so new replies match.
 	_ApplyZoom();
-	if (fMdRenderer) fMdRenderer->SetZoom(fZoomFactor);
+	if (fTab->fMdRenderer) fTab->fMdRenderer->SetZoom(fTab->fZoomFactor);
 }
 
 // Rescale all on-screen text from the previously-applied zoom
-// (fAppliedZoom) to the current one (fZoomFactor). Because new text is now
-// inserted pre-scaled to fZoomFactor by the renderer and AppendWithColor,
+// (fTab->fAppliedZoom) to the current one (fTab->fZoomFactor). Because new text is now
+// inserted pre-scaled to fTab->fZoomFactor by the renderer and AppendWithColor,
 // the whole buffer is always at a single uniform zoom, so one incremental
-// rescale by (fZoomFactor / fAppliedZoom) covers everything. Relative sizes
+// rescale by (fTab->fZoomFactor / fTab->fAppliedZoom) covers everything. Relative sizes
 // the markdown renderer chose (headings vs body) are preserved because each
 // run is scaled multiplicatively. Called only from _Zoom().
 void ChatWindow::_ApplyZoom()
 {
-	if (!fOutput) return;
-	const int32 len = fOutput->TextLength();
-	if (len <= 0) { fAppliedZoom = fZoomFactor; return; }
+	if (!fTab->fOutput) return;
+	const int32 len = fTab->fOutput->TextLength();
+	if (len <= 0) { fTab->fAppliedZoom = fTab->fZoomFactor; return; }
 
 	// Incremental ratio from the last applied zoom to the new one.
-	const float ratio = (fAppliedZoom > 0.0f) ? (fZoomFactor / fAppliedZoom)
-	                                           : fZoomFactor;
+	const float ratio = (fTab->fAppliedZoom > 0.0f) ? (fTab->fZoomFactor / fTab->fAppliedZoom)
+	                                           : fTab->fZoomFactor;
 	if (ratio != 1.0f) {
-		text_run_array* runs = fOutput->RunArray(0, len);
+		text_run_array* runs = fTab->fOutput->RunArray(0, len);
 		if (runs) {
 			for (int32 i = 0; i < runs->count; ++i)
 				runs->runs[i].font.SetSize(runs->runs[i].font.Size() * ratio);
-			fOutput->SetRunArray(0, len, runs);
+			fTab->fOutput->SetRunArray(0, len, runs);
 			free(runs);
 		}
 	}
 
-	fAppliedZoom = fZoomFactor;
-	fOutput->Invalidate();
+	fTab->fAppliedZoom = fTab->fZoomFactor;
+	fTab->fOutput->Invalidate();
 }
 
 // Session sidebar methods (_ToggleSessionList / _RefreshSessionList /
@@ -2848,14 +2501,14 @@ void ChatWindow::_LoadSession(const std::string& path)
 				    ? content.substr(0, 57) + "\xE2\x80\xA6"
 				    : content);
 			}
-			AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
+			AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 			_AppendText(content + "\n");
 			fSession->SetTurnCount(fSession->TurnCount() + 1);
 		} else if (role == "assistant") {
-			AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
-			if (fMdRenderer) {
-				fMdRenderer->Write(content);
-				fMdRenderer->Flush();
+			AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
+			if (fTab->fMdRenderer) {
+				fTab->fMdRenderer->Write(content);
+				fTab->fMdRenderer->Flush();
 			} else {
 				_AppendText(content + "\n");
 			}
@@ -2864,17 +2517,17 @@ void ChatWindow::_LoadSession(const std::string& path)
 
 	_UpdateTitle();
 	_ScrollToBottom();
-	fInput->MakeFocus(true);
+	fTab->fInput->MakeFocus(true);
 
 	// Apply the current zoom to the replayed transcript.
-	if (fZoomFactor != 1.0f) _ApplyZoom();
+	if (fTab->fZoomFactor != 1.0f) _ApplyZoom();
 
 	// Loaded sessions don't carry token totals; reset and show the
 	// replayed turn count so the bar stays consistent with the CLI.
 	fSession->ResetTokens();
-	if (fTokenBar) {
-		fTokenBar->SetTokens(0, fSession->MaxTokens());
-		fTokenBar->SetStats(fSession->TurnCount(), 0, 0);
+	if (fTab->fTokenBar) {
+		fTab->fTokenBar->SetTokens(0, fSession->MaxTokens());
+		fTab->fTokenBar->SetStats(fSession->TurnCount(), 0, 0);
 	}
 }
 
@@ -2930,9 +2583,9 @@ void ChatWindow::_ShowMarkdownDemo()
 	_DismissWelcome();
 
 	// Emit a user "question" label so the demo looks like a real turn.
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 	_AppendText("Show me a markdown rendering demo\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
 	// ── Rich markdown sample ─────────────────────────────────────────────────
 	// Every feature supported by md::MdRenderer is exercised here so the
@@ -3048,9 +2701,9 @@ void ChatWindow::_ShowMarkdownDemo()
 		"Use **Help \xE2\x86\x92 Show Markdown Demo** any time to re-run this. "  // →
 		"Happy hacking on Haiku! \xF0\x9F\x90\xBE\n";  // 🐾
 
-	if (fMdRenderer) {
-		fMdRenderer->Write(kDemo);
-		fMdRenderer->Flush();
+	if (fTab->fMdRenderer) {
+		fTab->fMdRenderer->Write(kDemo);
+		fTab->fMdRenderer->Flush();
 	} else {
 		_AppendText(kDemo);
 	}
@@ -3088,10 +2741,10 @@ void ChatWindow::_InsertFileContent(const std::string& path)
 		if (const auto slash = name.rfind('/'); slash != std::string::npos)
 			name = name.substr(slash + 1);
 		const std::string chip = "\n[\xF0\x9F\x96\xBC image: " + name + "]\n";
-		const int32 end = fInput->TextLength();
-		fInput->Insert(end, chip.c_str(), static_cast<int32>(chip.size()));
-		fInput->Select(fInput->TextLength(), fInput->TextLength());
-		fInput->MakeFocus(true);
+		const int32 end = fTab->fInput->TextLength();
+		fTab->fInput->Insert(end, chip.c_str(), static_cast<int32>(chip.size()));
+		fTab->fInput->Select(fTab->fInput->TextLength(), fTab->fInput->TextLength());
+		fTab->fInput->MakeFocus(true);
 		return;
 	}
 
@@ -3155,8 +2808,8 @@ void ChatWindow::_InsertFileContent(const std::string& path)
 	block += "```\n";
 
 	// Append to whatever is already in the input.
-	const int32 end = fInput->TextLength();
-	fInput->Insert(end, block.c_str(), static_cast<int32>(block.size()));
-	fInput->Select(fInput->TextLength(), fInput->TextLength());
-	fInput->MakeFocus(true);
+	const int32 end = fTab->fInput->TextLength();
+	fTab->fInput->Insert(end, block.c_str(), static_cast<int32>(block.size()));
+	fTab->fInput->Select(fTab->fInput->TextLength(), fTab->fInput->TextLength());
+	fTab->fInput->MakeFocus(true);
 }
