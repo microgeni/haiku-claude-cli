@@ -107,7 +107,10 @@ public:
 	void ScrollToBottom();
 	void InsertFileContent(const std::string& path);
 	void ExportTranscript(const std::string& path);
-	void LoadSession(const std::string& path);
+	// Replay a saved conversation into this tab. Returns false when the
+	// file is missing, empty or unparseable, so a caller restoring tabs can
+	// tell the difference between "loaded" and "left blank".
+	bool LoadSession(const std::string& path);
 	void ShowMarkdownDemo();
 	void LaunchCompact();
 	void LaunchLearn();

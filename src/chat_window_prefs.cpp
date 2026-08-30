@@ -7,7 +7,9 @@
 #include "chat_window.h"
 
 #include <string>
+#include <vector>
 
+#include <Entry.h>
 #include <File.h>
 #include <Message.h>
 #include <Screen.h>
@@ -186,12 +188,35 @@ void ChatWindow::_RestoreTabs(const BMessage& prefs)
 {
 	if (!fAllowTabRestore || fTabView == nullptr) return;
 
+	// Collect the paths that actually still exist BEFORE creating anything.
+	//
+	// The previous version created a tab and then loaded into it, so a
+	// session deleted since the last quit produced a tab with nothing in
+	// it — the blank tab. Its own comment claimed such files were
+	// "skipped"; only the load was skipped, not the tab. Filtering first
+	// also removes the second hazard: an empty entry used to be skipped by
+	// `continue` while the loop index had already moved past 0, so the
+	// window kept its original untouched tab AND created another.
+	std::vector<std::string> paths;
 	const char* path = nullptr;
 	for (int32 i = 0; prefs.FindString("open_tab", i, &path) == B_OK; ++i) {
 		if (path == nullptr || path[0] == '\0') continue;
+		BEntry entry(path);
+		if (!entry.Exists()) continue;
+		paths.emplace_back(path);
+	}
+	if (paths.empty()) return;
+
+	for (size_t i = 0; i < paths.size(); ++i) {
+		// The window already has one tab; the first session goes into it.
 		if (i > 0) _NewTab();
-		if (ChatTabView* tab = _Tab())
-			tab->LoadSession(path);
+		ChatTabView* const tab = _Tab();
+		if (tab == nullptr) continue;
+		// A file that exists but will not parse would otherwise leave the
+		// tab we just made sitting empty. Close it again rather than
+		// present a blank tab the user has to work out the meaning of.
+		if (!tab->LoadSession(paths[i]) && i > 0)
+			fTabView->CloseFrontTab();
 	}
 
 	// Leave the first tab in front rather than the last one restored.

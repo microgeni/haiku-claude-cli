@@ -1707,12 +1707,12 @@ void ChatTabView::_ApplyZoom()
 }
 
 
-void ChatTabView::LoadSession(const std::string& path)
+bool ChatTabView::LoadSession(const std::string& path)
 {
 	_DismissWelcome();
-	if (path.empty()) return;
+	if (path.empty()) return false;
 	nlohmann::json loaded = session::Load(path);
-	if (loaded.empty()) return;
+	if (loaded.empty()) return false;
 
 	// Cancel any running worker first.
 	CancelTurn();
@@ -1805,6 +1805,7 @@ void ChatTabView::LoadSession(const std::string& path)
 		fTokenBar->SetTokens(0, fSession->MaxTokens());
 		fTokenBar->SetStats(fSession->TurnCount(), 0, 0);
 	}
+	return true;
 }
 
 

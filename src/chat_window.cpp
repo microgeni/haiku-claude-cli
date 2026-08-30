@@ -258,6 +258,16 @@ ClaudeTabView::SelectTabAt(int32 index)
 
 
 void
+ClaudeTabView::CloseTabAt(int32 index)
+{
+	if (Container() == nullptr) return;
+	if (index < 0 || index >= Container()->CountTabs()) return;
+	if (GTab* tab = Container()->TabAt(index))
+		DestroyTabAndView(tab);
+}
+
+
+void
 ClaudeTabView::CloseFrontTab()
 {
 	if (Container() == nullptr) return;

@@ -109,6 +109,7 @@ public:
 	// is the last tab the window closes with it. Wraps the protected
 	// DestroyTabAndView.
 	void CloseFrontTab();
+	void CloseTabAt(int32 index);   // same path as a tab's close button
 
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
