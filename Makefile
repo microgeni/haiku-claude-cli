@@ -233,6 +233,14 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/tools.cpp       \
     $(SRCDIR)/workflow.cpp
 
+# Vendored tab widget (Genio / WebPositive2 lineage — see src/gtab/README.md).
+# GUI-only, and in a subdirectory so the CLI wildcard ($(SRCDIR)/*.cpp)
+# cannot pick it up.
+GTAB_SRCS := \
+    $(SRCDIR)/gtab/GTab.cpp         \
+    $(SRCDIR)/gtab/GTabView.cpp     \
+    $(SRCDIR)/gtab/TabsContainer.cpp
+
 # GUI-specific front-end files.
 GUI_FRONT_SRCS := \
     $(SRCDIR)/tui.cpp               \
@@ -254,7 +262,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/chat_window_prefs.cpp \
     $(SRCDIR)/app_main_gui.cpp
 
-GUI_SRCS := $(GUI_CORE_SRCS) $(GUI_FRONT_SRCS)
+GUI_SRCS := $(GUI_CORE_SRCS) $(GUI_FRONT_SRCS) $(GTAB_SRCS)
 GUI_OBJS := $(patsubst $(SRCDIR)/%.cpp,$(BUILDDIR)/gui_%.o,$(GUI_SRCS))
 GUI_DEPS := $(GUI_OBJS:.o=.d)
 
@@ -286,13 +294,23 @@ endif
 # Same compile flags as the CLI + libbe headers + yaml-cpp.
 # Private Haiku headers (BPrivate::BToolBar lives in private/shared) are
 # added so the Genio-style ToolBar compiles; libshared provides the symbol.
-GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES)
+GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES) \
+                -I$(SRCDIR)/gtab
 GUI_LIBS     := $(CURL_LIBS) $(OPENSSL_LIBS) $(YAMLCPP_LIBS) \
                 -pthread -lbe -lshared -lnetwork -ltracker $(GUI_EXTRA_LIBS)
 
 $(BUILDDIR)/gui_%.o: $(SRCDIR)/%.cpp | $(BUILDDIR)
 	@mkdir -p $(@D)
 	$(CXX) $(GUI_CXXFLAGS) -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
+
+# Vendored tab widget: compiled with -Wunused-parameter suppressed.
+# Upstream (Genio/WP2) does not build with -Wextra, and its 41 unused-parameter
+# warnings would otherwise drown out warnings from our own code. This rule wins
+# over the generic gui_%.o rule above because GNU make prefers the pattern with
+# the shorter stem ("GTab" beats "gtab/GTab").
+$(BUILDDIR)/gui_gtab/%.o: $(SRCDIR)/gtab/%.cpp | $(BUILDDIR)
+	@mkdir -p $(@D)
+	$(CXX) $(GUI_CXXFLAGS) -Wno-unused-parameter -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
 
 $(GUI_BIN): $(GUI_OBJS) | $(BUILDDIR)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(GUI_LIBS)

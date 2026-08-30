@@ -1,0 +1,100 @@
+--- GTabView.h (upstream)
++++ GTabView.h (local)
+@@ -45,6 +45,18 @@
+ 
+ 			void	EnsureSelectedIsDisplayed();
+ 
++			// [claude-cli local patch] Show or hide the whole tab strip
++			// (scroll buttons + tabs + menu button) while leaving the card
++			// view untouched. The strip is a single layout item, so hiding
++			// it lets the BGroupLayout collapse and reflow on its own —
++			// no geometry maths, unlike BTabView-based tab views.
++			//
++			// Used to auto-hide the bar when only one tab is open, matching
++			// Haiku's Terminal (SmartTabView) and WebPositive's
++			// "Show tabs if only one page is open" preference.
++			void	SetTabBarVisible(bool visible);
++			bool	IsTabBarVisible() const;
++
+ 	virtual void	OnMenuTabButton();
+ 
+ 	protected:
+@@ -75,6 +87,9 @@
+ 		GTabScrollRightButton*	fScrollRightTabButton;
+ 		GTabMenuTabButton*		fTabMenuTabButton;
+ 		BCardView*				fCardView;
++		// [claude-cli local patch] Layout item wrapping the horizontal tab
++		// strip, retained so SetTabBarVisible() can collapse it.
++		BLayoutItem*			fTabStripItem;
+ 		button_width			fWidth;
+ 		orientation				fContentOrientation;
+ 		bool					fCloseButton;
+--- GTabView.cpp (upstream)
++++ GTabView.cpp (local)
+@@ -66,6 +66,7 @@
+ 	fScrollRightTabButton(nullptr),
+ 	fTabMenuTabButton(nullptr),
+ 	fCardView(nullptr),
++	fTabStripItem(nullptr),
+ 	fWidth(width),
+ 	fContentOrientation(content_orientation),
+ 	fCloseButton(closeButton),
+@@ -91,6 +92,33 @@
+ }
+ 
+ 
++// [claude-cli local patch] Collapse or restore the tab strip.
++//
++// The strip is a single layout item inside the outer vertical group, so
++// SetVisible() is enough: BGroupLayout removes it from the layout and
++// the card view expands to fill the space. Nothing else moves, and the
++// window is deliberately NOT resized (unlike Haiku's Terminal, which
++// grows the window by the tab height because it must preserve whole
++// character cells).
++void
++GTabView::SetTabBarVisible(bool visible)
++{
++	if (fTabStripItem == nullptr)
++		return;
++	if (fTabStripItem->IsVisible() == visible)
++		return;
++
++	fTabStripItem->SetVisible(visible);
++}
++
++
++bool
++GTabView::IsTabBarVisible() const
++{
++	return fTabStripItem != nullptr ? fTabStripItem->IsVisible() : false;
++}
++
++
+ void
+ GTabView::AddTab(GTab* tab, BView* view, int32 index)
+ {
+@@ -257,8 +285,15 @@
+ 
+ 	fCardView = new CardViewDropZone(fTabsContainer);
+ 
++	// [claude-cli local patch] Capture the tab strip's layout so
++	// SetTabBarVisible() can collapse it. BLayout derives from
++	// BLayoutItem, so the nested group layout is itself the layout item
++	// held by the outer vertical group — no ItemAt(index) assumption.
++	BGroupLayout* tabStripLayout = nullptr;
++
+ 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f)
+ 		.AddGroup(B_HORIZONTAL, 0.0f)
++			.GetLayout(&tabStripLayout)
+ 			.Add(fScrollLeftTabButton)
+ 			.Add(fTabsContainer)
+ 			.AddGroup(B_HORIZONTAL, 0.0f)
+@@ -271,6 +306,8 @@
+ 		.Add(fCardView)
+ 		.AddGlue(0);
+ 
++	fTabStripItem = tabStripLayout;
++
+ 	if (fMenuButton == false)
+ 		fTabMenuTabButton->Hide();
+ 
