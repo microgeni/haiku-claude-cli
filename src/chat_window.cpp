@@ -225,6 +225,12 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 	if (CountTabs() > 0 && FrontTab() == nullptr)
 		SelectTabAt(0);
 
+	// RemoveTab adjusts the scroll offset with a heuristic that can leave
+	// the strip scrolled past the remaining tabs, so re-assert that the
+	// selected one is on screen.
+	if (CountTabs() > 0)
+		EnsureSelectedIsDisplayed();
+
 	// Last tab closed: the window goes with it, matching WebPositive and
 	// Terminal (docs/TABS_PLAN.md §9.2). Posted rather than called — we are
 	// inside GTabView's teardown of this very tab, and quitting the looper
@@ -252,8 +258,11 @@ ClaudeTabView::SelectTabAt(int32 index)
 {
 	if (Container() == nullptr) return;
 	if (index < 0 || index >= Container()->CountTabs()) return;
-	if (GTab* tab = Container()->TabAt(index))
+	if (GTab* tab = Container()->TabAt(index)) {
 		SelectTab(tab);
+		// Cmd-1..9 can select a tab that is scrolled out of the strip.
+		EnsureSelectedIsDisplayed();
+	}
 }
 
 
@@ -1676,8 +1685,16 @@ void ChatWindow::_NewTab()
 	// becomes this tab (ChatTabView::AttachedToWindow) — so the new tab
 	// streams into itself, not into whichever tab was in front.
 	GTab* gtab = fTabView->AddTab(tab->TabLabel().c_str(), tab);
-	if (gtab != nullptr)
+	if (gtab != nullptr) {
 		fTabView->SelectTab(gtab);
+		// Scroll the strip so the new tab is actually visible. Once the
+		// tabs overflow the strip TabsContainer starts scrolling them
+		// (fTabShift), and selecting a tab does NOT bring it into view on
+		// its own — the tab exists, correctly labelled, but is drawn
+		// outside the visible run, which reads as an empty unlabelled slot
+		// where the new tab should be.
+		fTabView->EnsureSelectedIsDisplayed();
+	}
 	_SyncChromeToSession();
 	tab->FocusInput();
 }
