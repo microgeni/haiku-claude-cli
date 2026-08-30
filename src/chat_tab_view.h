@@ -56,11 +56,6 @@ class ChatWindow;
 // card in its BCardView) and deletes it on tab close.
 // ─────────────────────────────────────────────────────────────────────────────
 class ChatTabView : public BView {
-	// TRANSITIONAL: the streaming handlers still live in ChatWindow and
-	// reach straight into these widgets. Removed in phase 1b step 2, when
-	// the handlers move here and the sink is retargeted to this view.
-	friend class ChatWindow;
-
 public:
 	// Phase 1b step 1 takes only the styler: the widgets and layout move
 	// first, the session and the streaming handlers in the next step.
@@ -125,6 +120,16 @@ public:
 	size_t PromptHistoryCount() const;
 	void   ClearPromptHistory();
 	void   SavePromptHistory(const std::string& path);
+	void   LoadPromptHistory(const std::string& path);
+
+	// ── Layout state the window persists in its prefs ────────────────────
+	float InputPaneWeight() const;
+	void  SetInputPaneWeight(float weight);
+
+	// Re-fit and repaint the tab's widgets after the window frame changed.
+	// inputMarked is the View ▸ Input checkmark, which lives on the
+	// window's menu but decides whether a hidden pane should reappear.
+	void OnWindowResized(bool inputMarked);
 
 	// ── Status surfaces the window's menus toggle ────────────────────────
 	// The menu item and its checkmark are window chrome; the badge and the

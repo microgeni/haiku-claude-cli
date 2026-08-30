@@ -185,8 +185,9 @@ public:
 	void SetRegistryId(int id)                { fRegistrySessionId = id; }
 
 	// Join/leave the process-wide session registry. Register() is
-	// idempotent and must be called only after SetTarget(), since the
-	// registry appender captures the target messenger.
+	// idempotent and is order-independent with respect to SetTarget():
+	// the registry appender reads Target() at send time rather than
+	// capturing it, so it follows the session if the tab is moved.
 	void Register();
 	void Unregister();
 

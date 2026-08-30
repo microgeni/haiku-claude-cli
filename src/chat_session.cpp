@@ -475,18 +475,20 @@ ChatSession::Register()
 {
 	if (fRegistrySessionId != 0) return;
 
-	const BMessenger target = Target();
-
 	auto provider = [this]() -> nlohmann::json {
 		std::lock_guard<std::mutex> lock(fMessagesMutex);
 		return fMessages;
 	};
 
-	auto appender = [target](nlohmann::json userMsg, nlohmann::json asstMsg) {
+	auto appender = [this](nlohmann::json userMsg, nlohmann::json asstMsg) {
 		BMessage msg(gui::MSG_REMOTE_APPEND);
 		msg.AddString("user", userMsg.dump().c_str());
 		msg.AddString("assistant", asstMsg.dump().c_str());
-		BMessenger(target).SendMessage(&msg);
+		// Target() is read at send time, not captured: the tab sets it when
+		// it adopts this session, and re-points it if the tab is moved to
+		// another window. A captured copy would either be empty (if Register
+		// ran first) or still address the old window after a move.
+		Target().SendMessage(&msg);
 	};
 
 	// No live sink factory: the appender renders the finished turn into the

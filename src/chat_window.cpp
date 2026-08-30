@@ -226,9 +226,9 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	auto session = std::make_unique<ChatSession>(auth, model, maxTokens,
 	                                             systemPrompt, workingDir);
 	session->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
-	// The session streams into this window for now. In step 2c the target
-	// becomes the owning ChatTabView so background tabs keep streaming.
-	session->SetTarget(BMessenger(this));
+	// The tab sets the sink target to itself (see ChatTabView::AdoptSession
+	// and ::AttachedToWindow) — deliberately NOT to this window, so that a
+	// background tab keeps streaming into its own transcript.
 	fTab->AdoptSession(std::move(session));
 
 	// Update title with model name.
@@ -262,12 +262,12 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	// requested. Posted (not called inline) so it runs after the window is
 	// shown and the layout has settled.
 	if (!initialPrompt.empty()) {
-		fTab->fInput->SetText(initialPrompt.c_str());
+		fTab->SetInputText(initialPrompt);
 		if (autoSend) {
 			BMessage send(gui::MSG_SEND);
 			PostMessage(&send);
 		} else {
-			fTab->fInput->MakeFocus(true);
+			fTab->FocusInput();
 		}
 	}
 }
@@ -496,10 +496,10 @@ void ChatWindow::_BuildLayout()
 	// Load persisted prompt history so Up/Down recalls prompts from previous
 	// GUI sessions (a plain-text file, separate from the CLI's libedit
 	// repl_history).
-	if (fTab->fInput) fTab->fInput->LoadHistory(paths::GuiHistoryPath());
+	fTab->LoadPromptHistory(paths::GuiHistoryPath());
 
 	// Give input focus on startup.
-	fTab->fInput->MakeFocus(true);
+	fTab->FocusInput();
 }
 
 void ChatWindow::_PopulateModelMenu()
@@ -580,41 +580,12 @@ void ChatWindow::FrameResized(float w, float h)
 		fSplit->InvalidateLayout(true);
 		fSplit->Relayout();
 	}
-	if (fTab->fVSplit) {
-		fTab->fVSplit->InvalidateLayout(true);
-		fTab->fVSplit->Relayout();
-	}
+	// Everything below the menu bar belongs to the tab, which knows which
+	// of its own widgets need a nudge on a live resize.
+	if (fTab)
+		fTab->OnWindowResized(fInputItem != nullptr && fInputItem->IsMarked());
 
-	// During a live drag the app_server issues a continuous stream of
-	// FrameResized events but does not always repaint layout-managed children
-	// that sit beside a manually-resized B_FOLLOW_ALL view (the InputContainer)
-	// — the Send/Stop/Clear column can be left un-redrawn and appear to vanish.
-	// Force the whole input bar (and each button) to repaint every tick so the
-	// buttons stay on screen throughout the drag.
-	if (fTab->fInputBar) {
-		fTab->fInputBar->Invalidate();
-		if (fTab->fSend) fTab->fSend->Invalidate();
-		if (fTab->fStop) fTab->fStop->Invalidate();
-		if (fTab->fClearBtn) fTab->fClearBtn->Invalidate();
-	}
-
-	if (fTab->fInputPane && fTab->fInputPane->IsHidden()
-			&& fInputItem && fInputItem->IsMarked()) {
-		fTab->fInputPane->Show();
-	}
-	// The TokenBar text is drawn by hand; repaint it so its right-aligned
-	// context label re-runs the collision logic at the new width.
-	if (fTab->fTokenBar)
-		fTab->fTokenBar->Invalidate();
 	_RepositionOverlays();
-	// Keep output text rect in sync with the view bounds so word-wrap
-	// and Insert() render correctly after the window is resized.
-	if (fTab->fOutput) {
-		BRect b = fTab->fOutput->Bounds();
-		fTab->fOutput->SetTextRect(b.InsetByCopy(4.0f, 4.0f));
-	}
-	if (fTab->fInput && fTab->fInput->IsFocus())
-		fTab->fInput->Invalidate();
 }
 
 // ---------------------------------------------------------------------------
@@ -916,17 +887,6 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	// ── Worker → window messages ─────────────────────────────────────────────
 
 
-
-
-
-
-
-
-
-
-
-
-
 	case gui::MSG_ABOUT: {
 		// Build a native BAboutWindow with the app icon loaded from the
 		// running binary via BAppFileInfo — the same pattern used by
@@ -1051,7 +1011,7 @@ bool ChatWindow::QuitRequested()
 	_SaveGuiPrefs();
 
 	// Persist prompt history so future GUI sessions can recall these prompts.
-	if (fTab->fInput) fTab->fInput->SaveHistory(paths::GuiHistoryPath());
+	if (fTab) fTab->SavePromptHistory(paths::GuiHistoryPath());
 
 	if (_Session()->IsBusy()) {
 		// Ask the in-flight request to abort, then wait for the worker
@@ -1090,26 +1050,8 @@ bool ChatWindow::QuitRequested()
 	return true;
 }
 
-// ---------------------------------------------------------------------------
-// Output helpers
-// ---------------------------------------------------------------------------
-
-
-
-// ── Inline thinking spinner ────────────────────────────────────────────────
-// Renders a CLI-style "⣾ Thinking… 3s" line in the dedicated spinner strip
-// below the chat (fTab->fSpinnerView). It is deliberately NOT written into the
-// chat text view: rewriting trailing text every 80 ms reflowed the document
-// and fought the scroll position, which is what made the view jitter during
-// a reply. The strip keeps its height at all times, so starting and stopping
-// the spinner never moves anything.
-
-
-
-
-
-
-
+// The transcript helpers and the inline thinking spinner moved to
+// chat_tab_view.cpp along with the widgets they drive.
 
 // ---------------------------------------------------------------------------
 // _ProcessChunk — fenced-code-block detection
@@ -1126,8 +1068,6 @@ bool ChatWindow::QuitRequested()
 // ---------------------------------------------------------------------------
 // Turn lifecycle
 // ---------------------------------------------------------------------------
-
-
 
 
 // Rebuild Tools > Skills from the on-disk skill set. Called once when the
@@ -1163,12 +1103,6 @@ void ChatWindow::_RefreshSkillMenu()
 	}
 	fSkillMenu->SetTargetForItems(this);
 }
-
-
-
-
-
-
 
 
 // ---------------------------------------------------------------------------

@@ -139,6 +139,11 @@ void
 ChatTabView::AdoptSession(std::unique_ptr<ChatSession> session)
 {
 	fSession = std::move(session);
+	// If the tab is already on screen, start streaming into it right away;
+	// otherwise AttachedToWindow does it. A BMessenger to a BHandler is only
+	// valid once that handler belongs to a looper, so both paths are needed.
+	if (fSession && Looper() != nullptr)
+		fSession->SetTarget(BMessenger(this));
 }
 
 
@@ -201,9 +206,15 @@ void
 ChatTabView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
-	// Phase 1b step 2: once the streaming handlers live here, this is where
-	// the session's sink target becomes BMessenger(this) so a background tab
-	// keeps streaming into its own transcript.
+
+	// THE line that makes background tabs work. The session streams to this
+	// view rather than to the window, so a tab that is not in front keeps
+	// rendering into its own transcript and no routing logic is needed to
+	// work out which tab a chunk belongs to. Re-asserted here (not only in
+	// AdoptSession) because a tab moved to another window is detached and
+	// re-attached, and must then stream into its new home.
+	if (fSession)
+		fSession->SetTarget(BMessenger(this));
 }
 
 
@@ -989,6 +1000,8 @@ void ChatTabView::_SpinnerStop()
 void ChatTabView::ScrollToBottom()
 {
 	fOutput->ScrollToOffset(fOutput->TextLength());
+	// Nothing is below the fold any more.
+	if (fJumpBtn) fJumpBtn->SetEnabled(false);
 }
 
 
@@ -2087,6 +2100,75 @@ void
 ChatTabView::SavePromptHistory(const std::string& path)
 {
 	if (fInput) fInput->SaveHistory(path);
+}
+
+
+void
+ChatTabView::LoadPromptHistory(const std::string& path)
+{
+	if (fInput) fInput->LoadHistory(path);
+}
+
+
+float
+ChatTabView::InputPaneWeight() const
+{
+	return fVSplit ? fVSplit->ItemWeight((int32)1) : 0.0f;
+}
+
+
+void
+ChatTabView::SetInputPaneWeight(float weight)
+{
+	if (!fVSplit) return;
+	fVSplit->SetItemWeight((int32)1, weight, false);
+	fVSplit->SetItemWeight((int32)0, 1.0f, true);
+}
+
+
+// Re-fit the tab after the window frame changed.
+//
+// The BSplitView does not always track the window's content width on a live
+// resize — it leaves its children (and thus the chat column) frozen at their
+// previous width, pushing content off the right edge. Nudging the split's
+// layout makes it re-fit its items.
+//
+// During a live drag the app_server issues a continuous stream of resize
+// events but does not always repaint layout-managed children sitting beside a
+// manually-resized B_FOLLOW_ALL view (the InputContainer) — the Send/Stop/
+// Clear column can be left un-redrawn and appear to vanish. Forcing the input
+// bar and each button to repaint every tick keeps them on screen.
+void
+ChatTabView::OnWindowResized(bool inputMarked)
+{
+	if (fVSplit) {
+		fVSplit->InvalidateLayout(true);
+		fVSplit->Relayout();
+	}
+
+	if (fInputBar) {
+		fInputBar->Invalidate();
+		if (fSend)     fSend->Invalidate();
+		if (fStop)     fStop->Invalidate();
+		if (fClearBtn) fClearBtn->Invalidate();
+	}
+
+	if (fInputPane && fInputPane->IsHidden() && inputMarked)
+		fInputPane->Show();
+
+	// The TokenBar text is drawn by hand; repaint it so its right-aligned
+	// context label re-runs the collision logic at the new width.
+	if (fTokenBar)
+		fTokenBar->Invalidate();
+
+	// Keep the output text rect in sync with the view bounds so word-wrap
+	// and Insert() render correctly after the window is resized.
+	if (fOutput) {
+		const BRect bounds = fOutput->Bounds();
+		fOutput->SetTextRect(bounds.InsetByCopy(4.0f, 4.0f));
+	}
+	if (fInput && fInput->IsFocus())
+		fInput->Invalidate();
 }
 
 
