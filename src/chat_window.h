@@ -231,10 +231,13 @@ private:
 
 	// ── Conversation state ───────────────────────────────────────────────────
 	// The conversation itself — settings, history, tokens, worker thread —
-	// lives in ChatSession (see chat_session.h). In phase 1 the window owns
-	// exactly one; in phase 3 each tab owns its own and the window merely
-	// forwards to the front tab.
-	std::unique_ptr<ChatSession> fSession;
+	// lives in ChatSession (see chat_session.h), and is OWNED by the tab
+	// view so that it travels with the tab when one is moved between
+	// windows. The window reaches it through _Session(), which always
+	// resolves to the front tab: caching a raw pointer here would go stale
+	// the moment tab switching lands in phase 3.
+	ChatSession* _Session() const
+		{ return fTab != nullptr ? fTab->Session() : nullptr; }
 
 	// ── Code-block streaming state ───────────────────────────────────────────
 

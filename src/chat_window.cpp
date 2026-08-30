@@ -259,14 +259,9 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
                         const std::string& initialPrompt, bool autoSend)
 	: BWindow(BRect(100, 100, 900, 680), "Claude",
 	           B_TITLED_WINDOW, B_QUIT_ON_WINDOW_CLOSE)
-	, fSession(std::make_unique<ChatSession>(auth, model, maxTokens,
-	                                         systemPrompt, workingDir))
 {
-	fSession->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
-	// The session streams into this window for now. In phase 3 the target
-	// becomes the owning ChatTabView so background tabs keep streaming.
-	fSession->SetTarget(BMessenger(this));
-	// Try to load the Genio theme and language set.
+	// Try to load the Genio theme and language set. This must happen before
+	// _BuildLayout, which hands the styler to the tab view.
 	const std::string themePath = styling::FindDefaultTheme();
 	const std::string langsDir  = styling::FindLanguagesDir();
 	if (!themePath.empty() && fTheme.LoadFile(themePath)
@@ -277,14 +272,15 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	_BuildMenuBar();
 	_BuildLayout();
 
-	// Markdown renderer (needs fTab->fOutput to exist).
-	fTab->fMdRenderer = new md::MdRenderer(fTab->fOutput);
-	// ChatWindow owns scroll positioning: it does a single _ScrollToBottom()
-	// per streamed chunk. Disable the renderer's own per-line ScrollToEnd()
-	// calls so the two don't issue several competing ScrollToOffset()s while
-	// the buffer is still reflowing — that fight is what makes the view
-	// jitter up and down after Send when the user had scrolled up.
-	fTab->fMdRenderer->SetAutoScroll(false);
+	// The tab owns the conversation, so it can only be created once the tab
+	// exists. Everything below here reaches it through _Session().
+	auto session = std::make_unique<ChatSession>(auth, model, maxTokens,
+	                                             systemPrompt, workingDir);
+	session->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
+	// The session streams into this window for now. In step 2c the target
+	// becomes the owning ChatTabView so background tabs keep streaming.
+	session->SetTarget(BMessenger(this));
+	fTab->AdoptSession(std::move(session));
 
 	// Update title with model name.
 	_UpdateTitle();
@@ -309,7 +305,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 	// Register this window as a live remote-control session so the phone
 	// can /sessions list it and /session N route prompts here.
-	fSession->Register();
+	_Session()->Register();
 
 	// Seed an initial prompt supplied at launch (e.g. Genio's "Ask Claude
 	// to fix this" via --prompt or the 'ASKP' message). Prefill the input
@@ -329,17 +325,14 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 ChatWindow::~ChatWindow()
 {
-	// Stop and join any surviving worker HERE, in the destructor body —
-	// not in ~ChatSession. Members are destroyed in reverse declaration
-	// order, so fRemote (declared after fSession) dies first, and a worker
-	// still running would then hold a borrowed pointer to a freed
-	// RemoteControl. QuitRequested normally joins first; this is the
-	// defensive path.
-	if (fSession) {
-		fSession->Cancel();
-		fSession->Join();
-		fSession->SetRemote(nullptr);
-	}
+	// Stop and join any surviving worker HERE, in the destructor body — not
+	// in ~ChatSession. The session is owned by the tab, which is a child
+	// view destroyed by ~BWindow, i.e. AFTER this body has run and after
+	// fRemote has been destroyed. A worker still running at that point
+	// would hold a borrowed pointer to a freed RemoteControl.
+	// QuitRequested normally joins first; this is the defensive path.
+	if (fTab)
+		fTab->Shutdown();
 	// fMdRenderer and fSpinnerTimer belong to ChatTabView and are freed by
 	// ~ChatTabView when the view hierarchy is torn down. Deleting them here
 	// as well was a double-free: this destructor body runs first, then
@@ -486,17 +479,17 @@ void ChatWindow::_BuildMenuBar()
 void ChatWindow::_BuildLayout()
 {
 	// ── Model picker ─────────────────────────────────────────────────────────
-	fModelMenu  = new BPopUpMenu(fSession->Model().c_str());
+	fModelMenu  = new BPopUpMenu(_Session()->Model().c_str());
 	fModelField = new BMenuField("modelpicker", "Model:", fModelMenu);
 	_PopulateModelMenu();
 
 	// ── Settings dialog (separate window, created hidden) ─────────────────────
 	// The model picker lives inside the dialog (reparented there by the
 	// layout builder). The dialog is shown/hidden via File ▸ Settings.
-	fSettings = new SettingsDialog(this, fSession->SystemPrompt(),
-	                               fSession->MaxTokens(),
-	                               fSession->NotifyMinSeconds(),
-	                               fSession->WorkingDir(), fModelField);
+	fSettings = new SettingsDialog(this, _Session()->SystemPrompt(),
+	                               _Session()->MaxTokens(),
+	                               _Session()->NotifyMinSeconds(),
+	                               _Session()->WorkingDir(), fModelField);
 
 	// The chat surface is the content of a single tab. With one tab the
 	// strip is hidden, so this is pixel-identical to the pre-tabs layout.
@@ -574,22 +567,22 @@ void ChatWindow::_PopulateModelMenu()
 
 	bool found = false;
 	for (int i = 0; kKnownModels[i] != nullptr; ++i) {
-		bool mark = (fSession->Model() == kKnownModels[i]);
+		bool mark = (_Session()->Model() == kKnownModels[i]);
 		if (mark) found = true;
 		addItem(kKnownModels[i], kKnownModels[i], mark);
 	}
 	if (!found) {
 		// Current model not in fallback list — add it at top, marked.
 		BMessage* msg = new BMessage(gui::MSG_MODEL_PICK);
-		msg->AddString("model", fSession->Model().c_str());
-		BMenuItem* item = new BMenuItem(fSession->Model().c_str(), msg);
+		msg->AddString("model", _Session()->Model().c_str());
+		BMenuItem* item = new BMenuItem(_Session()->Model().c_str(), msg);
 		item->SetMarked(true);
 		fModelMenu->AddItem(item, 0);
 	}
 	fModelMenu->SetRadioMode(true);
 
 	// Background fetch — replace menu items when results arrive.
-	const config::Auth auth = fSession->Auth();
+	const config::Auth auth = _Session()->Auth();
 	std::thread([auth, this]() {
 		std::vector<models::ModelEntry> fetched = models::FetchModels(auth);
 		if (fetched.empty()) return;
@@ -685,7 +678,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	// ── User initiated actions ───────────────────────────────────────────────
 	case gui::MSG_SEND:
-		if (!fSession->IsBusy()) _SendTurn();
+		if (!_Session()->IsBusy()) _SendTurn();
 		break;
 
 	case gui::MSG_CANCEL:
@@ -711,11 +704,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (fSettings && fSettings->Lock()) {
 			if (fSettings->IsOpen()) {
 				// Dialog is open — closing it: read back edited values.
-				fSession->SetSystemPrompt(fSettings->SystemPrompt());
-				fSession->SetMaxTokens(fSettings->MaxTokens());
-				fSession->SetNotificationsEnabled(fSettings->NotificationsEnabled());
-				fSession->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
-				fSession->SetWorkingDir(fSettings->WorkingDir());
+				_Session()->SetSystemPrompt(fSettings->SystemPrompt());
+				_Session()->SetMaxTokens(fSettings->MaxTokens());
+				_Session()->SetNotificationsEnabled(fSettings->NotificationsEnabled());
+				_Session()->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
+				_Session()->SetWorkingDir(fSettings->WorkingDir());
 			}
 			fSettings->Toggle();
 			fSettings->Unlock();
@@ -860,7 +853,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_EXPORT: {
 		// Nothing to export on an empty conversation.
-		if (fSession->Messages().empty()) {
+		if (_Session()->Messages().empty()) {
 			BAlert* alert = new BAlert("Export Transcript",
 			    "There is no conversation to export yet.",
 			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
@@ -877,7 +870,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fExportPanel->SetButtonLabel(B_DEFAULT_BUTTON, "Export");
 		}
 		// Suggest a filename derived from the conversation topic.
-		std::string suggested = fSession->Topic().empty() ? "transcript" : fSession->Topic();
+		std::string suggested = _Session()->Topic().empty() ? "transcript" : _Session()->Topic();
 		for (char& c : suggested)
 			if (c == '/' || c == ':' || c < 32) c = ' ';
 		if (suggested.size() > 60) suggested.resize(60);
@@ -952,19 +945,19 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			BMessage* m = new BMessage(gui::MSG_MODEL_PICK);
 			m->AddString("model", sid.c_str());
 			BMenuItem* item = new BMenuItem(label.c_str(), m);
-			if (sid == fSession->Model()) { item->SetMarked(true); found = true; }
+			if (sid == _Session()->Model()) { item->SetMarked(true); found = true; }
 			fModelMenu->AddItem(item);
 		}
 		if (!found) {
 			BMessage* m = new BMessage(gui::MSG_MODEL_PICK);
-			m->AddString("model", fSession->Model().c_str());
-			BMenuItem* item = new BMenuItem(fSession->Model().c_str(), m);
+			m->AddString("model", _Session()->Model().c_str());
+			BMenuItem* item = new BMenuItem(_Session()->Model().c_str(), m);
 			item->SetMarked(true);
 			fModelMenu->AddItem(item, 0);
 		}
 		fModelMenu->SetRadioMode(true);
 		// Update the field label to reflect the live list.
-		if (fModelField) fModelField->MenuItem()->SetLabel(fSession->Model().c_str());
+		if (fModelField) fModelField->MenuItem()->SetLabel(_Session()->Model().c_str());
 		if (dlgLocked) fSettings->Unlock();
 		break;
 	}
@@ -972,7 +965,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_MODEL_PICK: {
 		const char* model = nullptr;
 		if (msg->FindString("model", &model) == B_OK && model) {
-			fSession->SetModel(model);
+			_Session()->SetModel(model);
 			_UpdateTitle();
 			_UpdateTokenBarPrice();
 		}
@@ -1016,7 +1009,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			} else {
 				_ProcessChunk(text);
 			}
-			fSession->PendingAssistantText() += text;
+			_Session()->PendingAssistantText() += text;
 
 			// Exactly one scroll per chunk (the renderer's own scrolling is
 			// disabled), so the view settles in a single move instead of
@@ -1209,11 +1202,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		msg->FindBool("ok",      &ok);
 		// Remember whether the turn completed cleanly so MSG_WORKER_DONE
 		// only commits the mutated history on success.
-		fSession->SetTurnCommitted(ok);
-		fSession->AddTokens(input, output);
+		_Session()->SetTurnCommitted(ok);
+		_Session()->AddTokens(input, output);
 		if (fTab->fTokenBar) {
-			fTab->fTokenBar->SetTokens(fSession->InputTokens(), maxCtx > 0 ? maxCtx : fSession->MaxTokens());
-			fTab->fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
+			fTab->fTokenBar->SetTokens(_Session()->InputTokens(), maxCtx > 0 ? maxCtx : _Session()->MaxTokens());
+			fTab->fTokenBar->SetStats(_Session()->TurnCount(), _Session()->InputTokens(), _Session()->OutputTokens());
 		}
 		break;
 	}
@@ -1221,7 +1214,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_WORKER_DONE: {
 		// Join the worker so the sink is only freed after the thread has
 		// fully exited (no use-after-free).
-		fSession->Join();
+		_Session()->Join();
 
 		// Stop spinner.
 		delete fTab->fSpinnerTimer;
@@ -1245,7 +1238,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// worker's array on success, rebuild from the pending text on
 		// cancellation, replace context on /compact) and reports what it
 		// did so we can render the right notice.
-		switch (fSession->CommitTurn()) {
+		switch (_Session()->CommitTurn()) {
 			case ChatSession::TurnOutcome::kCompacted:
 				_AppendToolLine("\xE2\x9C\x93 context compacted \xE2\x80\x94 "
 					"conversation summarized; on-screen history kept\n");
@@ -1258,7 +1251,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		}
 
 		if (fTab->fTokenBar)
-			fTab->fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
+			fTab->fTokenBar->SetStats(_Session()->TurnCount(), _Session()->InputTokens(), _Session()->OutputTokens());
 		_SetBusy(false);
 		_UpdateTitle();
 
@@ -1271,8 +1264,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 		// A /learn turn may have written a new SKILL.md — rescan so it
 		// appears in Tools > Skills without needing a restart.
-		if (fSession->LearnPending()) {
-			fSession->SetLearnPending(false);
+		if (_Session()->LearnPending()) {
+			_Session()->SetLearnPending(false);
 			_RefreshSkillMenu();
 		}
 
@@ -1287,10 +1280,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		{
 			const bigtime_t elapsed = system_time() - fTab->fTurnStartTime;
 			const int       elapsedSec = static_cast<int>(elapsed / 1000000LL);
-			const bool      longTurn   = elapsedSec >= fSession->NotifyMinSeconds();
+			const bool      longTurn   = elapsedSec >= _Session()->NotifyMinSeconds();
 			const bool      hadTools   = fTab->fToolsUsed > 0;
 
-			if (fSession->NotificationsEnabled() && (longTurn || hadTools || !IsActive())) {
+			if (_Session()->NotificationsEnabled() && (longTurn || hadTools || !IsActive())) {
 				BNotification notif(B_INFORMATION_NOTIFICATION);
 				notif.SetGroup("Claude");
 				notif.SetMessageID("claude-response"); // replaces previous
@@ -1311,10 +1304,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 				// Content: first non-empty line of the assistant reply.
 				std::string preview;
-				if (!fSession->PendingAssistantText().empty()) {
-					// fSession->PendingAssistantText() was already cleared above;
+				if (!_Session()->PendingAssistantText().empty()) {
+					// _Session()->PendingAssistantText() was already cleared above;
 					// use the last committed assistant message instead.
-					for (auto it = fSession->Messages().rbegin(); it != fSession->Messages().rend(); ++it) {
+					for (auto it = _Session()->Messages().rbegin(); it != _Session()->Messages().rend(); ++it) {
 						if ((*it).value("role", "") == "assistant") {
 							preview = (*it).value("content", "");
 							break;
@@ -1428,7 +1421,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_REMOTE_APPEND: {
 		// A remote (Telegram) turn finished. Append the user + assistant
 		// messages to the local history on the window thread so the GUI's
-		// fSession->Messages() stays in sync and the exchange is saved, AND render the
+		// _Session()->Messages() stays in sync and the exchange is saved, AND render the
 		// exchange into the transcript so the chat window mirrors what the
 		// phone saw. This is the Telegram -> GUI half of the bidirectional
 		// mirror (the GUI -> Telegram half lives in ChatSession::_Spawn).
@@ -1447,9 +1440,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				const std::string asstText = _PlainTextFromContent(asstMsg.value("content", nlohmann::json{}));
 
 				{
-					std::lock_guard<std::mutex> lock(fSession->MessagesMutex());
-					fSession->Messages().push_back(std::move(userMsg));
-					fSession->Messages().push_back(std::move(asstMsg));
+					std::lock_guard<std::mutex> lock(_Session()->MessagesMutex());
+					_Session()->Messages().push_back(std::move(userMsg));
+					_Session()->Messages().push_back(std::move(asstMsg));
 				}
 				_SaveSession();
 
@@ -1481,11 +1474,11 @@ bool ChatWindow::QuitRequested()
 	// Persist prompt history so future GUI sessions can recall these prompts.
 	if (fTab->fInput) fTab->fInput->SaveHistory(paths::GuiHistoryPath());
 
-	if (fSession->IsBusy()) {
+	if (_Session()->IsBusy()) {
 		// Ask the in-flight request to abort, then wait for the worker
 		// thread to actually exit before tearing down the sink it holds.
 		g_interrupted = 1;
-		fSession->Join();
+		_Session()->Join();
 	}
 
 	// Multi-window: only quit the application when THIS is the last chat
@@ -1809,8 +1802,8 @@ void ChatWindow::_SendTurn()
 	if (userText == std::string(raw)) fTab->fInput->PushHistory(userText);
 
 	// If this is the first turn, set the conversation topic for the title.
-	if (fSession->Topic().empty()) {
-		fSession->SetTopic(userText.size() > 60
+	if (_Session()->Topic().empty()) {
+		_Session()->SetTopic(userText.size() > 60
 		    ? userText.substr(0, 57) + "\xE2\x80\xA6"
 		    : userText);
 	}
@@ -1832,9 +1825,9 @@ void ChatWindow::_LaunchWorker(const std::string& userText)
 {
 	_DismissWelcome();
 
-	fSession->PendingUserText().clear();
-	fSession->PendingAssistantText().clear();
-	fSession->PendingUserText() = userText;
+	_Session()->PendingUserText().clear();
+	_Session()->PendingAssistantText().clear();
+	_Session()->PendingUserText() = userText;
 	fTab->fInCodeBlock     = false;
 	fTab->fCodeBuffer.clear();
 	fTab->fLineBuffer.clear();
@@ -1854,7 +1847,7 @@ void ChatWindow::_LaunchWorker(const std::string& userText)
 
 	// The session composes the outgoing array (history + this turn's user
 	// message, plus any dropped images) and spawns the worker.
-	fSession->StartTurn(userText);
+	_Session()->StartTurn(userText);
 }
 
 // Run /compact: ask Claude to (1) persist file summaries via WriteAttr and
@@ -1864,8 +1857,8 @@ void ChatWindow::_LaunchWorker(const std::string& userText)
 // summary streams into the chat like a normal reply.
 void ChatWindow::_LaunchCompact()
 {
-	if (fSession->IsBusy()) return;          // a turn is already running
-	if (fSession->Messages().empty()) {
+	if (_Session()->IsBusy()) return;          // a turn is already running
+	if (_Session()->Messages().empty()) {
 		_AppendToolLine("[nothing to compact]\n");
 		return;
 	}
@@ -1876,8 +1869,8 @@ void ChatWindow::_LaunchCompact()
 	AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
 	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
-	fSession->PendingUserText().clear();
-	fSession->PendingAssistantText().clear();
+	_Session()->PendingUserText().clear();
+	_Session()->PendingAssistantText().clear();
 	fTab->fInCodeBlock = false;
 	fTab->fCodeBuffer.clear();
 	fTab->fLineBuffer.clear();
@@ -1892,7 +1885,7 @@ void ChatWindow::_LaunchCompact()
 	BMessage tickMsg(gui::MSG_TICK);
 	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
-	fSession->StartCompact();
+	_Session()->StartCompact();
 }
 
 // Rebuild Tools > Skills from the on-disk skill set. Called once when the
@@ -1935,7 +1928,7 @@ void ChatWindow::_RefreshSkillMenu()
 // can also reach the same skills autonomously via the Skill tool.
 void ChatWindow::_RunSkill(const std::string& name)
 {
-	if (fSession->IsBusy()) return;
+	if (_Session()->IsBusy()) return;
 
 	// A skill whose body runs shell gets an explicit confirmation here.
 	// Typing /skill-name in the CLI is itself the consent; picking a menu
@@ -1978,7 +1971,7 @@ void ChatWindow::_RunSkill(const std::string& name)
 // already has, writing the SKILL.md via the Write tool.
 void ChatWindow::_LaunchLearn()
 {
-	if (fSession->IsBusy()) return;          // a turn is already running
+	if (_Session()->IsBusy()) return;          // a turn is already running
 
 	// Ask what to learn from. An empty field is meaningful here (= "this
 	// conversation"), so we distinguish it from Cancel via the out-param
@@ -1994,7 +1987,7 @@ void ChatWindow::_LaunchLearn()
 	if (!accepted) return;                              // Cancel / Esc / close
 
 	// Blank field means "distil the conversation" — which needs one to exist.
-	if (request.empty() && fSession->Messages().empty()) {
+	if (request.empty() && _Session()->Messages().empty()) {
 		BAlert* none = new BAlert("Learn a Skill",
 		    "There is no conversation yet to learn from.\n\n"
 		    "Either have a conversation first, or name a directory, "
@@ -2014,8 +2007,8 @@ void ChatWindow::_LaunchLearn()
 		: std::string("Learn a skill: " + request + "\n"));
 	AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 
-	fSession->PendingUserText().clear();
-	fSession->PendingAssistantText().clear();
+	_Session()->PendingUserText().clear();
+	_Session()->PendingAssistantText().clear();
 	fTab->fInCodeBlock = false;
 	fTab->fCodeBuffer.clear();
 	fTab->fLineBuffer.clear();
@@ -2030,12 +2023,12 @@ void ChatWindow::_LaunchLearn()
 	BMessage tickMsg(gui::MSG_TICK);
 	fTab->fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
-	fSession->StartLearn(request);
+	_Session()->StartLearn(request);
 }
 
 void ChatWindow::_CancelWorker()
 {
-	fSession->Cancel();
+	_Session()->Cancel();
 	// _SetBusy(false) happens when MSG_WORKER_DONE arrives.
 }
 
@@ -2043,9 +2036,9 @@ void ChatWindow::_NewChat()
 {
 	_CancelWorker();
 	_ClearOutput();
-	fSession->Reset();
+	_Session()->Reset();
 	if (fTab->fTokenBar) {
-		fTab->fTokenBar->SetTokens(0, fSession->MaxTokens());
+		fTab->fTokenBar->SetTokens(0, _Session()->MaxTokens());
 		fTab->fTokenBar->SetStats(0, 0, 0);
 	}
 	_UpdateTitle();
@@ -2122,10 +2115,10 @@ void ChatWindow::_HandlePermRequest(BMessage* msg)
 		api::AlwaysAllowed().insert(toolName);
 		_AppendToolLine("\xE2\x9C\x93 " + toolName
 			+ " allowed for this session\n");
-		if (fSession->Sink()) fSession->Sink()->DeliverPermissionReply(true);
+		if (_Session()->Sink()) _Session()->Sink()->DeliverPermissionReply(true);
 	} else {
 		// choice 1 = allow once; choice 0 / Esc = deny.
-		if (fSession->Sink()) fSession->Sink()->DeliverPermissionReply(choice == 1);
+		if (_Session()->Sink()) _Session()->Sink()->DeliverPermissionReply(choice == 1);
 	}
 }
 
@@ -2140,7 +2133,7 @@ void ChatWindow::_HandleChoiceRequest(BMessage* msg)
 		options.emplace_back(opt ? opt : "");
 
 	if (options.empty()) {
-		if (fSession->Sink()) fSession->Sink()->DeliverChoiceReply(-1);
+		if (_Session()->Sink()) _Session()->Sink()->DeliverChoiceReply(-1);
 		return;
 	}
 
@@ -2163,7 +2156,7 @@ void ChatWindow::_HandleChoiceRequest(BMessage* msg)
 		chosen = modal->Go();   // deletes itself via Quit()
 	}
 
-	if (fSession->Sink()) fSession->Sink()->DeliverChoiceReply(chosen);
+	if (_Session()->Sink()) _Session()->Sink()->DeliverChoiceReply(chosen);
 }
 
 // ---------------------------------------------------------------------------
@@ -2199,7 +2192,7 @@ void ChatWindow::_UpdateTokenBarPrice()
 {
 	if (!fTab->fTokenBar) return;
 	const models::PriceEntry price =
-		models::GetPrice(fSession->Model(), nlohmann::json());
+		models::GetPrice(_Session()->Model(), nlohmann::json());
 	fTab->fTokenBar->SetPrice(price.input, price.output);
 }
 
@@ -2239,7 +2232,7 @@ void ChatWindow::_ToggleRemote()
 		// Stop and tear down the poller. Clear the session's borrowed
 		// pointer first so a turn launched during teardown cannot mirror
 		// into a dying RemoteControl.
-		fSession->SetRemote(nullptr);
+		_Session()->SetRemote(nullptr);
 		fRemote->Stop();
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
@@ -2266,8 +2259,8 @@ void ChatWindow::_ToggleRemote()
 		// before each remote turn, so it piggybacks on the same credentials.
 		fRemote = std::make_unique<telegram::RemoteControl>(
 			cfg,
-			[this] { return fSession->Auth(); },
-			fSession->SystemPrompt());
+			[this] { return _Session()->Auth(); },
+			_Session()->SystemPrompt());
 
 		// Each ChatWindow registers itself as a session, so the poller must
 		// NOT register a duplicate session of its own. It is purely the
@@ -2292,14 +2285,14 @@ void ChatWindow::_ToggleRemote()
 			// Give the registry a meaningful label so /sessions on the
 			// phone shows the conversation topic rather than a bare ID.
 			fRemote->SetSessionTitle(
-				fSession->Topic().empty() ? std::string("GUI session") : fSession->Topic());
+				_Session()->Topic().empty() ? std::string("GUI session") : _Session()->Topic());
 			// Share the GUI's conversation so remote turns see both sides of
-			// the dialogue (mirrors the CLI). The provider snapshots fSession->Messages()
-			// under fSession->MessagesMutex(); the appender posts a BMessage so the actual
+			// the dialogue (mirrors the CLI). The provider snapshots _Session()->Messages()
+			// under _Session()->MessagesMutex(); the appender posts a BMessage so the actual
 			// history mutation happens on the window thread (BLooper-safe).
 			fRemote->SetSharedHistory([this]() -> nlohmann::json {
-				std::lock_guard<std::mutex> lock(fSession->MessagesMutex());
-				return fSession->Messages();
+				std::lock_guard<std::mutex> lock(_Session()->MessagesMutex());
+				return _Session()->Messages();
 			});
 			BMessenger self(this);
 			fRemote->SetSharedHistoryAppender(
@@ -2311,13 +2304,13 @@ void ChatWindow::_ToggleRemote()
 				});
 			// The session mirrors locally-typed turns to the phone through
 			// this borrowed pointer (see ChatSession::_Spawn).
-			fSession->SetRemote(fRemote.get());
+			_Session()->SetRemote(fRemote.get());
 			if (fRemoteItem) fRemoteItem->SetMarked(true);
 			if (fTab->fTokenBar)   fTab->fTokenBar->SetRemote(true);
 			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control ON "
 				"\xE2\x80\x94 Telegram poller started\n");
 		} else {
-			fSession->SetRemote(nullptr);
+			_Session()->SetRemote(nullptr);
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
 			_AppendToolLine("\xF0\x9F\x93\xA1 Remote control: "
@@ -2333,7 +2326,7 @@ void ChatWindow::_ToggleRemote()
 
 void ChatWindow::_SaveSession()
 {
-	fSession->Save();
+	_Session()->Save();
 }
 
 // Serialize the conversation to a Markdown file. The serialization itself
@@ -2342,7 +2335,7 @@ void ChatWindow::_SaveSession()
 void ChatWindow::_ExportTranscript(const std::string& path)
 {
 	const std::string out = transcript::ToMarkdown(
-		fSession->Topic(), fSession->Model(), fSession->TurnCount(), fSession->Messages());
+		_Session()->Topic(), _Session()->Model(), _Session()->TurnCount(), _Session()->Messages());
 
 	BFile file(path.c_str(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	if (file.InitCheck() != B_OK) {
@@ -2440,18 +2433,18 @@ void ChatWindow::_LoadSession(const std::string& path)
 	// (model, system prompt, working dir, max-tokens) so continuing the
 	// conversation uses the context it was created with. Absent fields in
 	// older files keep the session's current values.
-	fSession->Load(path);
+	_Session()->Load(path);
 	{
 		// Reflect the restored values in the UI.
 		_UpdateTitle();
 		if (fSettings && fSettings->Lock()) {
-			fSettings->SetValues(fSession->SystemPrompt(), fSession->MaxTokens(),
-			                     fSession->NotifyMinSeconds(), fSession->WorkingDir());
+			fSettings->SetValues(_Session()->SystemPrompt(), _Session()->MaxTokens(),
+			                     _Session()->NotifyMinSeconds(), _Session()->WorkingDir());
 			// Mark the matching model menu item (menu is in this looper).
 			if (fModelMenu) {
 				for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
 					BMenuItem* it = fModelMenu->ItemAt(i);
-					if (it) it->SetMarked(it->Label() && fSession->Model() == it->Label());
+					if (it) it->SetMarked(it->Label() && _Session()->Model() == it->Label());
 				}
 			}
 			fSettings->Unlock();
@@ -2461,7 +2454,7 @@ void ChatWindow::_LoadSession(const std::string& path)
 	}
 
 	// Replay the conversation into the output view so the user can see it.
-	for (const auto& turn : fSession->Messages()) {
+	for (const auto& turn : _Session()->Messages()) {
 		if (!turn.is_object()) continue;
 		const std::string role = turn.value("role", "");
 
@@ -2501,14 +2494,14 @@ void ChatWindow::_LoadSession(const std::string& path)
 		if (content.empty()) continue;
 
 		if (role == "user") {
-			if (fSession->Topic().empty()) {
-				fSession->SetTopic(content.size() > 60
+			if (_Session()->Topic().empty()) {
+				_Session()->SetTopic(content.size() > 60
 				    ? content.substr(0, 57) + "\xE2\x80\xA6"
 				    : content);
 			}
 			AppendWithColor(fTab->fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fTab->fZoomFactor);
 			_AppendText(content + "\n");
-			fSession->SetTurnCount(fSession->TurnCount() + 1);
+			_Session()->SetTurnCount(_Session()->TurnCount() + 1);
 		} else if (role == "assistant") {
 			AppendWithColor(fTab->fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fTab->fZoomFactor);
 			if (fTab->fMdRenderer) {
@@ -2529,10 +2522,10 @@ void ChatWindow::_LoadSession(const std::string& path)
 
 	// Loaded sessions don't carry token totals; reset and show the
 	// replayed turn count so the bar stays consistent with the CLI.
-	fSession->ResetTokens();
+	_Session()->ResetTokens();
 	if (fTab->fTokenBar) {
-		fTab->fTokenBar->SetTokens(0, fSession->MaxTokens());
-		fTab->fTokenBar->SetStats(fSession->TurnCount(), 0, 0);
+		fTab->fTokenBar->SetTokens(0, _Session()->MaxTokens());
+		fTab->fTokenBar->SetStats(_Session()->TurnCount(), 0, 0);
 	}
 }
 
@@ -2553,7 +2546,7 @@ void ChatWindow::_RefsReceived(BMessage* msg)
 void ChatWindow::_ShowDiagnostics()
 {
 	const std::string report = diagnostics::BuildReport(
-		fSession->Model(), fSession->WorkingDir(), config::kVersion);
+		_Session()->Model(), _Session()->WorkingDir(), config::kVersion);
 
 	// A simple read-only text window. Created detached (its own looper)
 	// like the About box, so it doesn't block the chat window.
@@ -2719,7 +2712,7 @@ void ChatWindow::_InsertFileContent(const std::string& path)
 {
 	// ── Image files become base64 `image` content blocks ─────────────────────
 	// Anthropic supports JPEG / PNG / GIF / WebP up to ~5 MB each. We read
-	// the raw bytes, base64-encode them, and stash them in fSession->PendingImages() so
+	// the raw bytes, base64-encode them, and stash them in _Session()->PendingImages() so
 	// _LaunchWorker can emit them as image blocks alongside the text. A chip
 	// is inserted into the input so the user sees the attachment.
 	if (const std::string mediaType = ImageMediaType(path); !mediaType.empty()) {
@@ -2739,7 +2732,7 @@ void ChatWindow::_InsertFileContent(const std::string& path)
 		std::string raw(static_cast<size_t>(imgSize), '\0');
 		if (imgFile.Read(&raw[0], raw.size()) <= 0) return;
 
-		fSession->PendingImages().emplace_back(mediaType, Base64Encode(raw));
+		_Session()->PendingImages().emplace_back(mediaType, Base64Encode(raw));
 
 		// Insert a visible chip and focus the input.
 		std::string name = path;

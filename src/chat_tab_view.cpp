@@ -55,6 +55,47 @@ ChatTabView::~ChatTabView()
 
 
 void
+ChatTabView::AdoptSession(std::unique_ptr<ChatSession> session)
+{
+	fSession = std::move(session);
+}
+
+
+// True while a turn is streaming. The window consults this before closing
+// the tab or the window.
+bool
+ChatTabView::IsBusy() const
+{
+	return fSession && fSession->IsBusy();
+}
+
+
+std::string
+ChatTabView::TabLabel() const
+{
+	return fSession ? fSession->Label() : std::string("Session");
+}
+
+
+// Stop the worker and drop the borrowed RemoteControl pointer.
+//
+// This MUST run from ~ChatWindow's body, not from ~ChatTabView. Child views
+// are deleted by ~BWindow, which runs after ChatWindow's own members are
+// destroyed — so by the time ~ChatTabView (and with it ~ChatSession) runs,
+// the window's fRemote is already gone. A worker still in flight would hold
+// a borrowed pointer to freed memory.
+void
+ChatTabView::Shutdown()
+{
+	if (!fSession)
+		return;
+	fSession->Cancel();
+	fSession->Join();
+	fSession->SetRemote(nullptr);
+}
+
+
+void
 ChatTabView::AttachedToWindow()
 {
 	BView::AttachedToWindow();

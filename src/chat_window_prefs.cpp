@@ -99,18 +99,18 @@ void ChatWindow::_LoadGuiPrefs()
 	// deliberately chosen and must win over the saved last-used model.
 	// A loaded session still overrides this later.
 	const bool userPinnedModel =
-		!fSession->ConfigModel().empty() && fSession->ConfigModel() != config::kDefaultModel;
+		!_Session()->ConfigModel().empty() && _Session()->ConfigModel() != config::kDefaultModel;
 	const char* model = nullptr;
 	if (!userPinnedModel
 			&& prefs.FindString("model", &model) == B_OK && model && model[0]) {
-		fSession->SetModel(model);
+		_Session()->SetModel(model);
 		_UpdateTitle();
 		if (fModelMenu) {
 			// Menu lives in the settings dialog looper — lock it.
 			const bool dlgLocked = fSettings && fSettings->Lock();
 			for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
 				BMenuItem* it = fModelMenu->ItemAt(i);
-				if (it) it->SetMarked(it->Label() && fSession->Model() == it->Label());
+				if (it) it->SetMarked(it->Label() && _Session()->Model() == it->Label());
 			}
 			if (dlgLocked) fSettings->Unlock();
 		}
@@ -123,7 +123,7 @@ void ChatWindow::_SaveGuiPrefs()
 	BMessage prefs('GPRF');
 	prefs.AddRect("frame", Frame());
 	prefs.AddFloat("zoom", fTab->fZoomFactor);
-	prefs.AddString("model", fSession->Model().c_str());
+	prefs.AddString("model", _Session()->Model().c_str());
 	// Splitter weight (relative width of the sidebar).
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));

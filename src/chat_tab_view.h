@@ -73,6 +73,11 @@ public:
 
 	ChatSession* Session() const { return fSession.get(); }
 
+	// Take ownership of the conversation. Called once by ChatWindow right
+	// after the tab is built. The session travels with the view, so a tab
+	// moved to another window keeps its history and its worker (phase 6).
+	void AdoptSession(std::unique_ptr<ChatSession> session);
+
 	// Derived layout floors, computed in _BuildLayout while the local
 	// container views are still in scope. The window adds the menu bar and
 	// frame slack to reach the window minimum.
