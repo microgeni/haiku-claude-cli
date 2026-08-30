@@ -67,6 +67,10 @@ namespace {
 // process-global g_interrupted". See api.h.
 thread_local std::atomic<bool>* tl_cancel = nullptr;
 
+// Per-session plan mode for the calling thread; null means "use the
+// process-global g_plan_mode". See api.h.
+thread_local const bool* tl_plan_mode = nullptr;
+
 constexpr const char* kApiUrl      = "https://api.anthropic.com/v1/messages";
 constexpr const char* kOAuthSystem = "You are Claude Code, Anthropic's official CLI for Claude.";
 
@@ -505,6 +509,25 @@ void ClearInterrupt()
 {
 	if (tl_cancel != nullptr) tl_cancel->store(false, std::memory_order_relaxed);
 	else                      g_interrupted = 0;
+}
+
+
+ScopedPlanMode::ScopedPlanMode(bool on)
+	: fPrev(tl_plan_mode)
+	, fOwned(on)
+{
+	tl_plan_mode = &fOwned;
+}
+
+ScopedPlanMode::~ScopedPlanMode()
+{
+	tl_plan_mode = fPrev;
+}
+
+bool PlanModeActive()
+{
+	if (tl_plan_mode != nullptr) return *tl_plan_mode;
+	return g_plan_mode.load(std::memory_order_relaxed);
 }
 
 SendResult SendConversation(config::Auth auth, const std::string& model,

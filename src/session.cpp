@@ -303,7 +303,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// Mute state gets an appended "· muted" marker.
 	auto compose_status = [&]() {
 		std::string right;
-		if (api::g_plan_mode.load()) {
+		if (api::PlanModeActive()) {
 			right = tui::Green("\xF0\x9F\x93\x8B PLAN"); // 📋 PLAN
 		}
 		if (api::g_ludicrous_mode.load()) {

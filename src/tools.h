@@ -2,6 +2,7 @@
 #define HAIKU_CLAUDE_CLI_TOOLS_H
 
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -30,11 +31,24 @@ struct ToolResult {
 // will run the tools (ChatSession's worker for the GUI, main() for the
 // CLI), and is read by the tool handlers. It is thread-local, so two
 // sessions running turns concurrently cannot see each other's.
+// One entry of the TodoWrite/TodoRead checklist. Public so a session can
+// own its own list (see Context::todos).
+struct Todo {
+	std::string content;
+	std::string status;   // "pending", "in_progress", "completed"
+};
+
 struct Context {
 	// Sandbox root, and the base that relative paths resolve against.
 	// Empty means "use the process working directory" — which is what
 	// the CLI wants, since it chdir()s into the project at startup.
 	std::string workingDir;
+
+	// The session's TodoWrite/TodoRead checklist. Null falls back to a
+	// single process-wide list (the CLI's one conversation); with several
+	// tabs each needs its own, or they overwrite each other's plans.
+	// Must outlive the turn — ChatSession owns it.
+	std::vector<Todo>* todos = nullptr;
 };
 
 // Installs a context for the calling thread for its lifetime, restoring

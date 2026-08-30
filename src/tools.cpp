@@ -589,22 +589,29 @@ size_t append_to_string(void* ptr, size_t size, size_t nmemb, void* userp) {
 	return size * nmemb;
 }
 
-struct Todo {
-	std::string content;
-	std::string status; // "pending", "in_progress", "completed"
-};
+// struct Todo now lives in tools.h so a session can own its own list.
 
+// Fallback list used when no session context is installed — i.e. the CLI,
+// which has exactly one conversation.
 std::vector<Todo> g_todos;
 
+// The checklist the calling thread should read and write: the session's own
+// when a context is installed, else the process-wide one.
+std::vector<Todo>& todo_store() {
+	std::vector<Todo>* const owned = CurrentContext().todos;
+	return owned != nullptr ? *owned : g_todos;
+}
+
 std::string format_todos() {
-	if (g_todos.empty()) return "(no todos)";
+	const std::vector<Todo>& todos = todo_store();
+	if (todos.empty()) return "(no todos)";
 	std::ostringstream out;
-	for (size_t i = 0; i < g_todos.size(); ++i) {
+	for (size_t i = 0; i < todos.size(); ++i) {
 		const char* mark = "[ ]";
-		if (g_todos[i].status == "completed")   mark = "[x]";
-		else if (g_todos[i].status == "in_progress") mark = "[-]";
+		if (todos[i].status == "completed")        mark = "[x]";
+		else if (todos[i].status == "in_progress") mark = "[-]";
 		if (i > 0) out << "\n";
-		out << mark << " " << g_todos[i].content;
+		out << mark << " " << todos[i].content;
 	}
 	return out.str();
 }
@@ -613,16 +620,17 @@ ToolResult run_todowrite(const json& input) {
 	if (!input.contains("todos") || !input["todos"].is_array()) {
 		return {"error: TodoWrite requires a `todos` array", true};
 	}
-	g_todos.clear();
+	std::vector<Todo>& todos = todo_store();
+	todos.clear();
 	for (const auto& t : input["todos"]) {
 		if (!t.is_object()) continue;
 		Todo todo;
 		todo.content = t.value("content", std::string{});
 		todo.status  = t.value("status",  std::string{"pending"});
 		if (todo.content.empty()) continue;
-		g_todos.push_back(std::move(todo));
+		todos.push_back(std::move(todo));
 	}
-	return {"updated todo list (" + std::to_string(g_todos.size()) + " items)\n"
+	return {"updated todo list (" + std::to_string(todos.size()) + " items)\n"
 			+ format_todos(), false};
 }
 
@@ -653,7 +661,7 @@ ToolResult run_skill(const json& input) {
 	// act of reading it must not execute anything — so !`cmd` markers are
 	// reported rather than run. This is what lets Skill stay in the
 	// read-only toolset (see IsReadOnly).
-	const bool planMode = api::g_plan_mode.load(std::memory_order_relaxed);
+	const bool planMode = api::PlanModeActive();
 
 	bool found = false;
 	std::string body = skills::Expand(name, args, found, /*runShell=*/!planMode);
@@ -1712,7 +1720,7 @@ json Definitions() {
 
 	// Plan mode: strip every tool that could mutate state so the model can
 	// research and propose a plan but physically cannot act.
-	if (api::g_plan_mode.load(std::memory_order_relaxed)) {
+	if (api::PlanModeActive()) {
 		json filtered = json::array();
 		for (const auto& t : out)
 			if (IsReadOnly(t.value("name", std::string{})))

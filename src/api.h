@@ -135,6 +135,29 @@ bool Interrupted();
 void RequestInterrupt();
 void ClearInterrupt();
 
+// ── Per-session plan mode ───────────────────────────────────────────────
+// g_plan_mode is a process-global, so in the GUI it was all-or-nothing
+// across tabs: planning in one conversation silently disarmed the tools
+// in every other. A session installs its own value around the two places
+// that read it — system-prompt composition (on the owning thread) and
+// tool-definition filtering (on the worker) — and with none installed
+// these fall back to the global, leaving the CLI unchanged.
+class ScopedPlanMode {
+public:
+	explicit ScopedPlanMode(bool on);
+	~ScopedPlanMode();
+	ScopedPlanMode(const ScopedPlanMode&)            = delete;
+	ScopedPlanMode& operator=(const ScopedPlanMode&) = delete;
+
+private:
+	const bool* fPrev = nullptr;
+	bool        fOwned = false;
+};
+
+// True when the caller's session (or the process, for the CLI) is in
+// plan mode. Prefer this over reading g_plan_mode directly.
+bool PlanModeActive();
+
 // Install a SIGINT handler that sets g_interrupted. RAII-scoped so
 // the previous handler is restored on destruction.
 class InterruptGuard {

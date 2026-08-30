@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "api.h"
 #include "tools.h"
 
 namespace {
@@ -162,4 +163,81 @@ TEST_CASE("Glob keeps relative results relative")
 	// Matched under the root, but reported in the shape the caller asked in.
 	CHECK(r.content.find("one.cpp") != std::string::npos);
 	CHECK(r.content.find(root) == std::string::npos);
+}
+
+
+// ── Per-session todo list (docs/TABS_PLAN.md §4) ─────────────────────────────
+
+TEST_CASE("each session's todo list is independent")
+{
+	std::vector<tools::Todo> tabA;
+	std::vector<tools::Todo> tabB;
+
+	tools::json writeA;
+	writeA["todos"] = tools::json::array({
+		{{"content", "tab A task"}, {"status", "pending"}}});
+	tools::json writeB;
+	writeB["todos"] = tools::json::array({
+		{{"content", "tab B task"}, {"status", "in_progress"}}});
+
+	{
+		tools::ScopedContext ctx({"", &tabA});
+		CHECK_FALSE(tools::Run("TodoWrite", writeA).is_error);
+	}
+	{
+		tools::ScopedContext ctx({"", &tabB});
+		CHECK_FALSE(tools::Run("TodoWrite", writeB).is_error);
+	}
+
+	// Neither overwrote the other — the whole point.
+	REQUIRE(tabA.size() == 1);
+	REQUIRE(tabB.size() == 1);
+	CHECK(tabA[0].content == "tab A task");
+	CHECK(tabB[0].content == "tab B task");
+
+	// And TodoRead in one session sees only that session's list.
+	{
+		tools::ScopedContext ctx({"", &tabA});
+		const tools::ToolResult r = tools::Run("TodoRead", tools::json::object());
+		CHECK(r.content.find("tab A task") != std::string::npos);
+		CHECK(r.content.find("tab B task") == std::string::npos);
+	}
+}
+
+
+// ── Per-session plan mode (docs/TABS_PLAN.md §4) ─────────────────────────────
+
+TEST_CASE("plan mode is per-session and filters the advertised tools")
+{
+	// Baseline: with plan mode off, a mutating tool is advertised.
+	auto advertises = [](const char* name) {
+		const tools::json defs = tools::Definitions();
+		for (const auto& t : defs)
+			if (t.value("name", std::string{}) == name) return true;
+		return false;
+	};
+
+	{
+		api::ScopedPlanMode off(false);
+		CHECK(api::PlanModeActive() == false);
+		CHECK(advertises("Write"));
+		CHECK(advertises("Read"));
+	}
+	{
+		api::ScopedPlanMode on(true);
+		CHECK(api::PlanModeActive() == true);
+		// Mutating tools are stripped; read-only ones survive.
+		CHECK_FALSE(advertises("Write"));
+		CHECK_FALSE(advertises("Bash"));
+		CHECK(advertises("Read"));
+	}
+	// Nesting restores, so one session's plan mode cannot leak into another.
+	{
+		api::ScopedPlanMode outer(true);
+		{
+			api::ScopedPlanMode inner(false);
+			CHECK(api::PlanModeActive() == false);
+		}
+		CHECK(api::PlanModeActive() == true);
+	}
 }

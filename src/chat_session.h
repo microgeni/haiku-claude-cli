@@ -12,8 +12,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "api.h"
 #include "config.h"
 #include "gui_sink.h"
+#include "tools.h"
 #include "session_store.h"
 
 namespace telegram { class RemoteControl; }
@@ -67,6 +69,12 @@ public:
 	void  SetWorkingDir(const std::string& d) { fWorkingDir = d; }
 	int   MaxTokens() const                   { return fMaxTokens; }
 	void  SetMaxTokens(int n)                 { fMaxTokens = n; }
+
+	// Plan mode is per-session: planning in one tab must not disarm the
+	// tools in another (docs/TABS_PLAN.md §4). Seeded from the process
+	// default so a config- or CLI-set plan mode still applies.
+	bool  PlanMode() const                    { return fPlanMode; }
+	void  SetPlanMode(bool on)                { fPlanMode = on; }
 
 	bool  NotificationsEnabled() const        { return fNotificationsEnabled; }
 	void  SetNotificationsEnabled(bool on)    { fNotificationsEnabled = on; }
@@ -220,6 +228,18 @@ private:
 	BMessenger          fTarget;
 	std::thread         fWorker;
 	std::atomic<bool>   fWorkerRunning { false };
+
+	// This session's TodoWrite/TodoRead checklist. Handed to the worker
+	// through tools::Context so two tabs cannot overwrite each other's
+	// plan (docs/TABS_PLAN.md §4). Only ever touched on the worker
+	// thread, between _Spawn() and Join().
+	std::vector<tools::Todo> fTodos;
+
+	// Per-session plan mode; installed around prompt composition and the
+	// worker via api::ScopedPlanMode.
+	// Seeded from the process default (config.json / CLI --plan) so a
+	// pre-set plan mode still applies to the first session.
+	bool                fPlanMode = api::g_plan_mode.load();
 
 	// This session's cancel flag. The worker installs it for the duration
 	// of a turn (api::ScopedCancelFlag) so every interruption check inside

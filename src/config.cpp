@@ -436,7 +436,7 @@ SystemTiers ComposeSystemTiers(const std::string& flag_system,
 	// mid-session (/plan, /execute), and anything that can change between
 	// turns must sit after the stable cache breakpoint or every toggle
 	// would invalidate the whole cached prefix.
-	if (api::g_plan_mode.load(std::memory_order_relaxed)) {
+	if (api::PlanModeActive()) {
 		append(tiers.volatileTier,
 			"PLAN MODE IS ACTIVE. Do not modify anything. You have only "
 			"read-only tools (no Bash, Write, Edit, or other state-changing "

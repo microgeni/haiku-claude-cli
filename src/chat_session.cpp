@@ -271,8 +271,16 @@ ChatSession::_Spawn()
 	const config::Auth auth         = fAuth;
 	const std::string  model        = fModel;
 	const int          maxTokens    = fMaxTokens;
-	const std::string  systemPrompt = config::ComposeSystem(fSystemPrompt,
-	                                                        fWorkingDir);
+	// Compose under THIS session's plan mode: the prompt gains the
+	// "propose a plan, don't act" directive only when this conversation
+	// asked for it. Composed on the owning thread, hence the scope here as
+	// well as in the worker below.
+	const bool         planMode     = fPlanMode;
+	std::string        systemPrompt;
+	{
+		api::ScopedPlanMode planScope(planMode);
+		systemPrompt = config::ComposeSystem(fSystemPrompt, fWorkingDir);
+	}
 	const BMessenger   target       = Target();
 	// Captured by value so the worker's tool sandbox is this session's
 	// working directory even if the user edits the setting mid-turn.
@@ -295,16 +303,19 @@ ChatSession::_Spawn()
 	// touch it until after Join() in the MSG_WORKER_DONE handler, so there
 	// is no data race.
 	fWorker = std::thread([this, auth, model, maxTokens, systemPrompt, sink,
-	                       remote, promptText, target, workingDir]() {
+	                       remote, promptText, target, workingDir, planMode]() {
 		// Anchor tool execution to THIS session's working directory. The
 		// context is thread-local, so two tabs running turns at once each
 		// get their own sandbox root instead of sharing the process cwd
 		// (docs/TABS_PLAN.md §4).
-		tools::ScopedContext toolContext({workingDir});
+		tools::ScopedContext toolContext({workingDir, &fTodos});
 		// Route every interruption check in api:: to THIS session's flag,
 		// so Stop in one tab cannot cancel a turn in another — and so
 		// starting a turn here cannot clear another tab's pending cancel.
 		api::ScopedCancelFlag cancelScope(&fCancel);
+		// Plan mode gates which tools are even advertised to the model, so
+		// it must be this session's value on the worker too.
+		api::ScopedPlanMode planScope(planMode);
 		fCancel.store(false, std::memory_order_relaxed);
 
 		// With no remote, the active sink is just the GuiSink. With remote

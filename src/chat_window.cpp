@@ -364,8 +364,11 @@ void ChatWindow::_BuildMenuBar()
 	toolsMenu->AddItem(fLudicrousItem);
 
 	// Plan mode: read-only research. Claude gets only non-mutating tools
-	// and is asked to propose a plan instead of acting. Checkmark mirrors
-	// api::g_plan_mode.
+	// and is asked to propose a plan instead of acting. Plan mode is
+	// per-session, so the checkmark mirrors the FRONT TAB's session and is
+	// resynced by _SyncChromeToSession on every tab change. The menu bar is
+	// built before the first tab exists, so it seeds from the process
+	// default (a config- or CLI-set plan mode).
 	fPlanItem = new BMenuItem(
 		"\xF0\x9F\x93\x8B Plan Mode  \xE2\x80\x94  read-only; propose a plan first",
 		new BMessage(gui::MSG_PLAN_MODE));
@@ -973,9 +976,12 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_PLAN_MODE: {
-		// Toggle plan mode; update the checkmark and badge to match.
-		const bool nowOn = !api::g_plan_mode.load();
-		api::g_plan_mode.store(nowOn);
+		// Toggle plan mode for THIS tab's conversation only — planning in
+		// one tab must not disarm the tools in another.
+		ChatSession* const session = _Session();
+		if (session == nullptr) break;
+		const bool nowOn = !session->PlanMode();
+		session->SetPlanMode(nowOn);
 		if (fPlanItem)  fPlanItem->SetMarked(nowOn);
 		const std::string notice = nowOn
 			? "\xF0\x9F\x93\x8B Plan mode ON \xE2\x80\x94 read-only tools; Claude will propose a plan, not act\n"
@@ -1256,6 +1262,10 @@ void ChatWindow::_SyncChromeToSession()
 	_UpdateTitle();
 
 	if (fInputItem && fTab) fInputItem->SetMarked(fTab->InputVisible());
+	// Plan mode belongs to the session, so the checkmark follows the front
+	// tab rather than a process-wide toggle.
+	if (fPlanItem) fPlanItem->SetMarked(session->PlanMode());
+	if (fTab)      fTab->SetPlanBadge(session->PlanMode());
 
 	// fSettings is a separate BWindow (its own looper); lock it before
 	// touching its views from this thread.
