@@ -11,6 +11,11 @@
 
 #include "chat_window.h"
 
+// GTab is only used as a parameter type in the OnTab* overrides, for which
+// the forward declaration in GTabView.h suffices. Including GTab.h here would
+// pull in TabButtons.h/Draggable.h and their unused-parameter warnings.
+#include "gtab/TabsContainer.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -196,6 +201,57 @@ constexpr int kGuiVerbCount = sizeof(kGuiSpinnerVerbs) / sizeof(kGuiSpinnerVerbs
 // ===========================================================================
 // ChatWindow
 // ===========================================================================
+
+// ---------------------------------------------------------------------------
+// ClaudeTabView — auto-hiding tab strip.
+// ---------------------------------------------------------------------------
+
+ClaudeTabView::ClaudeTabView(const char* name, BWindow* owner)
+	:
+	// Unique-per-window affinity (the window pointer) so tabs cannot yet be
+	// dragged between windows; within a window, reordering works. Shared
+	// affinity + an async handoff is phase 6 (docs/TABS_PLAN.md §7.2).
+	GTabView(name, (tab_affinity)(addr_t)owner, B_VERTICAL,
+	         B_WIDTH_FROM_LABEL, true /* closeButton */, true /* menuButton */)
+{
+	// Start hidden: a fresh window has exactly one tab.
+	SetTabBarVisible(false);
+}
+
+
+void
+ClaudeTabView::SetAlwaysShowTabBar(bool on)
+{
+	if (fAlwaysShowTabBar == on) return;
+	fAlwaysShowTabBar = on;
+	_UpdateTabBarVisibility();
+}
+
+
+void
+ClaudeTabView::OnTabAdded(GTab* /*tab*/, BView* /*view*/)
+{
+	_UpdateTabBarVisibility();
+}
+
+
+void
+ClaudeTabView::OnTabRemoved(GTab* /*tab*/)
+{
+	_UpdateTabBarVisibility();
+}
+
+
+// The tab count is already correct in both hooks: GTabView calls
+// Container()->RemoveTab() before OnTabRemoved(), and OnTabAdded() after
+// AddTab(), so there is no off-by-one to compensate for.
+void
+ClaudeTabView::_UpdateTabBarVisibility()
+{
+	const int32 count = Container() != nullptr ? Container()->CountTabs() : 0;
+	SetTabBarVisible(fAlwaysShowTabBar || count > 1);
+}
+
 
 ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
                         int maxTokens, const std::string& systemPrompt,
@@ -768,9 +824,16 @@ void ChatWindow::_BuildLayout()
 	fVSplit->SetCollapsible(0, false);
 	fVSplit->SetCollapsible(1, true);
 
+	// The whole chat surface (chat area + input pane) becomes the content
+	// of a single tab. With one tab the strip is hidden, so this is
+	// pixel-identical to the pre-tabs layout — which is exactly the check
+	// that tells us the split has not changed anything visible.
+	fTabView = new ClaudeTabView("tabs", this);
+	fTabView->AddTab("Chat", fVSplit);
+
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 		.Add(fMenuBar, 0.0f)
-		.Add(fVSplit, 1.0f)
+		.Add(fTabView, 1.0f)
 	.End();
 
 	// ── Window minimum size ─────────────────────────────────────────────────

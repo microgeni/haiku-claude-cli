@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include "chat_session.h"
+#include "gtab/GTabView.h"
 #include "code_styler.h"
 #include "config.h"
 #include "gui_sink.h"
@@ -58,6 +59,38 @@ namespace telegram { class RemoteControl; }
 // SettingsDialog is declared in settings_dialog.h (extracted). Included here
 // so ChatWindow's fSettings member and construction site keep compiling.
 #include "settings_dialog.h"
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ClaudeTabView — GTabView subclass hosting one ChatTabView per session.
+//
+// Its only current job is the auto-hiding tab bar: the strip is hidden while
+// a single tab is open (matching Haiku's Terminal and WebPositive's "Show
+// tabs if only one page is open"), so a one-tab window looks exactly like the
+// pre-tabs window. See docs/TABS_PLAN.md §5.
+//
+// The affinity is the owning window pointer, which means tabs cannot yet be
+// dragged BETWEEN windows — that is phase 6, and needs per-tab state to
+// travel with the view. Within a window, reordering already works.
+// ─────────────────────────────────────────────────────────────────────────────
+class ClaudeTabView : public GTabView {
+public:
+	ClaudeTabView(const char* name, BWindow* owner);
+
+	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
+	// shown even at one tab. Applied live, as WebPositive does.
+	void SetAlwaysShowTabBar(bool on);
+	bool AlwaysShowTabBar() const { return fAlwaysShowTabBar; }
+
+protected:
+	void OnTabAdded(GTab* tab, BView* view) override;
+	void OnTabRemoved(GTab* tab) override;
+
+private:
+	void _UpdateTabBarVisibility();
+
+	bool fAlwaysShowTabBar = false;
+};
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -206,6 +239,7 @@ private:
 	BListView*     fSessionList   = nullptr;  // list inside fSessionWindow
 	BSplitView*    fSplit         = nullptr;  // (unused; chat has no sidebar now)
 	BSplitView*    fVSplit        = nullptr;  // draggable divider: chat | input pane
+	ClaudeTabView* fTabView       = nullptr;  // hosts the session tab(s)
 
 	// Window minimum size (computed in _BuildLayout from the fixed row
 	// heights); used to clamp a restored frame so it never starts below
