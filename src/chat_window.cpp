@@ -354,7 +354,29 @@ void
 ClaudeTabView::_UpdateTabBarVisibility()
 {
 	const int32 count = Container() != nullptr ? Container()->CountTabs() : 0;
-	SetTabBarVisible(fAlwaysShowTabBar || count > 1);
+	const bool wasVisible = IsTabBarVisible();
+	const bool visible    = fAlwaysShowTabBar || count > 1;
+	SetTabBarVisible(visible);
+
+	if (!visible || wasVisible || Container() == nullptr)
+		return;
+
+	// The strip has just gone from hidden to shown, which is exactly the
+	// second-tab case: opening a tab while only one was open.
+	//
+	// TabsContainer::AddTab runs ShiftTabs() from inside GTabView::AddTab —
+	// BEFORE this hook — so the tab positions were computed while the strip
+	// was still hidden and therefore zero-width. Making it visible does not
+	// recompute them, so the tabs stay where a zero-width strip put them and
+	// the bar draws as an empty, unlabelled band.
+	//
+	// Relayout first so the container actually has its width, then refresh
+	// the shift state against it (ShiftTabs(0) is documented as "refresh
+	// the current state").
+	Container()->InvalidateLayout(true);
+	Container()->Relayout();
+	Container()->ShiftTabs(0, "tab bar shown");
+	EnsureSelectedIsDisplayed();
 }
 
 
