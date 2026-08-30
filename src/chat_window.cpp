@@ -343,6 +343,11 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	                                             systemPrompt, workingDir);
 	session->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
 
+	// Only a plain launch restores the previous tabs. When Genio (or --prompt)
+	// asks about something specific, that is the whole intent of the launch
+	// and old conversations would bury it.
+	fAllowTabRestore = initialPrompt.empty();
+
 	_BuildMenuBar();
 	_BuildLayout(std::move(session));
 

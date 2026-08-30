@@ -239,6 +239,13 @@ private:
 	// user deliberately re-points a tab.
 	void _NewTab();
 
+	// Reopen the tabs that were open when the app last quit. Deliberately
+	// skipped when the window was launched with a prompt (Genio's "Ask
+	// Claude about this"), where the user asked for one specific thing and
+	// resurrecting old conversations would be noise.
+	void _RestoreTabs(const BMessage& prefs);
+	bool fAllowTabRestore = false;
+
 	// Window minimum size (computed in _BuildLayout from the fixed row
 	// heights); used to clamp a restored frame so it never starts below
 	// the floor that keeps the input bar visible.

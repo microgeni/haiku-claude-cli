@@ -92,6 +92,11 @@ void ChatWindow::_LoadGuiPrefs()
 			_Tab()->SetInputPaneWeight(inputWeight);
 	}
 
+	// Reopen previously-open tabs before anything else reads the front tab,
+	// so the model/zoom restore below applies to the tab that ends up in
+	// front rather than to a tab that is about to be replaced.
+	_RestoreTabs(prefs);
+
 	// "Always show tab bar" — app-wide, like WebPositive's equivalent.
 	bool alwaysTabs = false;
 	if (prefs.FindBool("always_show_tabs", &alwaysTabs) == B_OK
@@ -141,6 +146,20 @@ void ChatWindow::_SaveGuiPrefs()
 	prefs.AddString("project_dir", fProjectDir.c_str());
 	prefs.AddBool("always_show_tabs",
 	              fTabView != nullptr && fTabView->AlwaysShowTabBar());
+
+	// The open tabs, as session-file paths. A tab whose conversation was
+	// never saved has no path and is skipped: it has nothing to restore.
+	// Sessions auto-save after every completed turn, so anything with
+	// content is covered.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab == nullptr || tab->Session() == nullptr) continue;
+			const std::string& path = tab->Session()->SessionPath();
+			if (!path.empty())
+				prefs.AddString("open_tab", path.c_str());
+		}
+	}
 	// Splitter weight (relative width of the sidebar).
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
@@ -154,4 +173,27 @@ void ChatWindow::_SaveGuiPrefs()
 	           B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	if (file.InitCheck() == B_OK)
 		prefs.Flatten(&file);
+}
+
+
+// Reopen the tabs recorded by _SaveGuiPrefs. The first path is loaded into
+// the window's existing tab; each subsequent one gets a tab of its own.
+//
+// Missing or corrupt session files are simply skipped — session::Load
+// returns an empty object and ChatTabView::LoadSession bails — so a deleted
+// session cannot stop the window from opening.
+void ChatWindow::_RestoreTabs(const BMessage& prefs)
+{
+	if (!fAllowTabRestore || fTabView == nullptr) return;
+
+	const char* path = nullptr;
+	for (int32 i = 0; prefs.FindString("open_tab", i, &path) == B_OK; ++i) {
+		if (path == nullptr || path[0] == '\0') continue;
+		if (i > 0) _NewTab();
+		if (ChatTabView* tab = _Tab())
+			tab->LoadSession(path);
+	}
+
+	// Leave the first tab in front rather than the last one restored.
+	fTabView->SelectTabAt(0);
 }
