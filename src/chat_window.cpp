@@ -340,9 +340,14 @@ ChatWindow::~ChatWindow()
 		fSession->Join();
 		fSession->SetRemote(nullptr);
 	}
+	// fMdRenderer and fSpinnerTimer belong to ChatTabView and are freed by
+	// ~ChatTabView when the view hierarchy is torn down. Deleting them here
+	// as well was a double-free: this destructor body runs first, then
+	// BWindow deletes its children and ~ChatTabView frees them again.
+	//
+	// fStyler is owned here and borrowed by the tab; the tab's destructor
+	// does not touch it.
 	delete fStyler;
-	delete fTab->fMdRenderer;
-	delete fTab->fSpinnerTimer;
 	delete fExportPanel;
 }
 
