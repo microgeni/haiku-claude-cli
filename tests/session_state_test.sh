@@ -263,6 +263,22 @@ else
 	fail "_BuildLayout reads _Session() before AdoptSession (null deref on startup)"
 fi
 
+# ── S14: the prompt and the tool sandbox resolve the workdir once ─────────────
+# ChatSession::_Spawn must feed BOTH config::ComposeSystem and the
+# tools::Context from one EffectiveWorkingDir() call. Resolving them
+# separately is how the model gets told one directory while its tools use
+# another — the exact bug the per-session sandbox fixed.
+step "S14: _Spawn resolves the working directory exactly once"
+spawn=$(sed -n '/^ChatSession::_Spawn/,/^}/p' src/chat_session.cpp \
+        | grep -v '^[[:space:]]*//')
+n_eff=$(printf '%s\n' "$spawn" | grep -c "EffectiveWorkingDir()" || true)
+n_raw=$(printf '%s\n' "$spawn" | grep -c "fWorkingDir" || true)
+if [ "$n_eff" -eq 1 ] && [ "$n_raw" -eq 0 ]; then
+	pass
+else
+	fail "_Spawn must call EffectiveWorkingDir() once ($n_eff) and never use fWorkingDir directly ($n_raw)"
+fi
+
 echo
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
 [ "$FAIL" -eq 0 ] || exit 1

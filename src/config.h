@@ -89,6 +89,28 @@ bool        ClearApiKey();
 std::string ComposeSystem(const std::string& flag_system,
                            const std::string& working_dir = {});
 
+
+// Resolve the directory a session should actually work in, most specific
+// first (docs/TABS_PLAN.md §4):
+//
+//   1. session_dir  — explicitly chosen for this conversation: set in
+//                     Settings, restored from a .session file, or supplied
+//                     at launch by -w / CLAUDE_WORKING_DIR / Genio's
+//                     working_dir. All of these are deliberate, so they
+//                     outrank the global default.
+//   2. project_dir  — the app-wide project directory (GUI preference),
+//                     used by any session that never chose one. This is
+//                     what makes a new tab start somewhere sensible.
+//   3. ""           — neither set: callers fall back to the process
+//                     working directory, which is what the CLI wants
+//                     since it chdir()s into the project at startup.
+//
+// MUST be the only place this precedence is expressed. Resolving it
+// independently in two places is how the model ends up being told one
+// directory while the tools use another.
+std::string ResolveWorkingDir(const std::string& session_dir,
+                              const std::string& project_dir);
+
 // The system prompt split into two cache tiers, ordered stable-first.
 //
 // Anthropic's prompt cache matches on an exact prefix: everything up

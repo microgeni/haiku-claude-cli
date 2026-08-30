@@ -55,6 +55,9 @@ constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a 
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
+constexpr uint32_t MSG_PROJECT_DIR     = 'PRJD'; // File: set project directory
+constexpr uint32_t MSG_PROJECT_DIR_PICKED = 'PRJP'; // reply from its file panel
+
 // ── Tab → window notifications (docs/TABS_PLAN.md §3) ──────────────────────
 // A ChatTabView never holds a ChatWindow*: everything window-scoped is
 // requested by posting one of these to Window(). That is what lets a tab be

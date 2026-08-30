@@ -79,8 +79,13 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	// BFilePanel so the user can pick a directory without typing.
 	fWorkingDirCtl = new BTextControl("workingdir", "Working directory:",
 	                                   workingDir.c_str(), nullptr);
-	fWorkingDirCtl->SetToolTip("Directory Claude uses as the root for "
-	                            "relative file paths and tool calls.");
+	// The empty case is meaningful, so say what it does: this field is the
+	// per-session override, and leaving it blank inherits the app-wide
+	// File \xE2\x96\xB8 Project Directory.
+	fWorkingDirCtl->SetToolTip("Directory this conversation uses as the root "
+	                            "for relative file paths and tool calls.\n"
+	                            "Leave empty to use the project directory "
+	                            "(File \xE2\x96\xB8 Project Directory\xE2\x80\xA6).");
 	// Make the path field roomy enough to read a full path without scrolling.
 	fWorkingDirCtl->SetExplicitMinSize(BSize(ScalePx(360), B_SIZE_UNSET));
 	BButton* browseBtn = new BButton("browseworkdir", "Browse" B_UTF8_ELLIPSIS,

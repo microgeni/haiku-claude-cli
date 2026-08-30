@@ -92,6 +92,13 @@ void ChatWindow::_LoadGuiPrefs()
 			fTab->SetInputPaneWeight(inputWeight);
 	}
 
+	// App-wide project directory: the base every session inherits unless it
+	// has its own working directory (config::ResolveWorkingDir).
+	const char* projectDir = nullptr;
+	if (prefs.FindString("project_dir", &projectDir) == B_OK
+			&& projectDir != nullptr && projectDir[0])
+		_SetProjectDir(projectDir);
+
 	// Last-used model — only adopt the auto-saved GUI model when the user
 	// hasn't explicitly pinned one in config.json / via a CLI flag. If the
 	// constructor model differs from the built-in default, that value was
@@ -123,6 +130,7 @@ void ChatWindow::_SaveGuiPrefs()
 	prefs.AddRect("frame", Frame());
 	prefs.AddFloat("zoom", fTab->ZoomFactor());
 	prefs.AddString("model", _Session()->Model().c_str());
+	prefs.AddString("project_dir", fProjectDir.c_str());
 	// Splitter weight (relative width of the sidebar).
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));

@@ -313,6 +313,15 @@ void ChatWindow::_BuildMenuBar()
 	newWin->SetTarget(be_app);
 	fileMenu->AddItem(newWin);
 	fileMenu->AddSeparatorItem();
+	// App-wide default working directory. Deliberately NOT in the Settings
+	// dialog: everything in there is per-session (and becomes per-tab in
+	// phase 4), so a global living among them would be indistinguishable
+	// from a session setting. The label carries the current value so the
+	// menu itself answers "where do new tabs start?".
+	fProjectDirItem = new BMenuItem("Project Directory" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_PROJECT_DIR));
+	fileMenu->AddItem(fProjectDirItem);
+	fileMenu->AddSeparatorItem();
 	fileMenu->AddItem(new BMenuItem("Settings\xE2\x80\xA6", // …
 		new BMessage(gui::MSG_SETTINGS), ','));
 	fileMenu->AddItem(new BMenuItem("Export Transcript\xE2\x80\xA6", // …
@@ -653,6 +662,40 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fSettings->Unlock();
 		}
 		break;
+
+	case gui::MSG_PROJECT_DIR: {
+		// Directory picker for the app-wide default. Its reply comes back
+		// as MSG_PROJECT_DIR_PICKED so it is never confused with the
+		// per-session working-dir panel or a plain file drop.
+		BFilePanel* panel = new BFilePanel(B_OPEN_PANEL,
+		                                   new BMessenger(this),
+		                                   nullptr, B_DIRECTORY_NODE, false,
+		                                   new BMessage(gui::MSG_PROJECT_DIR_PICKED));
+		panel->SetButtonLabel(B_DEFAULT_BUTTON, "Choose");
+		panel->Show();
+		break;
+	}
+
+	case gui::MSG_PROJECT_DIR_PICKED: {
+		entry_ref ref;
+		if (msg->FindRef("refs", &ref) != B_OK) break;
+		BEntry entry(&ref);
+		BPath  path;
+		// Validate here rather than per-turn: a bad default would otherwise
+		// only surface as tool errors mid-conversation, because Bash fails
+		// closed rather than running in the wrong tree.
+		if (!entry.Exists() || !entry.IsDirectory()
+		    || entry.GetPath(&path) != B_OK) {
+			BAlert* bad = new BAlert("Project Directory",
+			    "That is not a directory that exists.",
+			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			bad->Go();
+			break;
+		}
+		_SetProjectDir(path.Path());
+		_SaveGuiPrefs();
+		break;
+	}
 
 	case gui::MSG_BROWSE_WORKDIR: {
 		// Open a directory-picker panel. The reply goes to this window
@@ -1261,6 +1304,11 @@ void ChatWindow::_SyncChromeToSession()
 
 	_UpdateTitle();
 
+	// Re-assert the app-wide default on whichever session is in front. One
+	// tab today; in phase 3 this is what gives a newly created or switched-to
+	// tab the project directory without the window having to remember to.
+	session->SetProjectDir(fProjectDir);
+
 	if (fInputItem && fTab) fInputItem->SetMarked(fTab->InputVisible());
 	// Plan mode belongs to the session, so the checkmark follows the front
 	// tab rather than a process-wide toggle.
@@ -1348,6 +1396,33 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 		notification.SetContent(preview);
 
 	notification.Send();
+}
+
+
+// Adopt an app-wide default working directory: remember it, show it on the
+// menu item so the menu answers "where do new tabs start?", and push it into
+// the current session. Sessions with their own explicit working directory are
+// unaffected — ChatSession::EffectiveWorkingDir() prefers theirs.
+void ChatWindow::_SetProjectDir(const std::string& dir)
+{
+	fProjectDir = dir;
+
+	if (fProjectDirItem != nullptr) {
+		std::string label = "Project Directory" B_UTF8_ELLIPSIS;
+		if (!fProjectDir.empty()) {
+			// Show the trailing component; the full path is often too wide
+			// for a menu and the leaf is what identifies the project.
+			const size_t slash = fProjectDir.find_last_of('/');
+			const std::string leaf = (slash == std::string::npos)
+				? fProjectDir : fProjectDir.substr(slash + 1);
+			if (!leaf.empty())
+				label += "  (" + leaf + ")";
+		}
+		fProjectDirItem->SetLabel(label.c_str());
+	}
+
+	if (ChatSession* session = _Session())
+		session->SetProjectDir(fProjectDir);
 }
 
 

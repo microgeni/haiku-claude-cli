@@ -65,8 +65,23 @@ public:
 	void  SetModel(const std::string& m)      { fModel = m; }
 	const std::string& SystemPrompt() const   { return fSystemPrompt; }
 	void  SetSystemPrompt(const std::string& s) { fSystemPrompt = s; }
+	// The directory explicitly chosen for THIS conversation. Empty means
+	// "inherit the app-wide project directory" — see EffectiveWorkingDir.
 	const std::string& WorkingDir() const     { return fWorkingDir; }
 	void  SetWorkingDir(const std::string& d) { fWorkingDir = d; }
+
+	// The app-wide default, pushed in by the window from the GUI prefs.
+	// Not persisted per-session: it is a preference, not conversation state.
+	const std::string& ProjectDir() const     { return fProjectDir; }
+	void  SetProjectDir(const std::string& d) { fProjectDir = d; }
+
+	// Where this session actually works. THE single source of truth: it
+	// feeds both the tool sandbox (tools::Context) and the "Working
+	// directory:" line in the system prompt. Resolving those two
+	// independently is exactly how the model gets told one directory while
+	// the tools use another. Empty = use the process cwd.
+	std::string EffectiveWorkingDir() const
+		{ return config::ResolveWorkingDir(fWorkingDir, fProjectDir); }
 	int   MaxTokens() const                   { return fMaxTokens; }
 	void  SetMaxTokens(int n)                 { fMaxTokens = n; }
 
@@ -240,6 +255,9 @@ private:
 	// Seeded from the process default (config.json / CLI --plan) so a
 	// pre-set plan mode still applies to the first session.
 	bool                fPlanMode = api::g_plan_mode.load();
+
+	// App-wide default working directory (GUI preference). See ProjectDir.
+	std::string         fProjectDir;
 
 	// This session's cancel flag. The worker installs it for the duration
 	// of a turn (api::ScopedCancelFlag) so every interruption check inside

@@ -276,15 +276,19 @@ ChatSession::_Spawn()
 	// asked for it. Composed on the owning thread, hence the scope here as
 	// well as in the worker below.
 	const bool         planMode     = fPlanMode;
+	// Resolved ONCE and used for both the system prompt and the tool
+	// sandbox below, so the model can never be told a different directory
+	// from the one its tools actually use.
+	const std::string  effectiveDir = EffectiveWorkingDir();
 	std::string        systemPrompt;
 	{
 		api::ScopedPlanMode planScope(planMode);
-		systemPrompt = config::ComposeSystem(fSystemPrompt, fWorkingDir);
+		systemPrompt = config::ComposeSystem(fSystemPrompt, effectiveDir);
 	}
 	const BMessenger   target       = Target();
 	// Captured by value so the worker's tool sandbox is this session's
 	// working directory even if the user edits the setting mid-turn.
-	const std::string  workingDir   = fWorkingDir;
+	const std::string  workingDir   = effectiveDir;
 
 	fSink = new gui::GuiSink(target);
 	gui::GuiSink* sink = fSink;

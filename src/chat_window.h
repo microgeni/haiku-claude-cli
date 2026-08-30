@@ -156,6 +156,11 @@ private:
 	void _SaveSession();         // session->Save() + refresh session list
 	void _ShowDiagnostics();     // open the Help ▸ Diagnostics report window
 
+	// App-wide default working directory (File ▸ Project Directory…).
+	// Pushed into the front tab's session, which resolves it against any
+	// per-session override via ChatSession::EffectiveWorkingDir().
+	void _SetProjectDir(const std::string& dir);
+
 	// ── Tab → window notifications ────────────────────────────────────────────
 	void _SyncChromeToSession();            // MSG_TAB_STATE
 	void _OnTabTurnDone(const BMessage* msg); // MSG_TAB_TURN_DONE
@@ -178,6 +183,8 @@ private:
 	BMenuItem*     fRemoteItem    = nullptr;  // Tools > Remote Control (checkmark)
 	BMenu*         fSkillMenu    = nullptr;  // Tools > Skills (rebuilt on demand)
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
+	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
+	std::string    fProjectDir;               // app-wide default working dir
 	BMenuField*    fModelField    = nullptr;
 	BPopUpMenu*    fModelMenu     = nullptr;
 	SettingsDialog* fSettings      = nullptr;

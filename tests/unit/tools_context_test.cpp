@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "api.h"
+#include "config.h"
 #include "tools.h"
 
 namespace {
@@ -240,4 +241,46 @@ TEST_CASE("plan mode is per-session and filters the advertised tools")
 		}
 		CHECK(api::PlanModeActive() == true);
 	}
+}
+
+
+// ── Working-directory precedence (config::ResolveWorkingDir) ─────────────────
+// The session's own directory outranks the app-wide project directory, which
+// outranks the process cwd. Expressed in exactly one place so the system
+// prompt and the tool sandbox can never disagree.
+
+TEST_CASE("an explicit session directory wins over the project directory")
+{
+	CHECK(config::ResolveWorkingDir("/work/session", "/work/project")
+	      == "/work/session");
+}
+
+TEST_CASE("a session with no directory of its own inherits the project dir")
+{
+	CHECK(config::ResolveWorkingDir("", "/work/project") == "/work/project");
+}
+
+TEST_CASE("with neither set the caller falls back to the process cwd")
+{
+	// Empty is the "unset" marker all the way down: tools::RootDir() turns
+	// it into getcwd(), which is what the CLI wants.
+	CHECK(config::ResolveWorkingDir("", "").empty());
+}
+
+TEST_CASE("whitespace-only paths count as unset, not as a directory")
+{
+	CHECK(config::ResolveWorkingDir("   ", "/work/project") == "/work/project");
+	CHECK(config::ResolveWorkingDir("  ", "  ").empty());
+	// Surrounding whitespace is trimmed rather than passed to the sandbox.
+	CHECK(config::ResolveWorkingDir(" /work/session ", "") == "/work/session");
+}
+
+TEST_CASE("the resolved directory is what the sandbox actually uses")
+{
+	// The end-to-end contract: whatever ResolveWorkingDir returns is what
+	// tools anchor to. This is the pairing that must never drift apart.
+	const std::string resolved = config::ResolveWorkingDir("", "/work/project");
+	tools::ScopedContext ctx({resolved});
+	CHECK(tools::RootDir() == "/work/project");
+	CHECK(tools::ResolvePath("src/main.cpp") == "/work/project/src/main.cpp");
 }
