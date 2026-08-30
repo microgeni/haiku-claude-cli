@@ -38,7 +38,15 @@ std::string NamedHistoryPath(const std::string& name) {
 std::string ReplHistoryPath()   { return ConfigDir() + "/repl_history"; }
 std::string LogDir()             { return ConfigDir() + "/logs"; }
 std::string UserMemoryPath()    { return ConfigDir() + "/CLAUDE.md"; }
-std::string ProjectMemoryPath() { return "CLAUDE.md"; }
+std::string ProjectMemoryPath() { return ProjectMemoryPath(std::string()); }
+
+std::string ProjectMemoryPath(const std::string& root) {
+	if (root.empty()) return "CLAUDE.md";
+	std::string base = root;
+	while (base.size() > 1 && base.back() == '/')
+		base.pop_back();
+	return base + "/CLAUDE.md";
+}
 std::string SessionsDir()       { return ConfigDir() + "/sessions"; }
 std::string GuiPrefsPath()      { return ConfigDir() + "/gui_prefs.msg"; }
 std::string GuiHistoryPath()    { return ConfigDir() + "/gui_history"; }

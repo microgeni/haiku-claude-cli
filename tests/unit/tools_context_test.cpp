@@ -21,6 +21,7 @@
 
 #include "api.h"
 #include "config.h"
+#include "paths.h"
 #include "tools.h"
 
 namespace {
@@ -283,4 +284,30 @@ TEST_CASE("the resolved directory is what the sandbox actually uses")
 	tools::ScopedContext ctx({resolved});
 	CHECK(tools::RootDir() == "/work/project");
 	CHECK(tools::ResolvePath("src/main.cpp") == "/work/project/src/main.cpp");
+}
+
+
+// ── Project memory follows the session, not the process cwd (§4.1) ──────────
+
+TEST_CASE("project CLAUDE.md resolves against the session's directory")
+{
+	// The CLI form is unchanged: cwd-relative, because it chdir()s.
+	CHECK(paths::ProjectMemoryPath() == "CLAUDE.md");
+	CHECK(paths::ProjectMemoryPath("") == "CLAUDE.md");
+
+	// The GUI form follows whichever project the tab is on.
+	CHECK(paths::ProjectMemoryPath("/work/alpha") == "/work/alpha/CLAUDE.md");
+	CHECK(paths::ProjectMemoryPath("/work/beta")  == "/work/beta/CLAUDE.md");
+	// A trailing slash must not produce a doubled separator.
+	CHECK(paths::ProjectMemoryPath("/work/alpha/") == "/work/alpha/CLAUDE.md");
+}
+
+TEST_CASE("two projects get two different memory files")
+{
+	// The property that matters: tabs on different projects must not be
+	// handed the same CLAUDE.md.
+	const std::string a = config::ResolveWorkingDir("", "/work/alpha");
+	const std::string b = config::ResolveWorkingDir("/work/beta", "/work/alpha");
+	CHECK(paths::ProjectMemoryPath(a) != paths::ProjectMemoryPath(b));
+	CHECK(paths::ProjectMemoryPath(b) == "/work/beta/CLAUDE.md");
 }

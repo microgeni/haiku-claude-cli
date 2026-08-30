@@ -417,7 +417,10 @@ SystemTiers ComposeSystemTiers(const std::string& flag_system,
 	// being user-editable: they change rarely, and when they do the
 	// cache simply misses once and re-warms on the following turn.
 	append(tiers.stable, LoadOptionalFile(paths::UserMemoryPath()));
-	append(tiers.stable, LoadOptionalFile(paths::ProjectMemoryPath()));
+	// The project's own CLAUDE.md, from the directory THIS session works in
+	// — not the process cwd, which in the GUI is merely where the app was
+	// launched and is shared by every tab.
+	append(tiers.stable, LoadOptionalFile(paths::ProjectMemoryPath(working_dir)));
 	append(tiers.stable, BfsSystemBlock());
 	append(tiers.stable, BehaviorSystemBlock());
 	append(tiers.stable, skills::SystemBlock());

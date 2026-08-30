@@ -174,10 +174,31 @@ Workflow state (`WorkflowDir()`) is keyed on the working directory too.
 So two tabs on different projects would today share one project's
 memory, skills and subagents — whichever directory the app was launched
 from. This is the difference between "tabs have separate sandboxes"
-(done) and "tabs are really on different projects" (not done). The fix
-is the same shape: resolve them through
-`ChatSession::EffectiveWorkingDir()` instead of the cwd. **Prerequisite
-for §12.**
+(done) and "tabs are really on different projects" (not done).
+**Prerequisite for §12.**
+
+These are **not one problem but two**, and the second is bigger:
+
+**(a) Path resolution — DONE for CLAUDE.md.** `ComposeSystemTiers`
+already receives the session's `working_dir`, so
+`paths::ProjectMemoryPath(root)` simply uses it. The no-argument form
+stays cwd-relative, which is correct for the CLI. Each tab now sees its
+own project's memory.
+
+**(b) Shared mutable registries — NOT a path problem.** `skills::Load()`
+clears and repopulates a file-scope `g_skills`; `agents::Load()` does
+the same. Resolving the directory correctly is not enough, because the
+registry itself is process-wide: two tabs on different projects would
+overwrite each other's skill set, and — since turns can now run
+concurrently — a `Load()` on one worker while another iterates is a data
+race, not merely a wrong answer.
+
+The fix is a per-session skill/agent set, reachable the same way as the
+todo list: a registry owned by `ChatSession` and reached through
+`tools::Context`. Until then, project skills and subagents remain
+process-wide and effectively belong to whichever directory the app was
+launched from. Sequenced before "projects as entities", since a project
+that does not carry its own skills is not really a project.
 
 
 ## 5. Tab bar visibility (auto-hide at one tab)
@@ -494,7 +515,8 @@ Two options:
 | 0 | Vendor `src/gtab/`, compile, no behaviour change | none |
 | 1 | Split `ChatSession` / `ChatTabView` / `ChatWindow`; window hosts **exactly one** tab, bar hidden | **high** — ship and verify alone |
 | 2 | De-globalise `g_interrupted`, `g_todos`, plan mode, tool cwd (§4) | high |
-| 2.5 | Project-scoped context off the cwd: `CLAUDE.md`, `.claude/skills`, `.claude/agents`, workflow state (§4.1) | medium |
+| 2.5a | Project memory off the cwd: `CLAUDE.md` per session (§4.1a) | low — **done** |
+| 2.5b | Per-session skill/agent registries — a shared-mutable-state fix, not a path fix (§4.1b) | medium |
 | 3 | N tabs: `Cmd-T`, close, `Cmd-1..9`, labels from topic, auto-hide bar + "always show" pref, restore open tabs on launch | medium |
 | 4 | Per-tab settings dialog + tab context menu (§6) | low |
 | 5 | Inline permission prompts + background-tab attention indicator (§9.1) + notification click-to-focus (§6.3) | medium |

@@ -26,7 +26,13 @@ std::string NamedHistoryPath(         // <ConfigDir>/history-<name>.json
 std::string ReplHistoryPath();         // <ConfigDir>/repl_history
 std::string LogDir();                  // <ConfigDir>/logs
 std::string UserMemoryPath();          // <ConfigDir>/CLAUDE.md
+// Project memory. The no-argument form is cwd-relative, which is right for
+// the CLI (it chdir()s into the project at startup). The GUI has no single
+// cwd — each tab can be on a different project — so it passes the session's
+// resolved working directory and gets that project's CLAUDE.md.
+// An empty root reproduces the cwd-relative behaviour exactly.
 std::string ProjectMemoryPath();       // ./CLAUDE.md (cwd-relative)
+std::string ProjectMemoryPath(const std::string& root);
 std::string SessionsDir();             // <ConfigDir>/sessions  (GUI)
 std::string GuiPrefsPath();            // <ConfigDir>/gui_prefs.msg  (GUI)
 std::string GuiHistoryPath();          // <ConfigDir>/gui_history    (GUI prompt history)
