@@ -114,6 +114,11 @@ public:
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
 	void SetAlwaysShowTabBar(bool on);
+
+	// Re-runs the strip's shift/visibility pass after the layout has
+	// settled. Posted to self, never called inline — see the comment in
+	// _UpdateTabBarVisibility.
+	void MessageReceived(BMessage* msg) override;
 	bool AlwaysShowTabBar() const { return fAlwaysShowTabBar; }
 
 protected:

@@ -165,6 +165,10 @@ const char* kKnownModels[] = {
 // ClaudeTabView — auto-hiding tab strip.
 // ---------------------------------------------------------------------------
 
+// Posted by ClaudeTabView to itself; see _UpdateTabBarVisibility.
+static constexpr uint32 kRefreshTabStrip = 'RfTS';
+
+
 ClaudeTabView::ClaudeTabView(const char* name, BWindow* owner)
 	:
 	// Unique-per-window affinity (the window pointer) so tabs cannot yet be
@@ -370,13 +374,51 @@ ClaudeTabView::_UpdateTabBarVisibility()
 	// recompute them, so the tabs stay where a zero-width strip put them and
 	// the bar draws as an empty, unlabelled band.
 	//
-	// Relayout first so the container actually has its width, then refresh
-	// the shift state against it (ShiftTabs(0) is documented as "refresh
-	// the current state").
+	// Relayout so the container will get its real width...
 	Container()->InvalidateLayout(true);
 	Container()->Relayout();
-	Container()->ShiftTabs(0, "tab bar shown");
-	EnsureSelectedIsDisplayed();
+
+	// ...but refresh the shift state on the NEXT pass through the looper,
+	// not now. Relayout() only marks the layout; the frames are not final
+	// until the layout pass actually runs, so calling ShiftTabs() here
+	// re-decides tab visibility against widths that are still stale and
+	// leaves the newly added tab Hide()den — a correctly labelled,
+	// correctly positioned tab that never draws.
+	if (Looper() != nullptr)
+		Looper()->PostMessage(kRefreshTabStrip, this);
+}
+
+
+void
+ClaudeTabView::MessageReceived(BMessage* msg)
+{
+	if (msg->what == kRefreshTabStrip) {
+		if (Container() != nullptr) {
+			// A tab added while the strip was hidden is itself left hidden,
+			// and nothing ever shows it again: ShiftTabs(0) looks like the
+			// remedy but cannot be, because it only iterates indices below
+			// the scroll offset —
+			//
+			//     int32 max = std::max(newShift, fTabShift);
+			//     for (int32 i = 0; i < max; i++) ...
+			//
+			// so with delta 0 and no scrolling (max == 0) the loop never
+			// runs. The result is a tab with the right label and the right
+			// frame that simply never draws.
+			//
+			// Show every tab first, then let ShiftTabs re-hide the ones
+			// genuinely scrolled out of the strip.
+			for (int32 i = 0; i < Container()->CountTabs(); ++i) {
+				GTab* const tab = Container()->TabAt(i);
+				if (tab != nullptr && tab->IsHidden())
+					tab->Show();
+			}
+			Container()->ShiftTabs(0, "tab bar shown");
+			EnsureSelectedIsDisplayed();
+		}
+		return;
+	}
+	GTabView::MessageReceived(msg);
 }
 
 
