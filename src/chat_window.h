@@ -100,6 +100,11 @@ public:
 	// Bring the last tab to the front (Cmd-9, browser convention).
 	void SelectLastTab();
 
+	// Close the front tab, joining its worker first (OnTabRemoved). When it
+	// is the last tab the window closes with it. Wraps the protected
+	// DestroyTabAndView.
+	void CloseFrontTab();
+
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
 	void SetAlwaysShowTabBar(bool on);

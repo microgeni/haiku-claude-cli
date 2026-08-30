@@ -247,6 +247,15 @@ ClaudeTabView::SelectTabAt(int32 index)
 
 
 void
+ClaudeTabView::CloseFrontTab()
+{
+	if (Container() == nullptr) return;
+	if (GTab* tab = Container()->SelectedTab())
+		DestroyTabAndView(tab);   // OnTabRemoved joins the worker first
+}
+
+
+void
 ClaudeTabView::SelectLastTab()
 {
 	if (Container() != nullptr)
@@ -440,6 +449,13 @@ void ChatWindow::_BuildMenuBar()
 	fileMenu->AddItem(newWin);
 	fileMenu->AddItem(new BMenuItem("New Tab",
 		new BMessage(gui::MSG_NEW_TAB), 'T'));
+	// Cmd-W closes the TAB, not the window. Declaring the shortcut on this
+	// item replaces BWindow's built-in Cmd-W, which posts B_QUIT_REQUESTED
+	// to the window and would take every other tab with it. Closing the
+	// last tab still closes the window (ClaudeTabView::OnTabRemoved), so
+	// the familiar behaviour survives where it is the only tab.
+	fileMenu->AddItem(new BMenuItem("Close Tab",
+		new BMessage(gui::MSG_CLOSE_TAB), 'W'));
 	fileMenu->AddSeparatorItem();
 	// App-wide default working directory. Deliberately NOT in the Settings
 	// dialog: everything in there is per-session (and becomes per-tab in
@@ -771,6 +787,25 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_CANCEL:
 		if (_Tab() != nullptr) _Tab()->CancelTurn();
 		break;
+
+	case gui::MSG_CLOSE_TAB: {
+		if (fTabView == nullptr) break;
+		ChatTabView* const tab = _Tab();
+		// Confirm only when a turn is actually running (TABS_PLAN §9.2,
+		// decision 3): closing mid-turn discards the reply, and the worker
+		// is cancelled and joined on the way out.
+		if (tab != nullptr && tab->IsBusy()) {
+			BAlert* confirm = new BAlert("Close Tab",
+			    "This conversation has a reply in progress.\n\n"
+			    "Closing the tab will cancel it.",
+			    "Cancel", "Close Tab", nullptr,
+			    B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			confirm->SetShortcut(0, B_ESCAPE);
+			if (confirm->Go() != 1) break;
+		}
+		fTabView->CloseFrontTab();
+		break;
+	}
 
 	case gui::MSG_SELECT_TAB: {
 		int32 index = 0;

@@ -55,6 +55,7 @@ constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a 
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
+constexpr uint32_t MSG_CLOSE_TAB       = 'XTAB'; // Cmd-W: close the front tab
 constexpr uint32_t MSG_SELECT_TAB      = 'STAB'; // Cmd-1..9; int32 "index", -1 = last
 constexpr uint32_t MSG_TOGGLE_TAB_BAR  = 'TTBR'; // View: always show the tab bar
 constexpr uint32_t MSG_NEW_TAB         = 'NTAB'; // File: new tab in this window
