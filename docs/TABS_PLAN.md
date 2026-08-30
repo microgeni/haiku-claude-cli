@@ -143,6 +143,42 @@ workdir from `ChatSession` rather than reading the process cwd.
 The cancel flag should become a per-session `std::atomic<bool>` passed
 into `api::SendWithTools`, not a file-scope global.
 
+**Status: all four done** (phase 2). The shape that emerged:
+
+| Global | Replacement |
+|---|---|
+| `g_interrupted` | `api::ScopedCancelFlag` + `Interrupted()` — thread-local, falls back to the global so the CLI is unchanged |
+| `g_todos` | `tools::Context::todos`, owned by `ChatSession` |
+| `g_plan_mode` | `api::ScopedPlanMode` + `PlanModeActive()` |
+| tool cwd | `tools::Context::workingDir` + `RootDir()`/`ResolvePath()`; forked tools `chdir()` in the child |
+
+Two of these were live bugs in the single-tab GUI, not just tab
+blockers: the working directory set in Settings never reached tool
+execution at all (the GUI never `chdir()`s, so the model was told one
+directory while relative writes went to another), and `api.cpp` clears
+the interrupt flag at turn start in three places, so starting a turn
+could discard a pending cancel.
+
+### 4.1 The fifth item: project context is still cwd-relative
+
+Missed by the table above and **not yet fixed**. Project-scoped context
+resolves against the process cwd, not the session's directory:
+
+```
+paths.cpp:41  ProjectMemoryPath() { return "CLAUDE.md"; }     // cwd-relative
+paths.cpp:51  ProjectSkillsDir()  { return ".claude/skills"; }
+paths.cpp:56  ProjectAgentsDir()  { return ".claude/agents"; }
+```
+
+Workflow state (`WorkflowDir()`) is keyed on the working directory too.
+So two tabs on different projects would today share one project's
+memory, skills and subagents — whichever directory the app was launched
+from. This is the difference between "tabs have separate sandboxes"
+(done) and "tabs are really on different projects" (not done). The fix
+is the same shape: resolve them through
+`ChatSession::EffectiveWorkingDir()` instead of the cwd. **Prerequisite
+for §12.**
+
 
 ## 5. Tab bar visibility (auto-hide at one tab)
 
@@ -458,6 +494,7 @@ Two options:
 | 0 | Vendor `src/gtab/`, compile, no behaviour change | none |
 | 1 | Split `ChatSession` / `ChatTabView` / `ChatWindow`; window hosts **exactly one** tab, bar hidden | **high** — ship and verify alone |
 | 2 | De-globalise `g_interrupted`, `g_todos`, plan mode, tool cwd (§4) | high |
+| 2.5 | Project-scoped context off the cwd: `CLAUDE.md`, `.claude/skills`, `.claude/agents`, workflow state (§4.1) | medium |
 | 3 | N tabs: `Cmd-T`, close, `Cmd-1..9`, labels from topic, auto-hide bar + "always show" pref, restore open tabs on launch | medium |
 | 4 | Per-tab settings dialog + tab context menu (§6) | low |
 | 5 | Inline permission prompts + background-tab attention indicator (§9.1) + notification click-to-focus (§6.3) | medium |
@@ -639,3 +676,121 @@ All opening questions are resolved.
 Remaining unknowns are empirical rather than design choices — chiefly
 whether cross-window drag (§7.2) behaves under a real async handoff, and
 whether memory pressure (§9.3) ever justifies a cap.
+
+One later decision reopened part of this: §12 replaces the
+"working directory is just another per-session setting" assumption with
+a project model, which changes what a tab *is* bound to. Decisions 1–5
+above still stand.
+
+
+## 12. Projects (supersedes the single-workdir model)
+
+Added after phases 1–2 landed. The original plan treated the working
+directory as one more per-session setting. The better model — and the
+one we are building — is that a **project** is a first-class thing and a
+tab is bound to one.
+
+### 12.1 The rule: hybrid inheritance
+
+A new tab inherits the current tab's project; any tab can be re-pointed
+afterwards.
+
+Considered and rejected:
+
+- **Window = project, tabs = conversations in it** (the VS Code model).
+  Simpler, and the title bar answers "which project am I in", but it
+  forbids the thing that motivated this: two projects open side by side
+  in one window.
+- **Every tab independently chosen at creation.** Maximum flexibility,
+  but it makes the common case (several conversations about one project)
+  needlessly laborious.
+
+The hybrid gives the window-as-project feel by default without enforcing
+it. A window naturally ends up single-project unless you deliberately
+mix.
+
+Nothing in the engine blocks this: after phase 2 the sandbox root,
+todos, plan mode and cancellation are all per-`ChatSession`, and each
+tab owns one. Two tabs on different projects already execute correctly
+in parallel, including concurrent turns. What is missing is §4.1, plus
+UI.
+
+### 12.2 What a project is
+
+Minimally a **name** and a **root directory**. Later, optionally: a
+default model, a system prompt, its own skills/agents directories
+(§4.1 makes these follow the root automatically).
+
+Persistence: sessions gain a `claude:project` BFS attribute, indexed, so
+the session browser can filter by project with an O(1) query. This is
+the kind of thing BFS is genuinely good at and costs almost nothing.
+
+### 12.3 Working-directory precedence
+
+Already implemented, in exactly one place — `config::ResolveWorkingDir`:
+
+1. the session's own directory (Settings, a restored `.session`, or
+   launch-scoped `-w` / `CLAUDE_WORKING_DIR` / Genio's `working_dir`)
+2. the app-wide default project directory
+3. empty → process cwd (what the CLI wants; it `chdir()`s at startup)
+
+`ChatSession::EffectiveWorkingDir()` is the single source of truth and
+feeds **both** `config::ComposeSystem` and `tools::Context` from one
+call. Resolving them separately is how the model gets told one directory
+while its tools use another; test S14 pins it.
+
+The session *name* deliberately plays no part. Deriving a directory from
+it would mean renaming a conversation moved its sandbox, and a directory
+per conversation is the wrong default when tabs on one project is the
+common case.
+
+NOTE: the current `File ▸ Project Directory…` is an app-wide *default
+for new tabs*, not "the current project". Once projects are entities the
+label should say so.
+
+### 12.4 Telling tabs apart
+
+Two channels, deliberately redundant:
+
+- **Text (authoritative).** Project name in the tab label when the
+  window holds more than one project; always in the tooltip. The window
+  title shows the project when all tabs agree, which covers the common
+  single-project case with no tab chrome at all.
+- **Colour (fast).** A thin accent stripe or dot — not a full tint,
+  which would fight the active/inactive tab shading and the user's
+  theme. Hue derived deterministically from the project root path, with
+  saturation and lightness taken from the theme, so a project looks the
+  same on every launch with zero configuration and cannot clash. Manual
+  override later if wanted.
+
+Colour must never be the *only* signal (~8% of men have some colour
+vision deficiency), and must not also encode turn status — the spinner
+strip and token bar already do that, and a channel that means two things
+means nothing.
+
+Draw the accent whenever a tab has a project, but only add the project
+name to the label when the window is mixed. An accent that appeared only
+in mixed windows would make every tab reflow the moment one was dragged
+in.
+
+**No new vendored patch is needed.** `GTab` already exposes virtual
+`DrawTab`/`DrawBackground`/`DrawContents`/`DrawLabel`, and `GTabView`
+has a virtual `CreateTabView` factory, so `ClaudeTabView` returns a
+`ProjectTab` subclass. Both `CreateTabView` overloads (label and clone)
+must be overridden, or a dragged tab is recreated as a plain `GTab` and
+silently loses its accent.
+
+### 12.5 Sequencing
+
+Projects come *after* tabs, not before:
+
+1. **Phase 3** — `Cmd-T`, with a new tab inheriting the current tab's
+   directory. That is the hybrid's default behaviour and gives
+   "several tabs, one project" on its own.
+2. **Phase 2.5 / §4.1** — project context off the cwd. This is what
+   makes multi-project *correct* rather than merely plausible.
+3. **Projects as entities** — name, picker, `claude:project` attribute,
+   session-browser filtering, tab accents.
+
+Each step ships something usable, and none is wasted if the model
+changes again.
