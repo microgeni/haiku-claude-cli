@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -78,6 +79,21 @@ class ClaudeTabView : public GTabView {
 public:
 	ClaudeTabView(const char* name, BWindow* owner);
 
+	// The tab whose card is currently showing, or null before the first
+	// tab exists. Derived from the BCardView rather than cached: a stale
+	// front-tab pointer would silently address the wrong conversation.
+	ChatTabView* FrontTab() const;
+
+	int32 CountTabs() const;
+
+	// The content view of tab `index`, for iterating every tab (e.g. to
+	// join all workers on window close).
+	ChatTabView* TabAt(int32 index) const;
+
+	// Relabel the front tab (its conversation topic changed). Wraps the
+	// protected Container() so ChatWindow need not reach into GTabView.
+	void SetFrontTabLabel(const char* label);
+
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
 	void SetAlwaysShowTabBar(bool on);
@@ -91,6 +107,12 @@ private:
 	void _UpdateTabBarVisibility();
 
 	bool fAlwaysShowTabBar = false;
+
+	// GTab -> its content view. OnTabRemoved only receives the GTab, and by
+	// then the view has been detached, so the association has to be
+	// recorded when the tab is added. Needed to join a closing tab's worker
+	// before GTabView deletes the view out from under it.
+	std::map<GTab*, ChatTabView*> fTabViews;
 };
 
 
@@ -198,7 +220,16 @@ private:
 	BListView*     fSessionList   = nullptr;  // list inside fSessionWindow
 	BSplitView*    fSplit         = nullptr;  // (unused; chat has no sidebar now)
 	ClaudeTabView* fTabView       = nullptr;  // hosts the session tab(s)
-	ChatTabView*   fTab           = nullptr;  // the single tab (phase 1)
+
+	// The front tab. Resolved through the tab view every time rather than
+	// cached — same reasoning as _Session().
+	ChatTabView* _Tab() const
+		{ return fTabView != nullptr ? fTabView->FrontTab() : nullptr; }
+
+	// Open a new tab. Per docs/TABS_PLAN.md §12.1 it inherits the current
+	// tab's working directory, so a window stays on one project unless the
+	// user deliberately re-points a tab.
+	void _NewTab();
 
 	// Window minimum size (computed in _BuildLayout from the fixed row
 	// heights); used to clamp a restored frame so it never starts below
@@ -214,7 +245,8 @@ private:
 	// resolves to the front tab: caching a raw pointer here would go stale
 	// the moment tab switching lands in phase 3.
 	ChatSession* _Session() const
-		{ return fTab != nullptr ? fTab->Session() : nullptr; }
+		{ ChatTabView* tab = _Tab();
+		  return tab != nullptr ? tab->Session() : nullptr; }
 
 	// ── Code-block streaming state ───────────────────────────────────────────
 

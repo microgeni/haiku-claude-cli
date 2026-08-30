@@ -55,6 +55,7 @@ constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a 
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
+constexpr uint32_t MSG_NEW_TAB         = 'NTAB'; // File: new tab in this window
 constexpr uint32_t MSG_PROJECT_DIR     = 'PRJD'; // File: set project directory
 constexpr uint32_t MSG_PROJECT_DIR_PICKED = 'PRJP'; // reply from its file panel
 

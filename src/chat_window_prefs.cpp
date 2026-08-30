@@ -72,7 +72,7 @@ void ChatWindow::_LoadGuiPrefs()
 			&& zoom >= 0.6f && zoom <= 2.5f) {
 		// Empty buffer at this point, so this just records the factor and
 		// makes new text arrive pre-scaled.
-		fTab->SetZoomFactor(zoom);
+		_Tab()->SetZoomFactor(zoom);
 	}
 
 	// Restore the splitter weight of the sidebar relative to the chat.
@@ -85,11 +85,11 @@ void ChatWindow::_LoadGuiPrefs()
 	}
 
 	// Restore the splitter weight of the chat relative to the input pane.
-	if (fTab) {
+	if (_Tab() != nullptr) {
 		float inputWeight = 0.0f;
 		if (prefs.FindFloat("input_weight", &inputWeight) == B_OK
 				&& inputWeight > 0.0f && inputWeight < 5.0f)
-			fTab->SetInputPaneWeight(inputWeight);
+			_Tab()->SetInputPaneWeight(inputWeight);
 	}
 
 	// App-wide project directory: the base every session inherits unless it
@@ -128,7 +128,7 @@ void ChatWindow::_SaveGuiPrefs()
 	paths::MkdirP(paths::ConfigDir());
 	BMessage prefs('GPRF');
 	prefs.AddRect("frame", Frame());
-	prefs.AddFloat("zoom", fTab->ZoomFactor());
+	prefs.AddFloat("zoom", _Tab()->ZoomFactor());
 	prefs.AddString("model", _Session()->Model().c_str());
 	prefs.AddString("project_dir", fProjectDir.c_str());
 	// Splitter weight (relative width of the sidebar).
@@ -136,8 +136,8 @@ void ChatWindow::_SaveGuiPrefs()
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
 	}
 	// Splitter weight (relative height of the input pane).
-	if (fTab) {
-		prefs.AddFloat("input_weight",  fTab->InputPaneWeight());
+	if (_Tab() != nullptr) {
+		prefs.AddFloat("input_weight",  _Tab()->InputPaneWeight());
 	}
 
 	BFile file(paths::GuiPrefsPath().c_str(),

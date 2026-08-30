@@ -92,7 +92,7 @@ void ChatWindow::_LoadSelectedSession()
 	// LoadSession replays the conversation into the tab's transcript and
 	// sets the session path; the tab posts MSG_TAB_STATE so this window
 	// resyncs its title, settings dialog and model checkmark.
-	if (fTab) fTab->LoadSession(item->Path());
+	if (_Tab() != nullptr) _Tab()->LoadSession(item->Path());
 }
 
 void ChatWindow::_DeleteSelectedSession()

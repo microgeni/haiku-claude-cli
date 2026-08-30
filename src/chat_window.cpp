@@ -14,7 +14,17 @@
 // GTab is only used as a parameter type in the OnTab* overrides, for which
 // the forward declaration in GTabView.h suffices. Including GTab.h here would
 // pull in TabButtons.h/Draggable.h and their unused-parameter warnings.
+// Vendored (Genio/WP2). Their inline default hooks and drop-zone stubs have
+// unused parameters, which this project's -Wextra build flags. We keep local
+// patches to src/gtab/ to a documented minimum (see src/gtab/README.md), so
+// silence it at the include rather than editing vendored code again.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "gtab/GTab.h"
 #include "gtab/TabsContainer.h"
+#pragma GCC diagnostic pop
+#include <CardLayout.h>
+#include <CardView.h>
 
 #include <algorithm>
 #include <cctype>
@@ -177,17 +187,86 @@ ClaudeTabView::SetAlwaysShowTabBar(bool on)
 }
 
 
+// Record the tab -> view association here: OnTabRemoved is handed only the
+// GTab, and by then GTabView has already detached the view, so there is no
+// way to recover it later.
 void
-ClaudeTabView::OnTabAdded(GTab* /*tab*/, BView* /*view*/)
+ClaudeTabView::OnTabAdded(GTab* tab, BView* view)
 {
+	if (ChatTabView* chatTab = dynamic_cast<ChatTabView*>(view))
+		fTabViews[tab] = chatTab;
 	_UpdateTabBarVisibility();
 }
 
 
+// A closing tab's worker MUST be joined before GTabView deletes the view:
+// DestroyTabAndView calls this hook and then `delete fromView`, and the
+// session dies with the view. A turn still in flight would be streaming into
+// a freed handler.
 void
-ClaudeTabView::OnTabRemoved(GTab* /*tab*/)
+ClaudeTabView::OnTabRemoved(GTab* tab)
 {
+	auto it = fTabViews.find(tab);
+	if (it != fTabViews.end()) {
+		if (it->second != nullptr)
+			it->second->Shutdown();
+		fTabViews.erase(it);
+	}
 	_UpdateTabBarVisibility();
+
+	// Last tab closed: the window goes with it, matching WebPositive and
+	// Terminal (docs/TABS_PLAN.md §9.2). Posted rather than called — we are
+	// inside GTabView's teardown of this very tab, and quitting the looper
+	// underneath it would pull the rug out.
+	if (CountTabs() == 0 && Window() != nullptr)
+		Window()->PostMessage(B_QUIT_REQUESTED);
+}
+
+
+// The view whose card is showing. Derived from the BCardView rather than
+// cached: a stale front-tab pointer would silently address the wrong
+// conversation, which is the same trap _Session() avoids.
+ChatTabView*
+ClaudeTabView::FrontTab() const
+{
+	BCardView* const cards = CardView();
+	if (cards == nullptr) return nullptr;
+	BCardLayout* const layout = cards->CardLayout();
+	if (layout == nullptr) return nullptr;
+	BLayoutItem* const item = layout->VisibleItem();
+	if (item == nullptr) return nullptr;
+	return dynamic_cast<ChatTabView*>(item->View());
+}
+
+
+ChatTabView*
+ClaudeTabView::TabAt(int32 index) const
+{
+	BCardView* const cards = CardView();
+	if (cards == nullptr) return nullptr;
+	BCardLayout* const layout = cards->CardLayout();
+	if (layout == nullptr || index < 0 || index >= layout->CountItems())
+		return nullptr;
+	BLayoutItem* const item = layout->ItemAt(index);
+	return item != nullptr ? dynamic_cast<ChatTabView*>(item->View()) : nullptr;
+}
+
+
+int32
+ClaudeTabView::CountTabs() const
+{
+	return Container() != nullptr ? Container()->CountTabs() : 0;
+}
+
+
+void
+ClaudeTabView::SetFrontTabLabel(const char* label)
+{
+	if (label == nullptr || Container() == nullptr) return;
+	GTab* const tab = Container()->SelectedTab();
+	if (tab == nullptr) return;
+	if (std::string(label) != std::string(tab->Label().String()))
+		tab->SetLabel(label);
 }
 
 
@@ -206,8 +285,11 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
                         int maxTokens, const std::string& systemPrompt,
                         int notifyMinSec, const std::string& workingDir,
                         const std::string& initialPrompt, bool autoSend)
-	: BWindow(BRect(100, 100, 900, 680), "Claude",
-	           B_TITLED_WINDOW, B_QUIT_ON_WINDOW_CLOSE)
+	// NOT B_QUIT_ON_WINDOW_CLOSE: that quits the application whenever any
+	// window closes, which made the "only quit when this is the last chat
+	// window" logic in QuitRequested() dead code. With Cmd-N and now Cmd-T
+	// that would close every conversation when one window is dismissed.
+	: BWindow(BRect(100, 100, 900, 680), "Claude", B_TITLED_WINDOW, 0)
 {
 	// Try to load the Genio theme and language set. This must happen before
 	// _BuildLayout, which hands the styler to the tab view.
@@ -252,7 +334,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 	// Seed the token bar's cost estimate from the (possibly restored)
 	// model now that both the bar and final model are known.
-	fTab->UpdateTokenBarPrice();
+	_Tab()->UpdateTokenBarPrice();
 
 	// Register this window as a live remote-control session so the phone
 	// can /sessions list it and /session N route prompts here.
@@ -264,12 +346,12 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	// requested. Posted (not called inline) so it runs after the window is
 	// shown and the layout has settled.
 	if (!initialPrompt.empty()) {
-		fTab->SetInputText(initialPrompt);
+		_Tab()->SetInputText(initialPrompt);
 		if (autoSend) {
 			BMessage send(gui::MSG_SEND);
 			PostMessage(&send);
 		} else {
-			fTab->FocusInput();
+			_Tab()->FocusInput();
 		}
 	}
 }
@@ -282,8 +364,8 @@ ChatWindow::~ChatWindow()
 	// fRemote has been destroyed. A worker still running at that point
 	// would hold a borrowed pointer to a freed RemoteControl.
 	// QuitRequested normally joins first; this is the defensive path.
-	if (fTab)
-		fTab->Shutdown();
+	if (_Tab() != nullptr)
+		_Tab()->Shutdown();
 	// fMdRenderer and fSpinnerTimer belong to ChatTabView and are freed by
 	// ~ChatTabView when the view hierarchy is torn down. Deleting them here
 	// as well was a double-free: this destructor body runs first, then
@@ -312,6 +394,8 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_NEW_WINDOW), 'N');
 	newWin->SetTarget(be_app);
 	fileMenu->AddItem(newWin);
+	fileMenu->AddItem(new BMenuItem("New Tab",
+		new BMessage(gui::MSG_NEW_TAB), 'T'));
 	fileMenu->AddSeparatorItem();
 	// App-wide default working directory. Deliberately NOT in the Settings
 	// dialog: everything in there is per-session (and becomes per-tab in
@@ -451,12 +535,14 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	// below), so AdoptSession cannot set the sink target here —
 	// ChatTabView::AttachedToWindow does it when the subtree is attached.
 	//
-	// The chat surface is the content of a single tab. With one tab the
-	// strip is hidden, so this is pixel-identical to the pre-tabs layout.
-	fTab     = new ChatTabView(fStyler);
-	fTab->AdoptSession(std::move(session));
+	// The chat surface is the content of a tab. With one tab the strip is
+	// hidden, so this is pixel-identical to the pre-tabs layout. Held in a
+	// local, not a member: _Tab() resolves the front tab through the tab
+	// view, and it cannot answer until the tab has actually been added.
+	ChatTabView* firstTab = new ChatTabView(fStyler);
+	firstTab->AdoptSession(std::move(session));
 	fTabView = new ClaudeTabView("tabs", this);
-	fTabView->AddTab("Chat", fTab);
+	fTabView->AddTab("Chat", firstTab);
 
 	// ── Model picker ─────────────────────────────────────────────────────────
 	fModelMenu  = new BPopUpMenu(_Session()->Model().c_str());
@@ -489,19 +575,21 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 
 	const float kMenuH = fMenuBar ? fMenuBar->PreferredSize().height
 	                              : ScalePx(20.0f);
+	// Reserved unconditionally — see minH below.
+	const float kTabStripH = ScalePx(26.0f);
 	// The tab computes its own content floors while it still has the local
 	// views in scope; the window only adds the menu bar and frame slack.
-	// NOTE: the tab strip's height is deliberately NOT included — it is
-	// hidden at one tab. It must be added when a second tab can appear
-	// (docs/TABS_PLAN.md, phase 3).
-	const float minH = kMenuH + fTab->MinContentHeight()
+	// The tab strip is hidden at one tab but appears at two, so its height
+	// belongs in the floor from the start — otherwise opening a second tab
+	// in an already-minimal window would clip the input pane.
+	const float minH = kMenuH + kTabStripH + firstTab->MinContentHeight()
 	                 + ScalePx(8.0f) /*frame slack*/;
 
 	// Horizontal floor: the window must be at least as wide as the widest of
 	// its full-width rows — the input bar (input field + button column) and
 	// the chat area (chat split + token bar) — plus a little frame slack, so
 	// the button column is never pushed off the right edge.
-	const float minW = fTab->MinContentWidth();
+	const float minW = firstTab->MinContentWidth();
 	SetSizeLimits(minW, 32767, minH, 32767);
 	fWindowMinH = minH;
 	fWindowMinW = minW;
@@ -521,10 +609,10 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	// Load persisted prompt history so Up/Down recalls prompts from previous
 	// GUI sessions (a plain-text file, separate from the CLI's libedit
 	// repl_history).
-	fTab->LoadPromptHistory(paths::GuiHistoryPath());
+	_Tab()->LoadPromptHistory(paths::GuiHistoryPath());
 
 	// Give input focus on startup.
-	fTab->FocusInput();
+	_Tab()->FocusInput();
 }
 
 void ChatWindow::_PopulateModelMenu()
@@ -607,8 +695,8 @@ void ChatWindow::FrameResized(float w, float h)
 	}
 	// Everything below the menu bar belongs to the tab, which knows which
 	// of its own widgets need a nudge on a live resize.
-	if (fTab)
-		fTab->OnWindowResized(fInputItem != nullptr && fInputItem->IsMarked());
+	if (_Tab() != nullptr)
+		_Tab()->OnWindowResized(fInputItem != nullptr && fInputItem->IsMarked());
 
 	_RepositionOverlays();
 }
@@ -627,23 +715,27 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	// from the tab's own controls and from its session sink go straight to
 	// ChatTabView::MessageReceived and never reach this switch.)
 	case gui::MSG_SEND:
-		if (fTab && !fTab->IsBusy()) fTab->SendTurn();
+		if (_Tab() != nullptr && !_Tab()->IsBusy()) _Tab()->SendTurn();
 		break;
 
 	case gui::MSG_CANCEL:
-		if (fTab) fTab->CancelTurn();
+		if (_Tab() != nullptr) _Tab()->CancelTurn();
+		break;
+
+	case gui::MSG_NEW_TAB:
+		_NewTab();
 		break;
 
 	case gui::MSG_NEW_CHAT:
-		if (fTab) fTab->NewChat();
+		if (_Tab() != nullptr) _Tab()->NewChat();
 		break;
 
 	case gui::MSG_CLEAR_OUTPUT:
-		if (fTab) fTab->ClearOutput();
+		if (_Tab() != nullptr) _Tab()->ClearOutput();
 		break;
 
 	case gui::MSG_JUMP_BOTTOM:
-		if (fTab) fTab->ScrollToBottom();
+		if (_Tab() != nullptr) _Tab()->ScrollToBottom();
 		break;
 
 	case gui::MSG_SETTINGS:
@@ -713,19 +805,19 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_FIND:
-		if (fTab) fTab->ToggleFindBar();
+		if (_Tab() != nullptr) _Tab()->ToggleFindBar();
 		break;
 
 	case gui::MSG_ZOOM_IN:
-		if (fTab) fTab->Zoom(+1);
+		if (_Tab() != nullptr) _Tab()->Zoom(+1);
 		break;
 
 	case gui::MSG_ZOOM_OUT:
-		if (fTab) fTab->Zoom(-1);
+		if (_Tab() != nullptr) _Tab()->Zoom(-1);
 		break;
 
 	case gui::MSG_ZOOM_RESET:
-		if (fTab) fTab->Zoom(0);
+		if (_Tab() != nullptr) _Tab()->Zoom(0);
 		break;
 
 	case gui::MSG_TOGGLE_SESSIONS:
@@ -734,9 +826,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_TOGGLE_INPUT:
 		// The pane belongs to the tab; the checkmark belongs to this menu.
-		if (fTab) {
-			fTab->ToggleInput();
-			if (fInputItem) fInputItem->SetMarked(fTab->InputVisible());
+		if (_Tab() != nullptr) {
+			_Tab()->ToggleInput();
+			if (fInputItem) fInputItem->SetMarked(_Tab()->InputVisible());
 		}
 		break;
 
@@ -753,24 +845,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_COMPACT:
-		if (fTab) fTab->LaunchCompact();
+		if (_Tab() != nullptr) _Tab()->LaunchCompact();
 		break;
 
 	case gui::MSG_LEARN_SKILL:
-		if (fTab) fTab->LaunchLearn();
+		if (_Tab() != nullptr) _Tab()->LaunchLearn();
 		break;
 
 	case gui::MSG_RUN_SKILL: {
 		const char* skill = nullptr;
-		if (fTab && msg->FindString("skill", &skill) == B_OK
+		if (_Tab() != nullptr && msg->FindString("skill", &skill) == B_OK
 		    && skill != nullptr && skill[0])
-			fTab->RunSkill(skill);
+			_Tab()->RunSkill(skill);
 		break;
 	}
 
 	case gui::MSG_CLEAR_HISTORY: {
 		// Confirm before wiping persisted prompt history.
-		const size_t n = fTab ? fTab->PromptHistoryCount() : 0;
+		const size_t n = _Tab() != nullptr ? _Tab()->PromptHistoryCount() : 0;
 		if (n == 0) {
 			BAlert* none = new BAlert("Prompt History",
 				"There are no saved prompts to clear.", "OK");
@@ -786,7 +878,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 		confirm->SetShortcut(0, B_ESCAPE);
 		if (confirm->Go() == 1) {   // "Clear"
-			if (fTab) fTab->ClearPromptHistory();
+			if (_Tab() != nullptr) _Tab()->ClearPromptHistory();
 			// Remove the on-disk file so the cleared state persists.
 			BEntry(paths::GuiHistoryPath().c_str()).Remove();
 		}
@@ -794,29 +886,29 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_SESSION_NEW:
-		if (fTab) fTab->NewChat();
+		if (_Tab() != nullptr) _Tab()->NewChat();
 		_RefreshSessionList();
 		break;
 
 	case gui::MSG_FIND_NEXT:
-		if (fTab) fTab->FindNext(true);
+		if (_Tab() != nullptr) _Tab()->FindNext(true);
 		break;
 
 	case gui::MSG_FIND_LIVE:
 		// Query text changed — re-search from the top without advancing
 		// past the current match.
-		if (fTab) {
-			fTab->ResetFindMatch();
-			fTab->FindNext(true);
+		if (_Tab() != nullptr) {
+			_Tab()->ResetFindMatch();
+			_Tab()->FindNext(true);
 		}
 		break;
 
 	case gui::MSG_FIND_PREV:
-		if (fTab) fTab->FindNext(false);
+		if (_Tab() != nullptr) _Tab()->FindNext(false);
 		break;
 
 	case gui::MSG_FIND_CLOSE:
-		if (fTab) fTab->CloseFindBar();
+		if (_Tab() != nullptr) _Tab()->CloseFindBar();
 		break;
 
 	case gui::MSG_EXPORT: {
@@ -858,7 +950,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			BPath dir(&dirRef);
 			if (dir.InitCheck() == B_OK) {
 				BPath full(dir.Path(), name);
-				if (fTab) fTab->ExportTranscript(full.Path());
+				if (_Tab() != nullptr) _Tab()->ExportTranscript(full.Path());
 			}
 		}
 		break;
@@ -936,7 +1028,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (msg->FindString("model", &model) == B_OK && model) {
 			_Session()->SetModel(model);
 			_UpdateTitle();
-			if (fTab) fTab->UpdateTokenBarPrice();
+			if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
 		}
 		break;
 	}
@@ -1000,7 +1092,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_DEMO_MARKDOWN:
-		if (fTab) fTab->ShowMarkdownDemo();
+		if (_Tab() != nullptr) _Tab()->ShowMarkdownDemo();
 		break;
 
 	case gui::MSG_LUDICROUS: {
@@ -1011,9 +1103,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const std::string notice = nowOn
 			? "\xE2\x9A\xA1 Ludicrous mode ON \xE2\x80\x94 all tool permissions auto-approved\n"
 			: "\xE2\x9A\xA1 Ludicrous mode OFF \xE2\x80\x94 permission prompts restored\n";
-		if (fTab) {
-			fTab->SetLudicrousBadge(nowOn);
-			fTab->AppendNotice(notice);
+		if (_Tab() != nullptr) {
+			_Tab()->SetLudicrousBadge(nowOn);
+			_Tab()->AppendNotice(notice);
 		}
 		break;
 	}
@@ -1029,9 +1121,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const std::string notice = nowOn
 			? "\xF0\x9F\x93\x8B Plan mode ON \xE2\x80\x94 read-only tools; Claude will propose a plan, not act\n"
 			: "\xF0\x9F\x93\x8B Plan mode OFF \xE2\x80\x94 full tools restored\n";
-		if (fTab) {
-			fTab->SetPlanBadge(nowOn);
-			fTab->AppendNotice(notice);
+		if (_Tab() != nullptr) {
+			_Tab()->SetPlanBadge(nowOn);
+			_Tab()->AppendNotice(notice);
 		}
 		break;
 	}
@@ -1043,7 +1135,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_REMOTE_APPEND:
 		// The Telegram poller is per-window, so its appender targets the
 		// window; the history it appends to belongs to the front tab.
-		if (fTab) fTab->AppendRemoteTurn(msg);
+		if (_Tab() != nullptr) _Tab()->AppendRemoteTurn(msg);
 		break;
 
 	// ── Tab → window notifications (docs/TABS_PLAN.md §3) ───────────────────
@@ -1073,15 +1165,16 @@ bool ChatWindow::QuitRequested()
 	_SaveGuiPrefs();
 
 	// Persist prompt history so future GUI sessions can recall these prompts.
-	if (fTab) fTab->SavePromptHistory(paths::GuiHistoryPath());
+	if (_Tab() != nullptr) _Tab()->SavePromptHistory(paths::GuiHistoryPath());
 
-	if (_Session() != nullptr && _Session()->IsBusy()) {
-		// Ask this session's in-flight request to abort, then wait for the
-		// worker to actually exit before tearing down the sink it holds.
-		// Per-session, so closing one window cannot cancel a turn running
-		// in another.
-		_Session()->Cancel();
-		_Session()->Join();
+	// Stop every tab's worker, not just the front one: each tab owns a
+	// session that can have a turn in flight, and each must be joined
+	// before its view is destroyed.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			if (ChatTabView* tab = fTabView->TabAt(i))
+				tab->Shutdown();
+		}
 	}
 
 	// Multi-window: only quit the application when THIS is the last chat
@@ -1200,8 +1293,8 @@ void ChatWindow::_ToggleRemote()
 		fRemote->Stop();
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
-		if (fTab) fTab->SetRemoteBadge(false);
-		if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control OFF "
+		if (_Tab() != nullptr) _Tab()->SetRemoteBadge(false);
+		if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control OFF "
 			"\xE2\x80\x94 Telegram poller stopped\n");
 		return;
 	}
@@ -1211,7 +1304,7 @@ void ChatWindow::_ToggleRemote()
 	const config::Config cfg = config::Load();
 	std::string why;
 	if (!telegram::RemoteControl::ConfigIsValid(cfg, &why)) {
-		if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: " + why + "\n"
+		if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control: " + why + "\n"
 			"  Add a 'telegram' block to config.json with a bot_token and "
 			"allowed_user_ids. See README.md.\n");
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
@@ -1239,8 +1332,8 @@ void ChatWindow::_ToggleRemote()
 		if (!fRemote->Preflight(&preflightWhy)) {
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
-			if (fTab) fTab->SetRemoteBadge(false);
-			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
+			if (_Tab() != nullptr) _Tab()->SetRemoteBadge(false);
+			if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
 				+ preflightWhy + "\n");
 			return;
 		}
@@ -1270,20 +1363,20 @@ void ChatWindow::_ToggleRemote()
 			// this borrowed pointer (see ChatSession::_Spawn).
 			_Session()->SetRemote(fRemote.get());
 			if (fRemoteItem) fRemoteItem->SetMarked(true);
-			if (fTab) fTab->SetRemoteBadge(true);
-			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control ON "
+			if (_Tab() != nullptr) _Tab()->SetRemoteBadge(true);
+			if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control ON "
 				"\xE2\x80\x94 Telegram poller started\n");
 		} else {
 			_Session()->SetRemote(nullptr);
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
-			if (fTab) fTab->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
+			if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
 				"failed to start (already running?)\n");
 		}
 	} catch (const std::exception& e) {
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
-		if (fTab) fTab->AppendNotice(std::string("\xF0\x9F\x93\xA1 Remote control error: ")
+		if (_Tab() != nullptr) _Tab()->AppendNotice(std::string("\xF0\x9F\x93\xA1 Remote control error: ")
 			+ e.what() + "\n");
 	}
 }
@@ -1304,16 +1397,20 @@ void ChatWindow::_SyncChromeToSession()
 
 	_UpdateTitle();
 
+	// Keep the tab's label in step with its conversation topic.
+	if (fTabView != nullptr && _Tab() != nullptr)
+		fTabView->SetFrontTabLabel(_Tab()->TabLabel().c_str());
+
 	// Re-assert the app-wide default on whichever session is in front. One
 	// tab today; in phase 3 this is what gives a newly created or switched-to
 	// tab the project directory without the window having to remember to.
 	session->SetProjectDir(fProjectDir);
 
-	if (fInputItem && fTab) fInputItem->SetMarked(fTab->InputVisible());
+	if (fInputItem && _Tab() != nullptr) fInputItem->SetMarked(_Tab()->InputVisible());
 	// Plan mode belongs to the session, so the checkmark follows the front
 	// tab rather than a process-wide toggle.
 	if (fPlanItem) fPlanItem->SetMarked(session->PlanMode());
-	if (fTab)      fTab->SetPlanBadge(session->PlanMode());
+	if (_Tab() != nullptr)      _Tab()->SetPlanBadge(session->PlanMode());
 
 	// fSettings is a separate BWindow (its own looper); lock it before
 	// touching its views from this thread.
@@ -1403,6 +1500,42 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 // menu item so the menu answers "where do new tabs start?", and push it into
 // the current session. Sessions with their own explicit working directory are
 // unaffected — ChatSession::EffectiveWorkingDir() prefers theirs.
+// Open a new tab in this window.
+//
+// It inherits the current tab's working directory (docs/TABS_PLAN.md §12.1):
+// several conversations about one project is the common case, so a window
+// stays single-project unless a tab is deliberately re-pointed. The
+// inherited value is the RESOLVED one, so a tab that was implicitly on the
+// project directory hands on a concrete path rather than an empty string a
+// later project-directory change would silently redirect.
+void ChatWindow::_NewTab()
+{
+	ChatSession* const current = _Session();
+	if (current == nullptr || fTabView == nullptr) return;
+
+	auto session = std::make_unique<ChatSession>(
+		current->Auth(), current->Model(), current->MaxTokens(),
+		current->SystemPrompt(), current->EffectiveWorkingDir());
+	session->SetNotifyMinSeconds(current->NotifyMinSeconds());
+	session->SetProjectDir(fProjectDir);
+
+	ChatTabView* tab = new ChatTabView(fStyler);
+	tab->AdoptSession(std::move(session));
+
+	// AddTab attaches the view, which is where the session's sink target
+	// becomes this tab (ChatTabView::AttachedToWindow) — so the new tab
+	// streams into itself, not into whichever tab was in front.
+	GTab* gtab = fTabView->AddTab(tab->TabLabel().c_str(), tab);
+	if (gtab != nullptr)
+		fTabView->SelectTab(gtab);
+
+	if (tab->Session() != nullptr)
+		tab->Session()->Register();
+	_SyncChromeToSession();
+	tab->FocusInput();
+}
+
+
 void ChatWindow::_SetProjectDir(const std::string& dir)
 {
 	fProjectDir = dir;
@@ -1458,7 +1591,7 @@ void ChatWindow::_RefsReceived(BMessage* msg)
 		BEntry entry(&ref);
 		BPath  path;
 		if (entry.GetPath(&path) == B_OK)
-			if (fTab) fTab->InsertFileContent(path.Path());
+			if (_Tab() != nullptr) _Tab()->InsertFileContent(path.Path());
 	}
 }
 
