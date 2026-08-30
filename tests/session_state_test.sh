@@ -247,6 +247,22 @@ jq -e --argjson now "$now" '
 rm -rf "$home"
 pass
 
+# ── S13: the tab adopts its session before the layout reads it ────────────────
+# ChatWindow::_Session() resolves through fTab, so anything in _BuildLayout
+# that reads session state (model picker, settings dialog) segfaults unless
+# AdoptSession has already run. This exact ordering crashed the GUI on
+# startup once; the compiler cannot catch it, so pin it here.
+step "S13: _BuildLayout adopts the session before the first _Session() use"
+layout=$(sed -n '/^void ChatWindow::_BuildLayout/,/^}/p' src/chat_window.cpp)
+code=$(printf '%s\n' "$layout" | grep -v '^[[:space:]]*//')
+adopt_line=$(printf '%s\n' "$code" | grep -n "AdoptSession" | head -1 | cut -d: -f1)
+use_line=$(printf '%s\n' "$code" | grep -n "_Session()" | head -1 | cut -d: -f1)
+if [ -n "$adopt_line" ] && [ -n "$use_line" ] && [ "$adopt_line" -lt "$use_line" ]; then
+	pass
+else
+	fail "_BuildLayout reads _Session() before AdoptSession (null deref on startup)"
+fi
+
 echo
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
 [ "$FAIL" -eq 0 ] || exit 1

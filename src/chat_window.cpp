@@ -218,18 +218,20 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 		fStyler = new styling::CodeStyler(fTheme, fLangSet);
 	}
 
-	_BuildMenuBar();
-	_BuildLayout();
-
-	// The tab owns the conversation, so it can only be created once the tab
-	// exists. Everything below here reaches it through _Session().
-	auto session = std::make_unique<ChatSession>(auth, model, maxTokens,
-	                                             systemPrompt, workingDir);
-	session->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
+	// The conversation is built here but owned by the tab: _BuildLayout
+	// hands it straight to the ChatTabView it creates, because everything
+	// the layout reads (model, system prompt, max tokens, working dir) is
+	// reached through _Session(), which resolves through that tab.
+	//
 	// The tab sets the sink target to itself (see ChatTabView::AdoptSession
 	// and ::AttachedToWindow) — deliberately NOT to this window, so that a
 	// background tab keeps streaming into its own transcript.
-	fTab->AdoptSession(std::move(session));
+	auto session = std::make_unique<ChatSession>(auth, model, maxTokens,
+	                                             systemPrompt, workingDir);
+	session->SetNotifyMinSeconds((notifyMinSec < 0) ? 0 : notifyMinSec);
+
+	_BuildMenuBar();
+	_BuildLayout(std::move(session));
 
 	// Update title with model name.
 	_UpdateTitle();
@@ -425,8 +427,25 @@ void ChatWindow::_BuildMenuBar()
 // Layout
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_BuildLayout()
+void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 {
+	// The tab MUST be created and must adopt the session before anything
+	// else here, because _Session() resolves through it: the model picker
+	// and the settings dialog below are both built from session state.
+	// Building them first dereferenced a null session and segfaulted on
+	// startup.
+	//
+	// The tab is not attached to a looper yet (the layout builder adds it
+	// below), so AdoptSession cannot set the sink target here —
+	// ChatTabView::AttachedToWindow does it when the subtree is attached.
+	//
+	// The chat surface is the content of a single tab. With one tab the
+	// strip is hidden, so this is pixel-identical to the pre-tabs layout.
+	fTab     = new ChatTabView(fStyler);
+	fTab->AdoptSession(std::move(session));
+	fTabView = new ClaudeTabView("tabs", this);
+	fTabView->AddTab("Chat", fTab);
+
 	// ── Model picker ─────────────────────────────────────────────────────────
 	fModelMenu  = new BPopUpMenu(_Session()->Model().c_str());
 	fModelField = new BMenuField("modelpicker", "Model:", fModelMenu);
@@ -439,12 +458,6 @@ void ChatWindow::_BuildLayout()
 	                               _Session()->MaxTokens(),
 	                               _Session()->NotifyMinSeconds(),
 	                               _Session()->WorkingDir(), fModelField);
-
-	// The chat surface is the content of a single tab. With one tab the
-	// strip is hidden, so this is pixel-identical to the pre-tabs layout.
-	fTab     = new ChatTabView(fStyler);
-	fTabView = new ClaudeTabView("tabs", this);
-	fTabView->AddTab("Chat", fTab);
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 		.Add(fMenuBar, 0.0f)

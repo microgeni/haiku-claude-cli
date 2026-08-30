@@ -139,7 +139,9 @@ public:
 
 private:
 	// ── Layout ──────────────────────────────────────────────────────────────
-	void _BuildLayout();
+	// Takes ownership of the conversation and hands it to the tab it
+	// creates, before building anything that reads session state.
+	void _BuildLayout(std::unique_ptr<ChatSession> session);
 	void _BuildMenuBar();       // native BMenuBar (File / Edit / Help)
 	void _PopulateModelMenu();
 	void _RepositionOverlays();  // floating jump-to-bottom button
