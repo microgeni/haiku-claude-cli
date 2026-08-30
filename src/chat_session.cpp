@@ -124,6 +124,25 @@ ChatSession::ResetTokens()
 
 
 void
+ChatSession::Reset()
+{
+	{
+		std::lock_guard<std::mutex> lock(fMessagesMutex);
+		fMessages = nlohmann::json::array();
+	}
+	fWorkerMessages = nlohmann::json::array();
+	fConvTopic.clear();
+	fSessionPath.clear();
+	fPendingImages.clear();
+	fPendingUserText.clear();
+	fPendingAssistantText.clear();
+	fTurnCount = 0;
+	ResetTokens();
+	ClearPendingFlags();
+}
+
+
+void
 ChatSession::ClearPendingFlags()
 {
 	fCompactPending = false;
@@ -425,6 +444,14 @@ ChatSession::Load(const std::string& path)
 		std::lock_guard<std::mutex> lock(fMessagesMutex);
 		fMessages = std::move(loaded);
 	}
+
+	// Loading replaces the conversation: the turn count is recomputed by
+	// the caller as it replays the transcript, and the topic is re-derived
+	// from the first user message. Leaving the old values would carry the
+	// previous conversation's title and turn total into this one.
+	fTurnCount = 0;
+	fConvTopic.clear();
+	ResetTokens();
 
 	session::SessionSettings settings;
 	if (session::LoadSettings(path, settings))

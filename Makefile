@@ -112,6 +112,7 @@ BIN      := $(BUILDDIR)/claude
 GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_sink.cpp          \
     $(SRCDIR)/gui_stubs.cpp         \
+    $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/code_styler.cpp       \
     $(SRCDIR)/md_renderer.cpp       \
     $(SRCDIR)/syntax_highlight.cpp  \

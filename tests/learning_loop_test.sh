@@ -220,8 +220,11 @@ grep -q "MSG_LEARN_SKILL" src/gui_messages.h \
 	&& pass || fail "learn message not defined/handled"
 
 step "LL19: the Tools menu offers Learn a Skill and it builds the shared prompt"
+# The menu item lives in the window; the prompt is composed by ChatSession
+# (ChatSession::StartLearn) since the ChatWindow split in phase 1.
 grep -q "Learn a Skill" src/chat_window.cpp \
-	&& grep -q "learn::BuildPrompt(request)" src/chat_window.cpp \
+	&& grep -q "learn::BuildPrompt(request)" src/chat_session.cpp \
+	&& grep -q "StartLearn(request)" src/chat_window.cpp \
 	&& pass || fail "Tools menu item or prompt call missing"
 
 step "LL20: blank input is distinguished from cancel (no accidental turn)"

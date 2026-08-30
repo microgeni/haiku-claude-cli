@@ -31,6 +31,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "chat_session.h"
 #include "code_styler.h"
 #include "config.h"
 #include "gui_sink.h"
@@ -124,7 +125,6 @@ private:
 	void _LaunchLearn();         // Tools > Learn a Skill…: distil a SKILL.md
 	void _RefreshSkillMenu();    // rebuild Tools > Skills from disk
 	void _RunSkill(const std::string& name);  // expand a skill, send as a turn
-	void _SpawnWorker();         // shared: start spinner + worker thread on fWorkerMessages
 	void _HandlePermRequest(BMessage* msg);
 	void _HandleChoiceRequest(BMessage* msg);
 	void _CancelWorker();
@@ -140,13 +140,13 @@ private:
 	void _SetBusy(bool busy);    // swap Send↔Stop, enable/disable input
 	void _UpdateTitle();         // set window title from model + state
 	void _UpdateTokenBarPrice(); // push the active model's pricing to the bar
-	void _SaveSession();         // persist current conversation to BFS
+	void _SaveSession();         // fSession->Save() + refresh session list
 	void _LoadSession(const std::string& path); // restore a saved session
 	void _InsertFileContent(const std::string& path); // drag-drop helper
 	void _ShowMarkdownDemo();    // render a rich markdown example into the chat output
 	void _ShowDiagnostics();     // open the Help ▸ Diagnostics report window
 	void _DismissWelcome();      // hide the startup splash once a turn begins
-	void _ExportTranscript(const std::string& path); // write fMessages as Markdown
+	void _ExportTranscript(const std::string& path); // write history as Markdown
 
 	// ── Find in conversation (Cmd-F) ──────────────────────────────────────────
 	void _ToggleFindBar();              // show/hide + focus the find field
@@ -214,22 +214,11 @@ private:
 	float          fWindowMinH    = 300.0f;
 
 	// ── Conversation state ───────────────────────────────────────────────────
-	config::Auth   fAuth;
-	std::string    fModel;
-	// The model this window was constructed with (from config.json / CLI).
-	// When it differs from the built-in default the user has explicitly
-	// pinned a model, so the auto-saved GUI last-model must not override it.
-	std::string    fConfigModel;
-	int            fMaxTokens;
-	std::string    fSystemPrompt;
-	std::string    fWorkingDir;   // working directory shown to Claude; empty = getcwd()
-	nlohmann::json fMessages;
-	int            fTurnCount     = 0;
-	std::string    fConvTopic;    // first user message (used for window title)
-
-	// ── Token accounting ─────────────────────────────────────────────────────
-	int            fSessionInputTokens  = 0;
-	int            fSessionOutputTokens = 0;
+	// The conversation itself — settings, history, tokens, worker thread —
+	// lives in ChatSession (see chat_session.h). In phase 1 the window owns
+	// exactly one; in phase 3 each tab owns its own and the window merely
+	// forwards to the front tab.
+	std::unique_ptr<ChatSession> fSession;
 
 	// ── Code-block streaming state ───────────────────────────────────────────
 	bool           fInCodeBlock   = false;
@@ -252,9 +241,6 @@ private:
 
 	// Code views kept for cleanup.
 	std::vector<BView*>  fCodeViews;
-
-	// ── Session persistence ──────────────────────────────────────────────────
-	std::string    fSessionPath;   // path of the current saved session file
 
 	// ── Export transcript ─────────────────────────────────────────────────────
 	BFilePanel*    fExportPanel   = nullptr;  // lazily created B_SAVE_PANEL
@@ -284,64 +270,23 @@ private:
 	// ── Turn timing & tool tracking ───────────────────────────────────────────
 	bigtime_t       fTurnStartTime        = 0;
 	int             fToolsUsed            = 0;
-	bool            fNotificationsEnabled = true; // per-window, toggled in settings
-	int             fNotifyMinSec         = 5;    // delay before a turn notifies
 
 	// ── Worker thread ────────────────────────────────────────────────────────
-	std::thread         fWorker;
-	std::atomic<bool>   fWorkerRunning { false };
-	gui::GuiSink*       fSink          = nullptr;
-	std::string         fPendingUserText;
-	std::string         fPendingAssistantText;
-	// Image files dropped onto the window for the next turn. Each entry
-	// is { media_type, base64_data } and becomes an `image` content block
-	// (base64 source) in the outgoing user message so Claude can see it.
-	// Drained when the turn is launched.
-	std::vector<std::pair<std::string, std::string>> fPendingImages;
-	// The messages array the worker hands to api::SendWithTools. The worker
-	// mutates it in place (appending tool_use / tool_result / assistant
-	// blocks), so after the turn is joined the main thread adopts it as the
-	// canonical conversation history — preserving tool context across turns.
-	nlohmann::json      fWorkerMessages;
-	// True when fWorkerMessages was built but the result wasn't committed
-	// (cancelled): the MSG_WORKER_DONE handler then keeps history.
-	bool                fTurnCommitted = false;
-	// True while a /compact turn is in flight: MSG_WORKER_DONE replaces
-	// fMessages with the compacted two-entry array instead of adopting
-	// fWorkerMessages, and leaves the on-screen transcript intact.
-	bool                fCompactPending = false;
-	// Set for a /learn turn so MSG_WORKER_DONE rescans the skills dir —
-	// the turn may have written a new SKILL.md that the menu should show.
-	bool                fLearnPending   = false;
+	// Owned by fSession now; the window only observes it (IsBusy) and
+	// joins it via fSession->Join() when MSG_WORKER_DONE arrives.
 
 	// ── Remote control (Telegram bridge) ──────────────────────────────────────
-	// Guards fMessages reads taken by the remote-control poller thread
-	// against the window thread that swaps/appends to it. Held briefly
-	// around the snapshot in the SetSharedHistory provider and around the
-	// window-thread mutations that the provider could observe. Declared
-	// BEFORE fRemote so it outlives the poller during destruction (members
-	// destruct in reverse declaration order; fRemote's dtor joins the
-	// poller thread, which may still touch this mutex).
-	std::mutex          fMessagesMutex;
+	// The history mutex now lives in ChatSession (fSession->MessagesMutex()),
+	// which guards snapshots taken by the poller thread against the window
+	// thread that swaps/appends. NOTE: ~ChatWindow explicitly cancels and
+	// joins the worker in its body, because fRemote is declared after
+	// fSession and would otherwise be destroyed while a running worker
+	// still holds a borrowed pointer to it.
 	// Background poller that lets allowed Telegram users drive turns on this
 	// machine. Null until Tools > Remote Control is enabled. _ToggleRemote()
 	// owns the lifecycle; the destructor stops it cleanly.
 	std::unique_ptr<telegram::RemoteControl> fRemote;
 	void _ToggleRemote();  // Tools > Remote Control: start/stop the poller
-
-	// ── Multi-session (Phase 2a) ─────────────────────────────────────────
-	// Each window registers itself as a live remote-control session in the
-	// process-wide telegram::SessionRegistry so the phone can /sessions
-	// list and /session N switch between desktop windows. The registry ID
-	// is assigned in the constructor and released in the destructor. The
-	// window supplies a history provider/appender and a sink factory that
-	// builds a GuiSink bound to this window, so a routed remote reply
-	// streams into this window's transcript.
-	int  fRegistrySessionId = 0;
-	void _RegisterSession();
-	void _UnregisterSession();
-	// A short label for /sessions (conversation topic or "GUI session N").
-	std::string _SessionLabel() const;
 
 	// Extract displayable plain text from an Anthropic message "content"
 	// field, which may be a bare string or an array of typed blocks. Used

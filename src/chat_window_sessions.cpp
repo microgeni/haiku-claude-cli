@@ -45,7 +45,7 @@ void ChatWindow::_ToggleSessionList()
 }
 
 // Repopulate the list from the BFS session store, newest first. Marks the
-// row matching the currently-open session (fSessionPath) as selected. Safe
+// row matching the currently-open session (fSession->SessionPath()) as selected. Safe
 // to call before the window has ever been opened (no-op when fSessionList is
 // still null).
 void ChatWindow::_RefreshSessionList()
@@ -68,7 +68,7 @@ void ChatWindow::_RefreshSessionList()
 		if (s.turns > 0) label += "  (" + std::to_string(s.turns) + ")";
 		fSessionList->AddItem(new SessionItem(label, s.path,
 			s.title.empty() ? "" : s.title));
-		if (!fSessionPath.empty() && s.path == fSessionPath)
+		if (!fSession->SessionPath().empty() && s.path == fSession->SessionPath())
 			selectIdx = static_cast<int32>(i);
 	}
 	if (selectIdx >= 0) fSessionList->Select(selectIdx);
@@ -89,7 +89,7 @@ void ChatWindow::_LoadSelectedSession()
 	if (selCount != 1) return;
 	SessionItem* item = dynamic_cast<SessionItem*>(fSessionList->ItemAt(only));
 	if (!item) return;
-	// _LoadSession replays the conversation and sets fSessionPath.
+	// _LoadSession replays the conversation and sets fSession->SessionPath().
 	_LoadSession(item->Path());
 }
 
@@ -123,7 +123,7 @@ void ChatWindow::_DeleteSelectedSession()
 		if (session::Delete(path)) {
 			// If we deleted the open session, detach so the next save
 			// makes a fresh file rather than recreating the deleted one.
-			if (fSessionPath == path) fSessionPath.clear();
+			if (fSession->SessionPath() == path) fSession->SetSessionPath("");
 		}
 	}
 	_RefreshSessionList();
@@ -159,9 +159,9 @@ void ChatWindow::_RenameSelectedSession()
 	if (name.empty() || name == current) return;
 
 	if (session::Rename(itemPath, name)) {
-		// If we renamed the currently-open session, keep fConvTopic in
+		// If we renamed the currently-open session, keep fSession->Topic() in
 		// sync so the next auto-save doesn't overwrite the new title.
-		if (itemPath == fSessionPath) fConvTopic = name;
+		if (itemPath == fSession->SessionPath()) fSession->SetTopic(name);
 		_RefreshSessionList();
 	}
 }

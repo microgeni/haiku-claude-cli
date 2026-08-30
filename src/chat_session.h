@@ -81,6 +81,10 @@ public:
 	// so the auto-saved GUI last-model must not override it.
 	const std::string& ConfigModel() const    { return fConfigModel; }
 
+	// Credentials are fixed for the lifetime of the session; the window
+	// needs read access for things like the diagnostics report.
+	const config::Auth& Auth() const          { return fAuth; }
+
 	// ── Conversation ─────────────────────────────────────────────────────
 	// Callers that iterate or mutate must hold MessagesMutex(): the
 	// Telegram poller can snapshot concurrently.
@@ -89,6 +93,7 @@ public:
 	std::mutex&           MessagesMutex()     { return fMessagesMutex; }
 
 	int  TurnCount() const                    { return fTurnCount; }
+	void SetTurnCount(int n)                  { fTurnCount = n; }
 	const std::string& Topic() const          { return fConvTopic; }
 	void SetTopic(const std::string& t)       { fConvTopic = t; }
 
@@ -144,11 +149,17 @@ public:
 
 	bool CompactPending() const               { return fCompactPending; }
 	bool LearnPending() const                 { return fLearnPending; }
+	void SetLearnPending(bool on)             { fLearnPending = on; }
 	void ClearPendingFlags();
+
+	// Wipe the conversation back to "new chat" state: history, topic,
+	// session path, pending images, tokens and turn count. Settings
+	// (model, workdir, system prompt) are deliberately kept.
+	void Reset();
 
 	// ── Pending input for the next turn ──────────────────────────────────
 	void SetPendingUserText(const std::string& t) { fPendingUserText = t; }
-	const std::string& PendingUserText() const    { return fPendingUserText; }
+	std::string& PendingUserText()                { return fPendingUserText; }
 	std::string& PendingAssistantText()           { return fPendingAssistantText; }
 
 	// Images dropped for the next turn: { media_type, base64 }. Drained
