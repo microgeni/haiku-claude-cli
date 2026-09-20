@@ -349,7 +349,12 @@ public:
 		// Remember the spawn parameters so File ▸ New Session can create
 		// additional windows with the same auth/config.
 		fAuth      = auth;
-		fModel     = cfg.model;
+		// Model precedence lives in exactly one place (config::ResolveModel).
+		// At startup there is no project default and no restored last-used
+		// model yet — those tiers are applied later, in _LoadGuiPrefs — so
+		// only the config tier can contribute here.
+		fModel     = config::ResolveModel(std::string(), cfg.model,
+		                                  std::string());
 		fMaxTokens = cfg.max_tokens;
 		fSystemPmt = cfg.system;  // flawfinder: ignore (member read, not the system() call)
 		fNotifyMin = static_cast<int>(cfg.notify_min_duration_sec);

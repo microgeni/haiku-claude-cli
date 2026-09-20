@@ -666,6 +666,16 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_LEARN_SKILL)));
 	fMenuBar->AddItem(toolsMenu);
 
+	// ── Model ───────────────────────────────────────────────────────────────
+	// The model is per-ChatSession, so this menu always acts on the FRONT
+	// TAB and is resynced by _SyncChromeToSession on every tab change, the
+	// same way the Plan Mode checkmark is. Created empty because the menu
+	// bar is built before the first tab exists; _PopulateModelMenu() fills
+	// it once a session is available, and MSG_MODELS_READY replaces the
+	// fallback list with the live one.
+	fModelMenu = new BMenu("Model");
+	fMenuBar->AddItem(fModelMenu);
+
 	// ── Help ────────────────────────────────────────────────────────────────
 	BMenu* helpMenu = new BMenu("Help");
 	helpMenu->AddItem(new BMenuItem("Documentation",
@@ -712,17 +722,18 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	fTabView->AddTab(firstTab->TabLabel().c_str(), firstTab);
 
 	// ── Model picker ─────────────────────────────────────────────────────────
-	fModelMenu  = new BPopUpMenu(_Session()->Model().c_str());
-	fModelField = new BMenuField("modelpicker", "Model:", fModelMenu);
+	// The menu itself is a top-level Model menu on the menu bar (built in
+	// _BuildMenuBar); it only needs filling now that a session exists.
 	_PopulateModelMenu();
 
 	// ── Settings dialog (separate window, created hidden) ─────────────────────
-	// The model picker lives inside the dialog (reparented there by the
-	// layout builder). The dialog is shown/hidden via File ▸ Settings.
+	// The dialog holds the per-session settings only. The model picker used
+	// to be reparented in here, which buried it two clicks deep and meant
+	// re-marking it cost a cross-looper Lock(); it now lives on the menu bar.
 	fSettings = new SettingsDialog(this, _Session()->SystemPrompt(),
 	                               _Session()->MaxTokens(),
 	                               _Session()->NotifyMinSeconds(),
-	                               _Session()->WorkingDir(), fModelField);
+	                               _Session()->WorkingDir());
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 		.Add(fMenuBar, 0.0f)
@@ -1192,10 +1203,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_MODELS_READY: {
 		// Background fetch returned — rebuild the model menu with live data.
-		// The menu lives in the settings dialog (a separate looper), so
-		// lock that window before mutating it.
+		// The menu is on this window's own menu bar, so no cross-looper
+		// lock is needed; we are already in this window's looper thread.
 		if (!fModelMenu) break;
-		const bool dlgLocked = fSettings && fSettings->Lock();
 		fModelMenu->RemoveItems(0, fModelMenu->CountItems(), true);
 		bool found = false;
 		const char* id   = nullptr;
@@ -1221,9 +1231,6 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fModelMenu->AddItem(item, 0);
 		}
 		fModelMenu->SetRadioMode(true);
-		// Update the field label to reflect the live list.
-		if (fModelField) fModelField->MenuItem()->SetLabel(_Session()->Model().c_str());
-		if (dlgLocked) fSettings->Unlock();
 		break;
 	}
 
@@ -1616,20 +1623,21 @@ void ChatWindow::_SyncChromeToSession()
 	if (fPlanItem) fPlanItem->SetMarked(session->PlanMode());
 	if (_Tab() != nullptr)      _Tab()->SetPlanBadge(session->PlanMode());
 
+	// The model menu is on this window's own menu bar, so mark it directly.
+	if (fModelMenu) {
+		for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
+			BMenuItem* item = fModelMenu->ItemAt(i);
+			if (item)
+				item->SetMarked(item->Label() != nullptr
+					&& session->Model() == item->Label());
+		}
+	}
+
 	// fSettings is a separate BWindow (its own looper); lock it before
 	// touching its views from this thread.
 	if (fSettings && fSettings->Lock()) {
 		fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
 		                     session->NotifyMinSeconds(), session->WorkingDir());
-		// The model menu lives in that dialog, so mark it under the lock.
-		if (fModelMenu) {
-			for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
-				BMenuItem* item = fModelMenu->ItemAt(i);
-				if (item)
-					item->SetMarked(item->Label() != nullptr
-						&& session->Model() == item->Label());
-			}
-		}
 		fSettings->Unlock();
 	}
 }
@@ -1731,8 +1739,9 @@ void ChatWindow::_NewTab()
 	} else {
 		const config::Config cfg = config::Load();
 		session = std::make_unique<ChatSession>(
-			config::ResolveAuth(), cfg.model, cfg.max_tokens,
-			cfg.system, fProjectDir);
+			config::ResolveAuth(),
+			config::ResolveModel(std::string(), cfg.model, std::string()),
+			cfg.max_tokens, cfg.system, fProjectDir);
 	}
 	session->SetProjectDir(fProjectDir);
 

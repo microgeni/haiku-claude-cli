@@ -114,26 +114,27 @@ void ChatWindow::_LoadGuiPrefs()
 			&& projectDir != nullptr && projectDir[0])
 		_SetProjectDir(projectDir);
 
-	// Last-used model — only adopt the auto-saved GUI model when the user
-	// hasn't explicitly pinned one in config.json / via a CLI flag. If the
-	// constructor model differs from the built-in default, that value was
-	// deliberately chosen and must win over the saved last-used model.
-	// A loaded session still overrides this later.
-	const bool userPinnedModel =
-		!_Session()->ConfigModel().empty() && _Session()->ConfigModel() != config::kDefaultModel;
+	// Last-used model. The decision of which tier wins — project default,
+	// a model pinned in config.json / on the command line, or the
+	// auto-saved last-used one — belongs to config::ResolveModel and is
+	// not repeated here. A loaded session still overrides this later.
 	const char* model = nullptr;
-	if (!userPinnedModel
-			&& prefs.FindString("model", &model) == B_OK && model && model[0]) {
-		_Session()->SetModel(model);
+	std::string lastUsed;
+	if (prefs.FindString("model", &model) == B_OK && model && model[0])
+		lastUsed = model;
+
+	const std::string resolved = config::ResolveModel(
+		std::string(), _Session()->ConfigModel(), lastUsed);
+	if (!resolved.empty() && resolved != _Session()->Model()) {
+		_Session()->SetModel(resolved);
 		_UpdateTitle();
+		if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
 		if (fModelMenu) {
-			// Menu lives in the settings dialog looper — lock it.
-			const bool dlgLocked = fSettings && fSettings->Lock();
+			// Menu is on this window's own menu bar — no lock needed.
 			for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
 				BMenuItem* it = fModelMenu->ItemAt(i);
 				if (it) it->SetMarked(it->Label() && _Session()->Model() == it->Label());
 			}
-			if (dlgLocked) fSettings->Unlock();
 		}
 	}
 }

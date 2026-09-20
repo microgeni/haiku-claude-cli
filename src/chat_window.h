@@ -231,8 +231,7 @@ private:
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
 	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar
 	std::string    fProjectDir;               // app-wide default working dir
-	BMenuField*    fModelField    = nullptr;
-	BPopUpMenu*    fModelMenu     = nullptr;
+	BMenu*         fModelMenu     = nullptr;  // Model (top-level, active tab)
 	SettingsDialog* fSettings      = nullptr;
 
 	// ── Bottom input pane + find bar ───────────────────────────────────────────

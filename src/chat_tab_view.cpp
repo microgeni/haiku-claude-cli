@@ -1603,6 +1603,9 @@ void ChatTabView::UpdateTokenBarPrice()
 	const models::PriceEntry price =
 		models::GetPrice(fSession->Model(), nlohmann::json());
 	fTokenBar->SetPrice(price.input, price.output);
+	// Same hook, same trigger: every caller of this (model pick, tab switch,
+	// session restore) is exactly when the displayed model can change.
+	fTokenBar->SetModel(fSession->Model());
 }
 
 

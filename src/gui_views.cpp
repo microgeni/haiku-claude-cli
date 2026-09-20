@@ -440,6 +440,24 @@ void TokenBar::Draw(BRect updateRect)
 		SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
 	}
 
+	// The model name, drawn unconditionally after any badges. The model is
+	// identity rather than status, so it uses the dimmed text colour and is
+	// never dropped on narrow windows — the session stats yield to it below.
+	if (!fModel.empty()) {
+		// "claude-opus-4-8" reads as "opus-4-8" here: the vendor prefix is
+		// constant across every entry and only costs width.
+		std::string shown = fModel;
+		const std::string prefix = "claude-";
+		if (shown.rfind(prefix, 0) == 0)
+			shown = shown.substr(prefix.size());
+
+		SetHighColor(tint_color(ui_color(B_PANEL_TEXT_COLOR), B_LIGHTEN_1_TINT));
+		MovePenTo(statsLeft, baseline);
+		DrawString(shown.c_str());
+		statsLeft += f.StringWidth(shown.c_str()) + f.StringWidth(sep.c_str());
+		SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+	}
+
 	// Only draw the stats if they fit to the left of the context-window label
 	// without overlapping it (leave an 8px gutter between the two). When the
 	// window is narrow the stats are dropped rather than overdrawing the
@@ -491,6 +509,13 @@ void TokenBar::SetRemote(bool on)
 {
 	if (fRemote == on) return;
 	fRemote = on;
+	Invalidate();
+}
+
+void TokenBar::SetModel(const std::string& id)
+{
+	if (fModel == id) return;
+	fModel = id;
 	Invalidate();
 }
 

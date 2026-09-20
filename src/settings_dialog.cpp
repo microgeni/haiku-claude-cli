@@ -108,11 +108,16 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	BGroupView* modelGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
 	modelGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
 	BLayoutBuilder::Group<>(modelGroup)
-		.Add(modelField)
 		.Add(fMaxTokensCtl)
 		.Add(sysLabel)
 		.Add(sysScroll, 1.0f)
 	.End();
+	// The model picker now lives on the window's menu bar, so modelField is
+	// normally null. Kept as an optional parameter rather than removed so
+	// the dialog stays usable standalone; adding a null view would crash the
+	// layout builder.
+	if (modelField != nullptr)
+		modelGroup->GroupLayout()->AddView((int32)0, modelField);
 	modelBox->AddChild(modelGroup);
 
 	BBox* behaviorBox = new BBox("behaviorbox");

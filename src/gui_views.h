@@ -166,6 +166,12 @@ public:
 	// "📡 REMOTE" badge so the active Telegram bridge is always visible.
 	void	SetRemote(bool on);
 
+	// The model driving this tab's session. Shown at the left of the bar
+	// because the model is per-ChatSession, not per-window: a read-out in
+	// window chrome would claim to describe every tab while only ever
+	// reflecting the front one.
+	void	SetModel(const std::string& id);
+
 private:
 	int    fUsed    = 0;
 	int    fMax     = 200000; // default until first real value arrives
@@ -177,6 +183,7 @@ private:
 	bool   fLudicrous = false; // Tools > Ludicrous Mode state
 	bool   fRemote    = false; // Tools > Remote Control state
 	bool   fPlan      = false; // Tools > Plan Mode state
+	std::string fModel;        // active model for this tab's session
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
