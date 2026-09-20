@@ -111,6 +111,30 @@ std::string ComposeSystem(const std::string& flag_system,
 std::string ResolveWorkingDir(const std::string& session_dir,
                               const std::string& project_dir);
 
+// Resolve the model a NEW session should start on, most specific first.
+// A session that already has a model — one restored from a .session file —
+// does not come through here at all: its own stored model wins outright,
+// exactly as session_dir does in ResolveWorkingDir. Neither does a new tab
+// opened beside an existing one: it inherits the front tab's model, so that
+// picking a model and opening a tab beside it keeps that model. This
+// function decides where a window's FIRST session starts.
+//
+//   1. project_default — the default model for this project (Settings ▸
+//                        This project). Deliberately chosen for the work
+//                        in this window, so it outranks the globals.
+//   2. config_model    — when it differs from kDefaultModel, the user
+//                        pinned a model in config.json or on the command
+//                        line, and that beats a merely remembered one.
+//   3. last_used       — the GUI's saved last-used model (gui_prefs).
+//   4. kDefaultModel   — nothing chosen anywhere.
+//
+// MUST be the only place this precedence is expressed. It was previously
+// spread across the app's startup, the prefs restore and _NewTab, which is
+// how a setting ends up winning on one path and silently losing on another.
+std::string ResolveModel(const std::string& project_default,
+                         const std::string& config_model,
+                         const std::string& last_used);
+
 // The system prompt split into two cache tiers, ordered stable-first.
 //
 // Anthropic's prompt cache matches on an exact prefix: everything up

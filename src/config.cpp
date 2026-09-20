@@ -480,6 +480,32 @@ std::string ResolveWorkingDir(const std::string& session_dir,
 	return trimmed(project_dir);
 }
 
+// See config.h for the precedence and why it lives in exactly one place.
+std::string ResolveModel(const std::string& project_default,
+                         const std::string& config_model,
+                         const std::string& last_used) {
+	auto trimmed = [](const std::string& in) {
+		const size_t first = in.find_first_not_of(" \t\n\r");
+		if (first == std::string::npos) return std::string();
+		const size_t last = in.find_last_not_of(" \t\n\r");
+		return in.substr(first, last - first + 1);
+	};
+
+	const std::string project = trimmed(project_default);
+	if (!project.empty()) return project;
+
+	// Only a config model that differs from the built-in default counts as
+	// a deliberate pin; the default itself means "no opinion" and must not
+	// outrank a remembered choice.
+	const std::string cfg = trimmed(config_model);
+	if (!cfg.empty() && cfg != kDefaultModel) return cfg;
+
+	const std::string last = trimmed(last_used);
+	if (!last.empty()) return last;
+
+	return kDefaultModel;
+}
+
 std::string ComposeSystem(const std::string& flag_system,
                            const std::string& working_dir) {
 	// Single source of truth: the flat prompt is just the tiers joined.
