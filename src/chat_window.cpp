@@ -964,6 +964,31 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				_Session()->SetNotificationsEnabled(fSettings->NotificationsEnabled());
 				_Session()->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
 				_Session()->SetWorkingDir(fSettings->WorkingDir());
+
+				// The project default is per-window and lives on the
+				// project directory itself, so it is written straight to
+				// the attribute rather than into any session or prefs.
+				const std::string projectModel = fSettings->ProjectDefaultModel();
+				if (projectModel != fProjectDefaultModel && !fProjectDir.empty()) {
+					if (config::WriteProjectDefaultModel(fProjectDir, projectModel))
+						fProjectDefaultModel = projectModel;
+				}
+			} else {
+				// Opening: the project section is not covered by the
+				// per-tab SetValues sync, so populate it here. The id list
+				// comes from the Model menu so the two can't disagree.
+				std::vector<std::string> ids;
+				if (fModelMenu) {
+					for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
+						const BMenuItem* item = fModelMenu->ItemAt(i);
+						const char* id = nullptr;
+						if (item && item->Message()
+						    && item->Message()->FindString("model", &id) == B_OK
+						    && id)
+							ids.emplace_back(id);
+					}
+				}
+				fSettings->SetProject(fProjectDir, fProjectDefaultModel, ids);
 			}
 			fSettings->Toggle();
 			fSettings->Unlock();
@@ -1740,7 +1765,7 @@ void ChatWindow::_NewTab()
 		const config::Config cfg = config::Load();
 		session = std::make_unique<ChatSession>(
 			config::ResolveAuth(),
-			config::ResolveModel(std::string(), cfg.model, std::string()),
+			config::ResolveModel(fProjectDefaultModel, cfg.model, std::string()),
 			cfg.max_tokens, cfg.system, fProjectDir);
 	}
 	session->SetProjectDir(fProjectDir);
@@ -1776,6 +1801,11 @@ void ChatWindow::_NewTab()
 void ChatWindow::_SetProjectDir(const std::string& dir)
 {
 	fProjectDir = dir;
+	// The project default model travels with the directory, so it is
+	// re-read here rather than cached anywhere else. Per (b) in the plan it
+	// only seeds NEW sessions: changing the project mid-window does not
+	// retarget the tabs already open.
+	fProjectDefaultModel = config::ReadProjectDefaultModel(fProjectDir);
 
 	if (fProjectDirItem != nullptr) {
 		std::string label = "Project Directory" B_UTF8_ELLIPSIS;

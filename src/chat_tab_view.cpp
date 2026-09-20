@@ -144,6 +144,15 @@ ChatTabView::AdoptSession(std::unique_ptr<ChatSession> session)
 	// valid once that handler belongs to a looper, so both paths are needed.
 	if (fSession && Looper() != nullptr)
 		fSession->SetTarget(BMessenger(this));
+
+	// Seed the token bar from the session it now belongs to. This is the
+	// one point every tab passes through regardless of how it was made —
+	// first tab, New Tab, restore, or moved from another window — so the
+	// bar's model and price are never left showing a blank until the user
+	// happens to pick a model. Invalidate() on a not-yet-attached view is
+	// harmless; it just draws correctly the first time it is shown.
+	if (fSession)
+		UpdateTokenBarPrice();
 }
 
 

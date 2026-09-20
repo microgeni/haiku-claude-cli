@@ -12,6 +12,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __HAIKU__
+#include <cerrno>
+#include <fs_attr.h>       // fs_read_attr / fs_write_attr / fs_remove_attr
+#include <Errors.h>        // B_ENTRY_NOT_FOUND
+#include <TypeConstants.h> // B_STRING_TYPE
+#endif
+
 #include "oauth.h"
 #include "paths.h"
 #include "skills.h"
@@ -504,6 +511,56 @@ std::string ResolveModel(const std::string& project_default,
 	if (!last.empty()) return last;
 
 	return kDefaultModel;
+}
+
+const char* const kProjectDefaultModelAttr = "claude:default_model";
+
+std::string ReadProjectDefaultModel(const std::string& projectDir) {
+#ifdef __HAIKU__
+	if (projectDir.empty()) return {};
+	const int fd = open(projectDir.c_str(), O_RDONLY);
+	if (fd < 0) return {};
+	// Sized for a model id; anything longer is not one and is ignored.
+	char buf[256];
+	const ssize_t n = fs_read_attr(fd, kProjectDefaultModelAttr,
+	                               B_STRING_TYPE, 0, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) return {};
+	buf[n] = '\0';
+	// Stored NUL-terminated (as addattr does), so the string ends at the
+	// first NUL regardless of how many bytes the attribute holds.
+	return std::string(buf);
+#else
+	(void)projectDir;
+	return {};
+#endif
+}
+
+bool WriteProjectDefaultModel(const std::string& projectDir,
+                              const std::string& model) {
+#ifdef __HAIKU__
+	if (projectDir.empty()) return false;
+	const int fd = open(projectDir.c_str(), O_RDONLY);
+	if (fd < 0) return false;
+	bool ok;
+	if (model.empty()) {
+		// Removing a missing attribute is not a failure: the end state is
+		// what was asked for.
+		ok = fs_remove_attr(fd, kProjectDefaultModelAttr) == 0
+		     || errno == B_ENTRY_NOT_FOUND;
+	} else {
+		const ssize_t n = fs_write_attr(fd, kProjectDefaultModelAttr,
+		                                B_STRING_TYPE, 0,
+		                                model.c_str(), model.size() + 1);
+		ok = n == static_cast<ssize_t>(model.size() + 1);
+	}
+	close(fd);
+	return ok;
+#else
+	(void)projectDir;
+	(void)model;
+	return false;
+#endif
 }
 
 std::string ComposeSystem(const std::string& flag_system,

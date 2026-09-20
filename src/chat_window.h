@@ -231,6 +231,10 @@ private:
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
 	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar
 	std::string    fProjectDir;               // app-wide default working dir
+	// Default model for new sessions in this project (ResolveModel tier 1).
+	// Read from the claude:default_model attribute on fProjectDir whenever
+	// the project directory changes; empty means "no project default".
+	std::string    fProjectDefaultModel;
 	BMenu*         fModelMenu     = nullptr;  // Model (top-level, active tab)
 	SettingsDialog* fSettings      = nullptr;
 

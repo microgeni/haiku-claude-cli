@@ -2,17 +2,22 @@
 #define HAIKU_CLAUDE_CLI_SETTINGS_DIALOG_H
 
 #include <string>
+#include <vector>
 
 #include <MenuField.h>
+#include <PopUpMenu.h>
 #include <Slider.h>
+#include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
 #include <Window.h>
 
-// SettingsDialog — a free-floating dialog window for system prompt / model
-// config. Contains the model picker, system-prompt editor, max-tokens field,
-// a notification-delay slider, the working-directory field, and a Close
-// button. Created once (hidden) and shown/hidden on demand; Browse and Close
+// SettingsDialog — a free-floating dialog window for per-session settings
+// plus this window's project defaults. Contains the system-prompt editor,
+// max-tokens field, a notification-delay slider, the working-directory
+// field, the project's root and default model, and a Close button. The
+// per-session model picker is NOT here: it lives on the window's menu bar.
+// Created once (hidden) and shown/hidden on demand; Browse and Close
 // actions are forwarded to the parent window (via gui::MSG_BROWSE_WORKDIR /
 // gui::MSG_SETTINGS) so the existing ChatWindow handlers stay shared.
 //
@@ -37,6 +42,16 @@ public:
 	int         NotifyMinSeconds() const;
 	std::string WorkingDir() const;
 
+	// "This project" section. Unlike everything above, these are per-window
+	// (a window is one project), so the owner pushes them when the dialog
+	// opens rather than on every tab switch. `models` is the id list the
+	// owner's Model menu currently holds, so the two never disagree.
+	// An empty defaultModel means "none": new sessions fall through to the
+	// config / last-used tiers of config::ResolveModel.
+	void	SetProject(const std::string& root, const std::string& defaultModel,
+	                   const std::vector<std::string>& models);
+	std::string ProjectDefaultModel() const;
+
 	bool	IsOpen() const { return fOpen; }
 	void	Toggle();
 
@@ -54,6 +69,9 @@ private:
 	BTextControl* fMaxTokensCtl   = nullptr;
 	BSlider*      fNotifyDelay    = nullptr;
 	BTextControl* fWorkingDirCtl  = nullptr;
+	BStringView*  fProjectRootView   = nullptr; // This project: root path
+	BPopUpMenu*   fProjectModelMenu  = nullptr; // This project: default model
+	BMenuField*   fProjectModelField = nullptr;
 	bool          fOpen           = false;
 };
 

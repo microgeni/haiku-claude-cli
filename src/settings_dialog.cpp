@@ -7,6 +7,7 @@
 #include <Button.h>
 #include <GroupView.h>
 #include <LayoutBuilder.h>
+#include <MenuItem.h>
 #include <ScrollView.h>
 #include <StringView.h>
 
@@ -103,8 +104,10 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 
 	// Group the controls into labelled BBoxes, mirroring Genio's ConfigWindow
 	// idiom (MakeViewFor wraps each settings group in a BBox with a label).
+	// Sections follow docs/TABS_PLAN.md §6.2: what is per-session versus
+	// per-project is the thing the labels have to make unmistakable.
 	BBox* modelBox = new BBox("modelbox");
-	modelBox->SetLabel("Model");
+	modelBox->SetLabel("This session");
 	BGroupView* modelGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
 	modelGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
 	BLayoutBuilder::Group<>(modelGroup)
@@ -119,6 +122,33 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	if (modelField != nullptr)
 		modelGroup->GroupLayout()->AddView((int32)0, modelField);
 	modelBox->AddChild(modelGroup);
+
+	// This project: the root directory (read-only here — it is changed via
+	// File ▸ Project Directory…) and the default model new sessions in
+	// this window start on. The popup is filled by SetProject() from the
+	// owner's live model list; only the "none" entry is fixed.
+	BBox* projectBox = new BBox("projectbox");
+	projectBox->SetLabel("This project");
+	fProjectRootView = new BStringView("projectroot", "");
+	fProjectRootView->SetAlignment(B_ALIGN_LEFT);
+	fProjectRootView->SetTruncation(B_TRUNCATE_MIDDLE);
+	fProjectModelMenu  = new BPopUpMenu("(none)");
+	fProjectModelMenu->SetRadioMode(true);
+	fProjectModelField = new BMenuField("projectmodel", "Default model:",
+	                                    fProjectModelMenu);
+	fProjectModelField->SetToolTip("Model that new sessions in this project "
+	                               "start on. Sessions opened afterwards "
+	                               "inherit from the tab in front, so this "
+	                               "only seeds the first one.\n"
+	                               "(none) falls back to config.json or the "
+	                               "last-used model.");
+	BGroupView* projectGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
+	projectGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
+	BLayoutBuilder::Group<>(projectGroup)
+		.Add(fProjectRootView)
+		.Add(fProjectModelField)
+	.End();
+	projectBox->AddChild(projectGroup);
 
 	BBox* behaviorBox = new BBox("behaviorbox");
 	behaviorBox->SetLabel("Behavior");
@@ -137,6 +167,7 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.SetInsets(B_USE_WINDOW_SPACING)
 		.Add(modelBox, 1.0f)
+		.Add(projectBox, 0.0f)
 		.Add(behaviorBox, 0.0f)
 		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
 			.AddGlue()
@@ -195,6 +226,60 @@ std::string SettingsDialog::WorkingDir() const
 	if (!fWorkingDirCtl) return {};
 	const char* t = fWorkingDirCtl->Text();
 	return t ? std::string(t) : std::string();
+}
+
+namespace {
+// Label of the popup entry that means "no project default". Model ids are
+// used verbatim as labels for the rest, so reading back is label == id.
+const char* const kNoDefaultLabel = "(none)";
+}
+
+void SettingsDialog::SetProject(const std::string& root,
+                                const std::string& defaultModel,
+                                const std::vector<std::string>& models)
+{
+	if (fProjectRootView) {
+		fProjectRootView->SetText(root.empty()
+			? "No project directory set (File \xE2\x96\xB8 Project Directory\xE2\x80\xA6)"
+			: root.c_str());
+	}
+	if (!fProjectModelMenu) return;
+
+	// Rebuild from scratch each time: the owner's list may have been
+	// replaced by the live fetch since the dialog was last opened.
+	fProjectModelMenu->RemoveItems(0, fProjectModelMenu->CountItems(), true);
+
+	BMenuItem* none = new BMenuItem(kNoDefaultLabel, nullptr);
+	fProjectModelMenu->AddItem(none);
+	fProjectModelMenu->AddSeparatorItem();
+
+	bool found = false;
+	for (const std::string& id : models) {
+		BMenuItem* item = new BMenuItem(id.c_str(), nullptr);
+		if (id == defaultModel) { item->SetMarked(true); found = true; }
+		fProjectModelMenu->AddItem(item);
+	}
+	// A stored default that the live list no longer offers is still the
+	// user's choice: show it rather than silently reporting "(none)".
+	if (!found && !defaultModel.empty()) {
+		BMenuItem* item = new BMenuItem(defaultModel.c_str(), nullptr);
+		item->SetMarked(true);
+		fProjectModelMenu->AddItem(item, 2);
+		found = true;
+	}
+	if (!found) none->SetMarked(true);
+
+	// Without a project directory there is nowhere to store the choice.
+	if (fProjectModelField) fProjectModelField->SetEnabled(!root.empty());
+}
+
+std::string SettingsDialog::ProjectDefaultModel() const
+{
+	if (!fProjectModelMenu) return {};
+	const BMenuItem* marked = fProjectModelMenu->FindMarked();
+	if (!marked || !marked->Label()) return {};
+	const std::string label = marked->Label();
+	return label == kNoDefaultLabel ? std::string() : label;
 }
 
 void SettingsDialog::Toggle()

@@ -135,6 +135,17 @@ std::string ResolveModel(const std::string& project_default,
                          const std::string& config_model,
                          const std::string& last_used);
 
+// The per-project default model — tier 1 of ResolveModel — is stored as a
+// BFS attribute on the project root directory rather than in the app's
+// prefs (docs/TABS_PLAN.md §12.2). It follows the directory, needs no prefs
+// migration, and stays out of the repository: a model preference is the
+// user's, not the project's. Both are no-ops off Haiku, where the GUI does
+// not build anyway. Writing an empty model removes the attribute.
+extern const char* const kProjectDefaultModelAttr;
+std::string ReadProjectDefaultModel(const std::string& projectDir);
+bool        WriteProjectDefaultModel(const std::string& projectDir,
+                                     const std::string& model);
+
 // The system prompt split into two cache tiers, ordered stable-first.
 //
 // Anthropic's prompt cache matches on an exact prefix: everything up
