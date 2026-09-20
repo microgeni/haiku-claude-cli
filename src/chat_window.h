@@ -43,7 +43,7 @@
 
 class BFilePanel;
 class BSplitView;
-class SessionWindow;
+class ProjectTreeView;
 
 namespace telegram { class RemoteControl; }
 
@@ -211,8 +211,9 @@ private:
 	void _OnTabTurnDone(const BMessage* msg); // MSG_TAB_TURN_DONE
 
 	// ── Session sidebar ────────────────────────────────────────────────────────
-	void _ToggleSessionList();          // show/hide the left session panel
-	void _RefreshSessionList();         // repopulate from session::List()
+	void _ToggleSessionList();          // collapse/expand the project sidebar
+	void _RefreshSessionList();         // rebuild the tree from session::List()
+	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
 	void _LoadSelectedSession();        // load the highlighted session
 	void _DeleteSelectedSession();      // delete the highlighted session (confirm)
 	void _RenameSelectedSession();      // rename the highlighted session (prompt)
@@ -242,10 +243,11 @@ private:
 
 	// ── Font zoom ──────────────────────────────────────────────────────────────
 
-	// ── Session window (separate floating window) ────────────────────────────
-	SessionWindow* fSessionWindow = nullptr;  // standalone session list (lazy)
-	BListView*     fSessionList   = nullptr;  // list inside fSessionWindow
-	BSplitView*    fSplit         = nullptr;  // (unused; chat has no sidebar now)
+	// ── Project sidebar (docked left, Genio-style tree) ──────────────────────
+	ProjectTreeView* fTree        = nullptr;  // conversations (Files later)
+	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
+	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
+	BMenuItem*     fSidebarItem   = nullptr;  // View > Project Sidebar (checkmark)
 	ClaudeTabView* fTabView       = nullptr;  // hosts the session tab(s)
 
 	// The front tab. Resolved through the tab view every time rather than

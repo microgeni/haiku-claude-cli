@@ -50,6 +50,7 @@ static const char* kAttrModel    = "claude:model";
 static const char* kAttrTurns    = "claude:turns";
 static const char* kAttrCreated  = "claude:created";
 static const char* kAttrModified = "claude:modified";
+static const char* kAttrProject  = "claude:project";
 
 // Build a filesystem-safe slug from the first few words of `title`.
 std::string MakeSlug(const std::string& title)
@@ -166,6 +167,16 @@ std::string Save(const std::string& existingPath,
 	const std::string dir = paths::SessionsDir();
 	paths::MkdirP(dir);
 
+	// Make sure the attribute indexes exist before the first file that
+	// would use them. EnsureIndexes() had no caller until now, so the
+	// "indexed" promise on these attributes was never actually kept; a
+	// once-per-process guard keeps it from costing a syscall per save.
+	static bool indexesEnsured = false;
+	if (!indexesEnsured) {
+		EnsureIndexes();
+		indexesEnsured = true;
+	}
+
 	// Determine file path — reuse existing or create new.
 	std::string filePath = existingPath;
 	time_t now = std::time(nullptr);
@@ -195,6 +206,7 @@ std::string Save(const std::string& existingPath,
 	// from "absent in an older file" (FindString fails on absent).
 	envelope.AddString("system_prompt", settings.systemPrompt.c_str());
 	envelope.AddString("working_dir",   settings.workingDir.c_str());
+	envelope.AddString("project_dir",   settings.projectDir.c_str());
 	envelope.AddInt32 ("max_tokens",    static_cast<int32_t>(settings.maxTokens));
 
 	if (envelope.Flatten(&file) != B_OK) {
@@ -212,6 +224,12 @@ std::string Save(const std::string& existingPath,
 		WriteStrAttr (node, kAttrModel,    model);
 		WriteInt32Attr(node, kAttrTurns,   static_cast<int32_t>(turns));
 		WriteInt64Attr(node, kAttrModified, static_cast<int64_t>(now));
+
+		// The owning project, for the per-project session browser. Only
+		// written when known: a save from a window with no project must
+		// not strip the project a session was already filed under.
+		if (!settings.projectDir.empty())
+			WriteStrAttr(node, kAttrProject, settings.projectDir);
 
 		// Only write created time on new files.
 		if (existingPath.empty())
@@ -276,6 +294,7 @@ bool LoadSettings(const std::string& path, SessionSettings& out)
 	if (envelope.FindString("model", &s) == B_OK && s)         out.model        = s;
 	if (envelope.FindString("system_prompt", &s) == B_OK && s) out.systemPrompt = s;
 	if (envelope.FindString("working_dir", &s) == B_OK && s)   out.workingDir   = s;
+	if (envelope.FindString("project_dir", &s) == B_OK && s)   out.projectDir   = s;
 	int32 mt = 0;
 	if (envelope.FindInt32("max_tokens", &mt) == B_OK)         out.maxTokens    = mt;
 	return true;
@@ -315,6 +334,7 @@ std::vector<SessionInfo> List()
 		info.path     = entryPath.Path();
 		info.title    = ReadStrAttr (node, kAttrTitle);
 		info.model    = ReadStrAttr (node, kAttrModel);
+		info.project  = ReadStrAttr (node, kAttrProject);
 		info.turns    = ReadInt32Attr(node, kAttrTurns);
 		info.created  = static_cast<time_t>(ReadInt64Attr(node, kAttrCreated));
 		info.modified = static_cast<time_t>(ReadInt64Attr(node, kAttrModified));
@@ -355,6 +375,7 @@ void EnsureIndexes()
 
 	mkidx(kAttrTitle,    B_STRING_TYPE);
 	mkidx(kAttrModel,    B_STRING_TYPE);
+	mkidx(kAttrProject,  B_STRING_TYPE);
 	mkidx(kAttrTurns,    B_INT32_TYPE);
 	mkidx(kAttrCreated,  B_INT64_TYPE);
 	mkidx(kAttrModified, B_INT64_TYPE);

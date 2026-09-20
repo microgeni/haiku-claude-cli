@@ -40,6 +40,8 @@ struct SessionInfo {
 	std::string path;      // absolute path to the .session file
 	std::string title;     // claude:title
 	std::string model;     // claude:model
+	std::string project;   // claude:project — root of the owning project;
+	                       // "" for sessions saved before projects existed
 	int32_t     turns    = 0;
 	time_t      created  = 0;
 	time_t      modified = 0;
@@ -47,11 +49,14 @@ struct SessionInfo {
 
 // Per-session settings restored when a session is loaded. Stored in the
 // file body (BMessage envelope), not as BFS attributes, since the system
-// prompt and working dir can be long and don't need indexing.
+// prompt and working dir can be long and don't need indexing. projectDir
+// is the exception: it is ALSO written as the indexed claude:project
+// attribute, because the session browser filters on it.
 struct SessionSettings {
 	std::string model;
 	std::string systemPrompt;
 	std::string workingDir;
+	std::string projectDir;
 	int         maxTokens = 0;   // 0 = unset (caller keeps its default)
 };
 

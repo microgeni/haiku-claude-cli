@@ -58,8 +58,10 @@
 #include <OS.h>
 #include <Roster.h>
 #include <ScrollBar.h>
+#include <ScrollView.h>
 #include <SeparatorView.h>
 #include <Slider.h>
+#include <SplitView.h>
 #include <SpaceLayoutItem.h>
 #include <TextView.h>
 #include <Window.h>
@@ -90,6 +92,7 @@
 #include "transcript_export.h"
 #include "gui_widgets.h"
 #include "gui_scale.h"
+#include "project_tree.h"
 #include "gui_colors.h"
 #include "diagnostics.h"
 #include "image_util.h"
@@ -107,7 +110,7 @@ namespace {
 float gui_scale() { return gui::Scale(); }
 float ScalePx(float px) { return gui::ScalePx(px); }
 
-// ChoiceModal, SessionItem, RenameModal, SessionListView, and NotifySlider
+// ChoiceModal, RenameModal, and NotifySlider
 // moved to gui_widgets.{h,cpp} — self-contained helper widgets that talk to
 // the window only via gui::MSG_* codes. Included through chat_window.h.
 
@@ -605,8 +608,12 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_TOGGLE_TAB_BAR));
 	viewMenu->AddItem(fTabBarItem);
 	viewMenu->AddSeparatorItem();
-	viewMenu->AddItem(new BMenuItem("Sessions",
-		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B'));
+	// The docked project tree (conversations now, files later). Marked
+	// while shown; _ToggleSessionList keeps the mark and the split in step.
+	fSidebarItem = new BMenuItem("Project Sidebar",
+		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
+	fSidebarItem->SetMarked(true);
+	viewMenu->AddItem(fSidebarItem);
 	fInputItem = new BMenuItem("Input",
 		new BMessage(gui::MSG_TOGGLE_INPUT), 'I');
 	fInputItem->SetMarked(true);   // input bar is shown by default
@@ -735,10 +742,30 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	                               _Session()->NotifyMinSeconds(),
 	                               _Session()->WorkingDir());
 
+	// ── Project sidebar + tabs, side by side ─────────────────────────────────
+	// The tree is the Genio-style project panel: this window's saved
+	// conversations (and later its files). It is split item 0 so it can be
+	// collapsed rather than hidden — collapsing keeps the layout honest,
+	// and the splitter is zeroed while collapsed so no gutter is left
+	// behind (the defect that got the previous sidebar floated out).
+	fTree = new ProjectTreeView(this);
+	BScrollView* treeScroll = new BScrollView("treescroll", fTree,
+		0, false, true, B_NO_BORDER);
+
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 		.Add(fMenuBar, 0.0f)
-		.Add(fTabView, 1.0f)
+		.AddSplit(B_HORIZONTAL, 0.0f)
+			.GetSplitView(&fSplit)
+			.Add(treeScroll, 0.22f)
+			.Add(fTabView, 1.0f)
+		.End()
 	.End();
+	fSplit->SetCollapsible(0, true);
+	fSplit->SetCollapsible(1, false);
+	// Remember the native splitter width so a collapsed sidebar (splitter
+	// zeroed, no gutter) can be restored to exactly the system look.
+	fSplitterSize = fSplit->SplitterSize();
+	_RefreshSessionList();
 
 	// ── Window minimum size ─────────────────────────────────────────────────
 	// A BSplitView (and a layout group holding a manually-resized child) will
@@ -1126,7 +1153,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_SESSION_NEW:
-		if (_Tab() != nullptr) _Tab()->NewChat();
+		// The browser's New button. Pre-tabs this wiped the front tab's
+		// conversation to start over in place; with tabs, "new" means a
+		// new tab, the same as File ▸ New Tab. The window is the project,
+		// so the tab lands in the same project the browser is showing.
+		_NewTab();
 		_RefreshSessionList();
 		break;
 
@@ -1431,14 +1462,7 @@ bool ChatWindow::QuitRequested()
 		fSettings->Quit();
 	fSettings = nullptr;
 
-	// Tear down the standalone session window (its QuitRequested vetoes a
-	// user close to stay toggleable, so quit it explicitly here). Detach the
-	// list pointer first — it lives inside that window and is freed with it.
-	if (fSessionWindow && fSessionWindow->Lock()) {
-		fSessionList = nullptr;
-		fSessionWindow->Quit();     // unlocks + destroys
-		fSessionWindow = nullptr;
-	}
+	// The project tree is an ordinary child view, freed with the window.
 
 	return true;
 }
@@ -1505,7 +1529,14 @@ void ChatWindow::_RefreshSkillMenu()
 
 void ChatWindow::_UpdateTitle()
 {
-	SetTitle("Claude");
+	// The window is the project, so the title is where "which project am
+	// I in" gets answered — the job the retired per-tab accent colour was
+	// going to do. Plain "Claude" when no project has been chosen yet.
+	const std::string leaf = paths::Leaf(fProjectDir);
+	if (leaf.empty())
+		SetTitle("Claude");
+	else
+		SetTitle(("Claude: " + leaf).c_str());
 }
 
 
@@ -1637,6 +1668,10 @@ void ChatWindow::_SyncChromeToSession()
 	if (fTabView != nullptr)
 		fTabView->RefreshTabLabels();
 
+	// The tree marks which conversations are open and which is in front;
+	// this is the cheap re-mark, not a rescan of the session store.
+	_SyncTreeOpenState();
+
 	// Re-assert the app-wide default on whichever session is in front. One
 	// tab today; in phase 3 this is what gives a newly created or switched-to
 	// tab the project directory without the window having to remember to.
@@ -1696,10 +1731,10 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 	if (learn)
 		_RefreshSkillMenu();
 
-	// Keep the session browser current if it is open (title/turn count may
-	// have changed, or this may be a brand-new session file).
-	if (fSessionWindow && !fSessionWindow->IsHidden())
-		_RefreshSessionList();
+	// Keep the project tree current: the title or turn count may have
+	// changed, or this may be a brand-new session file that should now
+	// appear under Today.
+	_RefreshSessionList();
 
 	// Desktop notification — fire for longer turns so the user knows the
 	// result is ready even while focused elsewhere. Short, tool-free turns
@@ -1809,20 +1844,30 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 
 	if (fProjectDirItem != nullptr) {
 		std::string label = "Project Directory" B_UTF8_ELLIPSIS;
-		if (!fProjectDir.empty()) {
-			// Show the trailing component; the full path is often too wide
-			// for a menu and the leaf is what identifies the project.
-			const size_t slash = fProjectDir.find_last_of('/');
-			const std::string leaf = (slash == std::string::npos)
-				? fProjectDir : fProjectDir.substr(slash + 1);
-			if (!leaf.empty())
-				label += "  (" + leaf + ")";
-		}
+		// Show the trailing component; the full path is often too wide
+		// for a menu and the leaf is what identifies the project.
+		const std::string leaf = paths::Leaf(fProjectDir);
+		if (!leaf.empty())
+			label += "  (" + leaf + ")";
 		fProjectDirItem->SetLabel(label.c_str());
 	}
+	_UpdateTitle();
 
-	if (ChatSession* session = _Session())
+	// A window is one project, so every tab in it follows — not just the
+	// one in front. A background tab that auto-saves after this must file
+	// its session under the new project, not the old one.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab != nullptr && tab->Session() != nullptr)
+				tab->Session()->SetProjectDir(fProjectDir);
+		}
+	} else if (ChatSession* session = _Session()) {
 		session->SetProjectDir(fProjectDir);
+	}
+
+	// The session browser is per-project, so its contents follow this.
+	_RefreshSessionList();
 }
 
 

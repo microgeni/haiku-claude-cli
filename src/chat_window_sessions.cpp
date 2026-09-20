@@ -1,114 +1,133 @@
-// chat_window_sessions.cpp — ChatWindow's session-sidebar methods
-// (toggle / refresh / load / delete / rename), split out of chat_window.cpp
+// chat_window_sessions.cpp — ChatWindow's project-sidebar methods
+// (toggle / refresh / open / delete / rename), split out of chat_window.cpp
 // for navigability. These implement ChatWindow:: members declared in
 // chat_window.h and share the class's private state like any other method.
+//
+// The sidebar is a ProjectTreeView docked in fSplit (item 0). It is an
+// ordinary child of this window, so — unlike the floating SessionWindow it
+// replaced — none of this needs to lock another looper.
 
 #include "chat_window.h"
 
+#include <set>
 #include <string>
 #include <vector>
 
 #include <Alert.h>
-#include <Autolock.h>
-#include <ListView.h>
-#include <ScrollView.h>
 #include <SplitView.h>
 
-#include "gui_widgets.h"     // SessionItem, RenameModal, SessionListView,
-                             // SessionWindow
+#include "gui_widgets.h"     // RenameModal
+#include "paths.h"
+#include "project_tree.h"
 #include "session_store.h"
 
 // ---------------------------------------------------------------------------
-// Session window
+// Sidebar visibility
 // ---------------------------------------------------------------------------
 
-// View ▸ Sessions: create the floating session window on first use, then
-// toggle its visibility. The list is repopulated each time it is revealed so
-// it reflects sessions saved since it was last shown.
+// View ▸ Project Sidebar (Cmd-B). Collapses split item 0 rather than hiding
+// the view, so the layout stays consistent; the splitter is zeroed while
+// collapsed so nothing is left behind on the left edge.
 void ChatWindow::_ToggleSessionList()
 {
-	if (!fSessionWindow) {
-		// Lazily build the standalone window. It targets this ChatWindow, so
-		// the New/Open/Rename/Delete messages land in this handler and reuse
-		// the existing _Load/_Delete/_RenameSelectedSession logic. Its list
-		// becomes fSessionList (the sidebar's old member).
-		fSessionWindow = new SessionWindow(this, this);
-		fSessionList   = fSessionWindow->List();
-	}
-
-	if (fSessionWindow->IsHidden()) {
-		_RefreshSessionList();
-		fSessionWindow->ShowNear(this);
-	} else {
-		fSessionWindow->Hide();
-	}
+	if (fSplit == nullptr) return;
+	const bool show = fSplit->IsItemCollapsed(0);
+	fSplit->SetItemCollapsed(0, !show);
+	fSplit->SetSplitterSize(show ? fSplitterSize : 0.0f);
+	if (fSidebarItem != nullptr) fSidebarItem->SetMarked(show);
+	if (show) _RefreshSessionList();
+	_SaveGuiPrefs();
 }
 
-// Repopulate the list from the BFS session store, newest first. Marks the
-// row matching the currently-open session (_Session()->SessionPath()) as selected. Safe
-// to call before the window has ever been opened (no-op when fSessionList is
-// still null).
+// ---------------------------------------------------------------------------
+// Tree contents
+// ---------------------------------------------------------------------------
+
+// Rebuild the tree from the BFS session store. This is a per-project
+// browser (a window is one project): a session is shown if it belongs to
+// this project, or if it predates projects and so belongs to none yet —
+// hiding those would strand every conversation from before the attribute
+// existed. Opening one here and letting it auto-save files it under this
+// project, so the legacy set migrates itself as it is used. A window with
+// no project set has nothing to filter by and shows everything.
 void ChatWindow::_RefreshSessionList()
 {
-	if (!fSessionList) return;
+	if (fTree == nullptr) return;
 
-	// The list lives in the SessionWindow's looper; lock it while we mutate
-	// its items from this (the ChatWindow) thread.
-	BAutolock listLock(fSessionList->Looper());
-
-	// Clear existing items.
-	for (int32 i = fSessionList->CountItems() - 1; i >= 0; --i)
-		delete fSessionList->RemoveItem(i);
-
-	const std::vector<session::SessionInfo> sessions = session::List();
-	int32 selectIdx = -1;
-	for (size_t i = 0; i < sessions.size(); ++i) {
-		const session::SessionInfo& s = sessions[i];
-		std::string label = s.title.empty() ? "(untitled)" : s.title;
-		if (s.turns > 0) label += "  (" + std::to_string(s.turns) + ")";
-		fSessionList->AddItem(new SessionItem(label, s.path,
-			s.title.empty() ? "" : s.title));
-		if (!_Session()->SessionPath().empty() && s.path == _Session()->SessionPath())
-			selectIdx = static_cast<int32>(i);
+	std::vector<session::SessionInfo> shown;
+	for (const session::SessionInfo& s : session::List()) {
+		if (!fProjectDir.empty() && !s.project.empty()
+		    && s.project != fProjectDir)
+			continue;
+		shown.push_back(s);
 	}
-	if (selectIdx >= 0) fSessionList->Select(selectIdx);
+
+	fTree->SetProjectName(paths::Leaf(fProjectDir));
+	fTree->SetSessions(shown);
+	_SyncTreeOpenState();
 }
+
+// Re-mark which conversations are open in a tab and which is in front.
+// Called on every tab switch; it touches no files.
+void ChatWindow::_SyncTreeOpenState()
+{
+	if (fTree == nullptr) return;
+	std::set<std::string> open;
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab && tab->Session() && !tab->Session()->SessionPath().empty())
+				open.insert(tab->Session()->SessionPath());
+		}
+	}
+	const std::string front = (_Session() != nullptr)
+		? _Session()->SessionPath() : std::string();
+	fTree->SetOpenSessions(open, front);
+}
+
+// ---------------------------------------------------------------------------
+// Open / delete / rename
+// ---------------------------------------------------------------------------
 
 void ChatWindow::_LoadSelectedSession()
 {
-	if (!fSessionList) return;
-	BAutolock listLock(fSessionList->Looper());
-	// Loading is a single-session action. If several rows are selected
-	// (multi-select for bulk delete), don't guess — require exactly one.
-	if (fSessionList->CountItems() == 0) return;
-	int32 selCount = 0;
-	int32 only     = -1;
-	for (int32 i = 0; i < fSessionList->CountItems(); ++i) {
-		if (fSessionList->IsItemSelected(i)) { ++selCount; only = i; }
+	if (fTree == nullptr) return;
+	std::string path, title;
+	// Opening is a single-session action. With several rows selected
+	// (multi-select for Delete), don't guess — require exactly one.
+	if (!fTree->SelectedSession(path, title)) return;
+
+	// Open lands in a tab; it never overwrites the conversation in front.
+	// In order: a tab already showing this session just comes forward; a
+	// pristine front tab (nothing typed, nothing saved) is reused rather
+	// than left as an orphan; otherwise a new tab is opened for it.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab && tab->Session() && tab->Session()->SessionPath() == path) {
+				fTabView->SelectTabAt(i);
+				return;
+			}
+		}
 	}
-	if (selCount != 1) return;
-	SessionItem* item = dynamic_cast<SessionItem*>(fSessionList->ItemAt(only));
-	if (!item) return;
+	ChatTabView* front = _Tab();
+	const bool frontIsPristine = front != nullptr && front->Session() != nullptr
+		&& front->Session()->SessionPath().empty()
+		&& front->Session()->Messages().empty();
+	if (!frontIsPristine) {
+		_NewTab();
+		front = _Tab();
+	}
 	// LoadSession replays the conversation into the tab's transcript and
 	// sets the session path; the tab posts MSG_TAB_STATE so this window
 	// resyncs its title, settings dialog and model checkmark.
-	if (_Tab() != nullptr) _Tab()->LoadSession(item->Path());
+	if (front != nullptr) front->LoadSession(path);
 }
 
 void ChatWindow::_DeleteSelectedSession()
 {
-	if (!fSessionList) return;
-
-	// Collect the paths of every selected row (multi-select).
-	std::vector<std::string> paths;
-	{
-		BAutolock listLock(fSessionList->Looper());
-		for (int32 i = 0; i < fSessionList->CountItems(); ++i) {
-			if (!fSessionList->IsItemSelected(i)) continue;
-			SessionItem* item = dynamic_cast<SessionItem*>(fSessionList->ItemAt(i));
-			if (item) paths.push_back(item->Path());
-		}
-	}
+	if (fTree == nullptr) return;
+	const std::vector<std::string> paths = fTree->SelectedPaths();
 	if (paths.empty()) return;
 
 	// Confirm, with the count when more than one is selected.
@@ -122,10 +141,18 @@ void ChatWindow::_DeleteSelectedSession()
 	if (confirm->Go() != 1) return;   // 0 = Cancel
 
 	for (const std::string& path : paths) {
-		if (session::Delete(path)) {
-			// If we deleted the open session, detach so the next save
-			// makes a fresh file rather than recreating the deleted one.
-			if (_Session()->SessionPath() == path) _Session()->SetSessionPath("");
+		if (!session::Delete(path)) continue;
+		// A deleted session may be open in ANY tab, not only the front
+		// one. Detach each so the next save makes a fresh file rather
+		// than resurrecting the one just deleted.
+		if (fTabView != nullptr) {
+			for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+				ChatTabView* tab = fTabView->TabAt(i);
+				if (tab && tab->Session() && tab->Session()->SessionPath() == path)
+					tab->Session()->SetSessionPath("");
+			}
+		} else if (_Session() && _Session()->SessionPath() == path) {
+			_Session()->SetSessionPath("");
 		}
 	}
 	_RefreshSessionList();
@@ -133,21 +160,10 @@ void ChatWindow::_DeleteSelectedSession()
 
 void ChatWindow::_RenameSelectedSession()
 {
-	if (!fSessionList) return;
-	// Rename is a single-row action — require exactly one selection.
-	int32 selCount = 0, only = -1;
+	if (fTree == nullptr) return;
 	std::string itemPath, current;
-	{
-		BAutolock listLock(fSessionList->Looper());
-		for (int32 i = 0; i < fSessionList->CountItems(); ++i)
-			if (fSessionList->IsItemSelected(i)) { ++selCount; only = i; }
-		if (selCount != 1) return;
-
-		SessionItem* item = dynamic_cast<SessionItem*>(fSessionList->ItemAt(only));
-		if (!item) return;
-		itemPath = item->Path();
-		current  = item->Title();
-	}
+	// Rename is a single-row action — require exactly one selection.
+	if (!fTree->SelectedSession(itemPath, current)) return;
 
 	RenameModal* modal = new RenameModal(current);
 	const std::string entered = modal->Go();   // self-quits
@@ -161,11 +177,17 @@ void ChatWindow::_RenameSelectedSession()
 	if (name.empty() || name == current) return;
 
 	if (session::Rename(itemPath, name)) {
-		// If we renamed the currently-open session, keep _Session()->Topic() in
-		// sync so the next auto-save doesn't overwrite the new title.
-		if (itemPath == _Session()->SessionPath()) _Session()->SetTopic(name);
+		// If the renamed session is open in a tab, keep that session's
+		// topic in sync so its next auto-save doesn't overwrite the new
+		// title — and the tab label follows via RefreshTabLabels.
+		if (fTabView != nullptr) {
+			for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+				ChatTabView* tab = fTabView->TabAt(i);
+				if (tab && tab->Session() && tab->Session()->SessionPath() == itemPath)
+					tab->Session()->SetTopic(name);
+			}
+			fTabView->RefreshTabLabels();
+		}
 		_RefreshSessionList();
 	}
 }
-
-// ---------------------------------------------------------------------------

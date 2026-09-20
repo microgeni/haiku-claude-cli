@@ -84,6 +84,7 @@ ChatSession::Settings() const
 	s.model        = fModel;
 	s.systemPrompt = fSystemPrompt;
 	s.workingDir   = fWorkingDir;
+	s.projectDir   = fProjectDir;
 	s.maxTokens    = fMaxTokens;
 	return s;
 }

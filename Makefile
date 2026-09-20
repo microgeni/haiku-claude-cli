@@ -120,6 +120,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/tool_bar.cpp          \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
+    $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/chat_window.cpp       \
@@ -253,6 +254,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_sink.cpp          \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
+    $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \

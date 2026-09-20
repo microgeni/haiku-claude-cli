@@ -33,6 +33,10 @@ std::string UserMemoryPath();          // <ConfigDir>/CLAUDE.md
 // An empty root reproduces the cwd-relative behaviour exactly.
 std::string ProjectMemoryPath();       // ./CLAUDE.md (cwd-relative)
 std::string ProjectMemoryPath(const std::string& root);
+// The trailing component of a directory path — what identifies a project
+// in a title, menu or tree, where the full path is too wide. Tolerates a
+// trailing slash; empty in, empty out.
+std::string Leaf(const std::string& dir);
 std::string SessionsDir();             // <ConfigDir>/sessions  (GUI)
 std::string GuiPrefsPath();            // <ConfigDir>/gui_prefs.msg  (GUI)
 std::string GuiHistoryPath();          // <ConfigDir>/gui_history    (GUI prompt history)

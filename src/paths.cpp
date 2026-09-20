@@ -47,6 +47,12 @@ std::string ProjectMemoryPath(const std::string& root) {
 		base.pop_back();
 	return base + "/CLAUDE.md";
 }
+std::string Leaf(const std::string& dir) {
+	std::string d = dir;
+	while (d.size() > 1 && d.back() == '/') d.pop_back();
+	const size_t slash = d.find_last_of('/');
+	return (slash == std::string::npos) ? d : d.substr(slash + 1);
+}
 std::string SessionsDir()       { return ConfigDir() + "/sessions"; }
 std::string GuiPrefsPath()      { return ConfigDir() + "/gui_prefs.msg"; }
 std::string GuiHistoryPath()    { return ConfigDir() + "/gui_history"; }

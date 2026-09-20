@@ -77,13 +77,21 @@ void ChatWindow::_LoadGuiPrefs()
 		_Tab()->SetZoomFactor(zoom);
 	}
 
-	// Restore the splitter weight of the sidebar relative to the chat.
+	// Restore the splitter weight of the sidebar relative to the chat, and
+	// whether it was collapsed. Default is shown: the tree is the primary
+	// way into the project's conversations.
 	if (fSplit) {
 		float sidebarWeight = 0.0f;
 		if (prefs.FindFloat("sidebar_weight", &sidebarWeight) == B_OK
 				&& sidebarWeight > 0.0f && sidebarWeight < 5.0f)
 			fSplit->SetItemWeight((int32)0, sidebarWeight, false);
 		fSplit->SetItemWeight((int32)1, 1.0f, true);
+
+		bool shown = true;
+		prefs.FindBool("sidebar_shown", &shown);
+		fSplit->SetItemCollapsed(0, !shown);
+		fSplit->SetSplitterSize(shown ? fSplitterSize : 0.0f);
+		if (fSidebarItem != nullptr) fSidebarItem->SetMarked(shown);
 	}
 
 	// Restore the splitter weight of the chat relative to the input pane.
@@ -163,9 +171,10 @@ void ChatWindow::_SaveGuiPrefs()
 				prefs.AddString("open_tab", path.c_str());
 		}
 	}
-	// Splitter weight (relative width of the sidebar).
+	// Splitter weight (relative width of the sidebar) and its visibility.
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
+		prefs.AddBool ("sidebar_shown",  !fSplit->IsItemCollapsed(0));
 	}
 	// Splitter weight (relative height of the input pane).
 	if (_Tab() != nullptr) {
