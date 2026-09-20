@@ -132,7 +132,7 @@ void ChatWindow::_LoadGuiPrefs()
 		lastUsed = model;
 
 	const std::string resolved = config::ResolveModel(
-		fProjectDefaultModel, _Session()->ConfigModel(), lastUsed);
+		std::string(), fProjectDefaultModel, _Session()->ConfigModel(), lastUsed);
 	if (!resolved.empty() && resolved != _Session()->Model()) {
 		_Session()->SetModel(resolved);
 		_UpdateTitle();

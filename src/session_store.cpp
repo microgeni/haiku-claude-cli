@@ -51,6 +51,7 @@ static const char* kAttrTurns    = "claude:turns";
 static const char* kAttrCreated  = "claude:created";
 static const char* kAttrModified = "claude:modified";
 static const char* kAttrProject  = "claude:project";
+static const char* kAttrRole     = "claude:role";
 
 // Build a filesystem-safe slug from the first few words of `title`.
 std::string MakeSlug(const std::string& title)
@@ -207,6 +208,7 @@ std::string Save(const std::string& existingPath,
 	envelope.AddString("system_prompt", settings.systemPrompt.c_str());
 	envelope.AddString("working_dir",   settings.workingDir.c_str());
 	envelope.AddString("project_dir",   settings.projectDir.c_str());
+	envelope.AddString("role",          settings.role.c_str());
 	envelope.AddInt32 ("max_tokens",    static_cast<int32_t>(settings.maxTokens));
 
 	if (envelope.Flatten(&file) != B_OK) {
@@ -230,6 +232,14 @@ std::string Save(const std::string& existingPath,
 		// not strip the project a session was already filed under.
 		if (!settings.projectDir.empty())
 			WriteStrAttr(node, kAttrProject, settings.projectDir);
+
+		// The role is different: an empty role is a real state
+		// (unassigned), so it is always written and clearing it in
+		// Settings takes effect on the next save.
+		if (settings.role.empty())
+			node.RemoveAttr(kAttrRole);
+		else
+			WriteStrAttr(node, kAttrRole, settings.role);
 
 		// Only write created time on new files.
 		if (existingPath.empty())
@@ -295,6 +305,7 @@ bool LoadSettings(const std::string& path, SessionSettings& out)
 	if (envelope.FindString("system_prompt", &s) == B_OK && s) out.systemPrompt = s;
 	if (envelope.FindString("working_dir", &s) == B_OK && s)   out.workingDir   = s;
 	if (envelope.FindString("project_dir", &s) == B_OK && s)   out.projectDir   = s;
+	if (envelope.FindString("role", &s) == B_OK && s)          out.role         = s;
 	int32 mt = 0;
 	if (envelope.FindInt32("max_tokens", &mt) == B_OK)         out.maxTokens    = mt;
 	return true;
@@ -335,6 +346,7 @@ std::vector<SessionInfo> List()
 		info.title    = ReadStrAttr (node, kAttrTitle);
 		info.model    = ReadStrAttr (node, kAttrModel);
 		info.project  = ReadStrAttr (node, kAttrProject);
+		info.role     = ReadStrAttr (node, kAttrRole);
 		info.turns    = ReadInt32Attr(node, kAttrTurns);
 		info.created  = static_cast<time_t>(ReadInt64Attr(node, kAttrCreated));
 		info.modified = static_cast<time_t>(ReadInt64Attr(node, kAttrModified));
@@ -376,6 +388,7 @@ void EnsureIndexes()
 	mkidx(kAttrTitle,    B_STRING_TYPE);
 	mkidx(kAttrModel,    B_STRING_TYPE);
 	mkidx(kAttrProject,  B_STRING_TYPE);
+	mkidx(kAttrRole,     B_STRING_TYPE);
 	mkidx(kAttrTurns,    B_INT32_TYPE);
 	mkidx(kAttrCreated,  B_INT64_TYPE);
 	mkidx(kAttrModified, B_INT64_TYPE);

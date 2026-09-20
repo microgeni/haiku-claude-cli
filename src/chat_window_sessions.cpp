@@ -16,6 +16,8 @@
 #include <Alert.h>
 #include <SplitView.h>
 
+#include "agents.h"
+#include "config.h"
 #include "gui_widgets.h"     // RenameModal
 #include "paths.h"
 #include "project_tree.h"
@@ -62,8 +64,19 @@ void ChatWindow::_RefreshSessionList()
 		shown.push_back(s);
 	}
 
+	// The team is the agent registry for THIS project: the user library
+	// plus <root>/.claude/agents. NOTE: agents::Load replaces a process-
+	// wide registry, so two project windows with different .claude/agents
+	// will each see whichever loaded last (docs/TABS_PLAN.md phase 2.5b
+	// tracks the per-session registry that fixes this). Loading on every
+	// refresh at least means the front window is usually right.
+	agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir(fProjectDir));
+	std::vector<RoleInfo> roles;
+	for (const agents::Agent& a : agents::All())
+		roles.push_back({ a.name, a.color });
+
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
-	fTree->SetSessions(shown);
+	fTree->SetTeam(roles, shown);
 	_SyncTreeOpenState();
 }
 
@@ -83,6 +96,42 @@ void ChatWindow::_SyncTreeOpenState()
 	const std::string front = (_Session() != nullptr)
 		? _Session()->SessionPath() : std::string();
 	fTree->SetOpenSessions(open, front);
+}
+
+// ---------------------------------------------------------------------------
+// New conversation in a role
+// ---------------------------------------------------------------------------
+
+// Double-click on a role in the tree (or its context menu). Opens a new tab
+// the usual way — inheriting the front tab's settings — then binds it to
+// the role. The role's own model, if its definition names one, replaces
+// the inherited model: starting a conversation AS the architect is a more
+// specific statement than "same as the tab I was looking at".
+void ChatWindow::_NewSessionInRole(const std::string& role)
+{
+	_NewTab();
+	ChatSession* session = _Session();
+	if (session == nullptr) return;
+	session->SetRole(role);
+
+	if (const agents::Agent* agent = agents::Find(role)) {
+		if (!agent->model.empty()) {
+			session->SetModel(config::ResolveModel(agent->model,
+				fProjectDefaultModel, session->ConfigModel(), std::string()));
+			if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
+		}
+	}
+	_SyncChromeToSession();
+}
+
+// The team's role names, for the Settings picker. Reads the registry as
+// last loaded by _RefreshSessionList (this window's project).
+std::vector<std::string> ChatWindow::_RoleNames() const
+{
+	std::vector<std::string> names;
+	for (const agents::Agent& a : agents::All())
+		names.push_back(a.name);
+	return names;
 }
 
 // ---------------------------------------------------------------------------

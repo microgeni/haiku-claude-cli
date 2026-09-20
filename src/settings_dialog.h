@@ -52,6 +52,13 @@ public:
 	                   const std::vector<std::string>& models);
 	std::string ProjectDefaultModel() const;
 
+	// "This session" role. `names` is the team for this window's project
+	// (agents::All()), `current` the session's role or empty. Rebuilt on
+	// each call because the team can change between opens.
+	void	SetRoleChoices(const std::vector<std::string>& names,
+	                       const std::string& current);
+	std::string Role() const;   // "" = unassigned
+
 	bool	IsOpen() const { return fOpen; }
 	void	Toggle();
 
@@ -72,6 +79,8 @@ private:
 	BStringView*  fProjectRootView   = nullptr; // This project: root path
 	BPopUpMenu*   fProjectModelMenu  = nullptr; // This project: default model
 	BMenuField*   fProjectModelField = nullptr;
+	BPopUpMenu*   fRoleMenu          = nullptr; // This session: role
+	BMenuField*   fRoleField         = nullptr;
 	bool          fOpen           = false;
 };
 

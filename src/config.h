@@ -119,19 +119,24 @@ std::string ResolveWorkingDir(const std::string& session_dir,
 // picking a model and opening a tab beside it keeps that model. This
 // function decides where a window's FIRST session starts.
 //
-//   1. project_default — the default model for this project (Settings ▸
+//   1. role_model      — the model named in the role's agent definition
+//                        (`model:` in its frontmatter). The role is the
+//                        most specific statement of what a conversation
+//                        is for, so it outranks the project.
+//   2. project_default — the default model for this project (Settings ▸
 //                        This project). Deliberately chosen for the work
 //                        in this window, so it outranks the globals.
-//   2. config_model    — when it differs from kDefaultModel, the user
+//   3. config_model    — when it differs from kDefaultModel, the user
 //                        pinned a model in config.json or on the command
 //                        line, and that beats a merely remembered one.
-//   3. last_used       — the GUI's saved last-used model (gui_prefs).
-//   4. kDefaultModel   — nothing chosen anywhere.
+//   4. last_used       — the GUI's saved last-used model (gui_prefs).
+//   5. kDefaultModel   — nothing chosen anywhere.
 //
 // MUST be the only place this precedence is expressed. It was previously
 // spread across the app's startup, the prefs restore and _NewTab, which is
 // how a setting ends up winning on one path and silently losing on another.
-std::string ResolveModel(const std::string& project_default,
+std::string ResolveModel(const std::string& role_model,
+                         const std::string& project_default,
                          const std::string& config_model,
                          const std::string& last_used);
 

@@ -51,6 +51,7 @@ constexpr uint32_t MSG_SESSION_SELECT  = 'SSEL'; // sidebar: load selected sessi
 constexpr uint32_t MSG_SESSION_DELETE  = 'SDEL'; // sidebar: delete selected session
 constexpr uint32_t MSG_SESSION_NEW     = 'SNEW'; // sidebar: start a new chat
 constexpr uint32_t MSG_SESSION_RENAME  = 'SRNM'; // sidebar: rename selected session
+constexpr uint32_t MSG_NEW_ROLE_SESSION = 'NRLS'; // sidebar: new tab in role; string "role"
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

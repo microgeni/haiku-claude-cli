@@ -12,34 +12,47 @@
 
 // ProjectTreeView — the docked left sidebar of a project window, in the
 // shape of Genio's project tree. One root per window (the window IS the
-// project), with the project's saved conversations grouped by date beneath
-// it:
+// project). Beneath it, the project's team — one heading per role, where a
+// role is an agent definition (agents.h: .claude/agents/*.md or the user
+// library) — with the conversations held in each role, then the
+// conversations not yet assigned to any role, grouped by date:
 //
 //   ▾ haiku-claude-cli
-//     ▾ Conversations
+//     ▾ Team
+//       ▾ ▌Architect                       ← role; stripe = its colour
+//           Session layout review          ← bold = open in a tab
+//       ▾ ▌QA
+//           (none yet)
+//     ▾ Unassigned
 //       ▾ Today
-//           Per-project session browser      ← bold = open in a tab
-//           Model menu and token bar
-//       ▸ Yesterday
+//           Per-project session browser
 //       ▸ Earlier
 //
-// Double-click (or Enter) opens the conversation in a tab; right-click gives
-// Open / Rename / Delete. Headings toggle on click and are never selected.
-// A Files branch is planned to sit alongside Conversations (docs/TABS_PLAN.md
-// §12), which is why the root exists rather than the tree starting at the
-// date groups.
+// Double-click (or Enter) on a conversation opens it in a tab; on a role
+// it starts a new conversation in that role. Right-click gives the same
+// plus Rename / Delete. Headings toggle on click and are never selected.
+// A Files branch is planned beside Team (docs/TABS_PLAN.md §12), which is
+// why the root exists rather than the tree starting at the roles.
 //
-// The view is passive: it posts gui::MSG_SESSION_* to `target` (the owning
-// ChatWindow) and exposes the selection, so the existing open/rename/delete
-// handlers keep working unchanged. It never touches the session store or
-// the tabs itself.
+// The view is passive: it posts gui::MSG_SESSION_* / MSG_NEW_ROLE_SESSION
+// to `target` (the owning ChatWindow) and exposes the selection, so the
+// window's handlers do the work. It never touches the session store, the
+// agent registry or the tabs itself.
+
+// What the tree needs to know about a role: enough to label it and draw
+// its stripe. Decoupled from agents::Agent so the widget does not depend
+// on the registry.
+struct RoleInfo {
+	std::string name;
+	std::string color;   // "#rrggbb" or a Claude Code colour name; "" = none
+};
 
 // A saved conversation. Drawn bold while open in a tab so the tree doubles
 // as an overview of what is open, not just what exists.
 class SessionTreeItem : public BStringItem {
 public:
 	SessionTreeItem(const std::string& title, const std::string& path,
-	                int turns);
+	                int turns, uint32 level);
 
 	const std::string& Path()  const { return fPath; }
 	const std::string& Title() const { return fTitle; }
@@ -54,12 +67,27 @@ private:
 	bool        fOpen = false;
 };
 
-// A heading: the project root, "Conversations", or a date bucket. Bold,
-// never drawn selected, and clicking anywhere on it toggles the branch.
+// A heading: the project root, "Team", "Unassigned", or a date bucket.
+// Bold, never drawn selected, and clicking anywhere on it toggles the
+// branch.
 class TreeGroupItem : public BStringItem {
 public:
 	TreeGroupItem(const std::string& label, uint32 level, bool expanded);
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
+};
+
+// A role heading: a group item that also knows which role it is and draws
+// the role's colour as a stripe on its left edge. Double-click starts a
+// new conversation in the role.
+class RoleTreeItem : public TreeGroupItem {
+public:
+	RoleTreeItem(const RoleInfo& role, uint32 level, bool expanded);
+	const std::string& RoleName() const { return fRole; }
+	void DrawItem(BView* owner, BRect frame, bool complete) override;
+private:
+	std::string fRole;
+	rgb_color   fColor;
+	bool        fHasColor = false;
 };
 
 class ProjectTreeView : public BOutlineListView {
@@ -70,9 +98,12 @@ public:
 	// when no project is set (the root then reads "No project").
 	void SetProjectName(const std::string& leaf);
 
-	// Replace the conversation branch. The caller has already filtered
-	// to this project; the tree only buckets by date and renders.
-	void SetSessions(const std::vector<session::SessionInfo>& sessions);
+	// Replace the team and its conversations. The caller has already
+	// filtered sessions to this project; the tree groups by role (a
+	// session's role names one of `roles`, else it is unassigned) and
+	// buckets the unassigned pile by date.
+	void SetTeam(const std::vector<RoleInfo>& roles,
+	             const std::vector<session::SessionInfo>& sessions);
 
 	// Re-mark which conversations are open in a tab and which is in front,
 	// without rebuilding. Cheap enough to call on every tab switch.
@@ -87,7 +118,8 @@ public:
 	// selection is empty, a heading, or more than one row.
 	bool SelectedSession(std::string& path, std::string& title) const;
 
-	// Right-click context menu on a conversation; heading click toggles.
+	// Right-click context menu on a conversation or role; heading click
+	// toggles; double-click on a role starts a conversation in it.
 	void MouseDown(BPoint where) override;
 
 private:
@@ -95,6 +127,7 @@ private:
 
 	BHandler*                         fTarget = nullptr;
 	std::string                       fProjectName;
+	std::vector<RoleInfo>             fRoles;
 	std::vector<session::SessionInfo> fSessions;
 	std::set<std::string>             fOpen;
 	std::string                       fFront;

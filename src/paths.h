@@ -44,6 +44,9 @@ std::string UserSkillsDir();           // <ConfigDir>/skills
 std::string ProjectSkillsDir();        // ./.claude/skills (cwd-relative)
 std::string UserAgentsDir();           // <ConfigDir>/agents
 std::string ProjectAgentsDir();        // ./.claude/agents (cwd-relative)
+// The GUI form: a project window has an explicit root, not a cwd. Empty
+// root reproduces the cwd-relative behaviour, as ProjectMemoryPath does.
+std::string ProjectAgentsDir(const std::string& root);
 std::string WorkflowDir();             // <ConfigDir>/workflow
 
 // Create `path` and any missing parent directories with mode 0700.

@@ -68,6 +68,12 @@ std::string ProjectSkillsDir()  { return ".claude/skills"; }
 // frontmatter; project definitions override user definitions.
 std::string UserAgentsDir()     { return ConfigDir() + "/agents"; }
 std::string ProjectAgentsDir()  { return ".claude/agents"; }
+std::string ProjectAgentsDir(const std::string& root) {
+	if (root.empty()) return ProjectAgentsDir();
+	std::string base = root;
+	while (base.size() > 1 && base.back() == '/') base.pop_back();
+	return base + "/.claude/agents";
+}
 
 // Learned workflow state (workflow.cpp). One Markov model per repo,
 // stored as <WorkflowDir>/<repo-stem>.json, where the stem is the

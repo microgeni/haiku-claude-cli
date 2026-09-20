@@ -108,9 +108,20 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	// per-project is the thing the labels have to make unmistakable.
 	BBox* modelBox = new BBox("modelbox");
 	modelBox->SetLabel("This session");
+	// Role: which member of the project's team this conversation is held
+	// with. The agent's prompt is applied at request time (ChatSession),
+	// so the system prompt below stays the user's own additions.
+	fRoleMenu  = new BPopUpMenu("(none)");
+	fRoleMenu->SetRadioMode(true);
+	fRoleField = new BMenuField("role", "Role:", fRoleMenu);
+	fRoleField->SetToolTip("The team role this conversation is held in. "
+	                       "Its agent definition supplies the persona and, "
+	                       "optionally, the model.\n(none) = a plain "
+	                       "conversation.");
 	BGroupView* modelGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
 	modelGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
 	BLayoutBuilder::Group<>(modelGroup)
+		.Add(fRoleField)
 		.Add(fMaxTokensCtl)
 		.Add(sysLabel)
 		.Add(sysScroll, 1.0f)
@@ -277,6 +288,42 @@ std::string SettingsDialog::ProjectDefaultModel() const
 {
 	if (!fProjectModelMenu) return {};
 	const BMenuItem* marked = fProjectModelMenu->FindMarked();
+	if (!marked || !marked->Label()) return {};
+	const std::string label = marked->Label();
+	return label == kNoDefaultLabel ? std::string() : label;
+}
+
+void SettingsDialog::SetRoleChoices(const std::vector<std::string>& names,
+                                    const std::string& current)
+{
+	if (!fRoleMenu) return;
+	fRoleMenu->RemoveItems(0, fRoleMenu->CountItems(), true);
+
+	BMenuItem* none = new BMenuItem(kNoDefaultLabel, nullptr);
+	fRoleMenu->AddItem(none);
+	if (!names.empty()) fRoleMenu->AddSeparatorItem();
+
+	bool found = false;
+	for (const std::string& name : names) {
+		BMenuItem* item = new BMenuItem(name.c_str(), nullptr);
+		if (name == current) { item->SetMarked(true); found = true; }
+		fRoleMenu->AddItem(item);
+	}
+	// A role whose definition has gone is still this session's role until
+	// the user changes it: show it rather than silently reporting none.
+	if (!found && !current.empty()) {
+		BMenuItem* item = new BMenuItem(current.c_str(), nullptr);
+		item->SetMarked(true);
+		fRoleMenu->AddItem(item);
+		found = true;
+	}
+	if (!found) none->SetMarked(true);
+}
+
+std::string SettingsDialog::Role() const
+{
+	if (!fRoleMenu) return {};
+	const BMenuItem* marked = fRoleMenu->FindMarked();
 	if (!marked || !marked->Label()) return {};
 	const std::string label = marked->Label();
 	return label == kNoDefaultLabel ? std::string() : label;

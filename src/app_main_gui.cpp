@@ -353,7 +353,7 @@ public:
 		// At startup there is no project default and no restored last-used
 		// model yet — those tiers are applied later, in _LoadGuiPrefs — so
 		// only the config tier can contribute here.
-		fModel     = config::ResolveModel(std::string(), cfg.model,
+		fModel     = config::ResolveModel(std::string(), std::string(), cfg.model,
 		                                  std::string());
 		fMaxTokens = cfg.max_tokens;
 		fSystemPmt = cfg.system;  // flawfinder: ignore (member read, not the system() call)

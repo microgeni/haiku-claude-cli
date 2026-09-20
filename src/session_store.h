@@ -42,6 +42,8 @@ struct SessionInfo {
 	std::string model;     // claude:model
 	std::string project;   // claude:project — root of the owning project;
 	                       // "" for sessions saved before projects existed
+	std::string role;      // claude:role — agent name this conversation is
+	                       // held in; "" = unassigned
 	int32_t     turns    = 0;
 	time_t      created  = 0;
 	time_t      modified = 0;
@@ -50,13 +52,15 @@ struct SessionInfo {
 // Per-session settings restored when a session is loaded. Stored in the
 // file body (BMessage envelope), not as BFS attributes, since the system
 // prompt and working dir can be long and don't need indexing. projectDir
-// is the exception: it is ALSO written as the indexed claude:project
-// attribute, because the session browser filters on it.
+// and role are the exceptions: they are ALSO written as the indexed
+// claude:project / claude:role attributes, because the sidebar tree
+// groups on them.
 struct SessionSettings {
 	std::string model;
 	std::string systemPrompt;
 	std::string workingDir;
 	std::string projectDir;
+	std::string role;
 	int         maxTokens = 0;   // 0 = unset (caller keeps its default)
 };
 

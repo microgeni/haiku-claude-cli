@@ -8,6 +8,7 @@
 
 #include <utility>
 
+#include "agents.h"
 #include "api.h"
 #include "config.h"
 #include "gui_messages.h"
@@ -85,6 +86,7 @@ ChatSession::Settings() const
 	s.systemPrompt = fSystemPrompt;
 	s.workingDir   = fWorkingDir;
 	s.projectDir   = fProjectDir;
+	s.role         = fRole;
 	s.maxTokens    = fMaxTokens;
 	return s;
 }
@@ -96,6 +98,10 @@ ChatSession::ApplySettings(const session::SessionSettings& s)
 	if (!s.model.empty())        fModel        = s.model;
 	if (!s.systemPrompt.empty()) fSystemPrompt = s.systemPrompt;
 	if (!s.workingDir.empty())   fWorkingDir   = s.workingDir;
+	// Role is applied unconditionally: an empty saved role means the
+	// conversation is unassigned, which must not be masked by whatever
+	// role the tab happened to inherit before the file was loaded.
+	fRole = s.role;
 	if (s.maxTokens > 0)         fMaxTokens    = s.maxTokens;
 }
 
@@ -284,7 +290,20 @@ ChatSession::_Spawn()
 	std::string        systemPrompt;
 	{
 		api::ScopedPlanMode planScope(planMode);
-		systemPrompt = config::ComposeSystem(fSystemPrompt, effectiveDir);
+		// A role's prompt is the persona; the session's own system prompt
+		// is the user's extra instructions on top. Same shape as a
+		// subagent in api.cpp: agent body first, then the specifics. A
+		// role that no longer resolves (definition deleted) degrades to
+		// the plain prompt rather than failing the turn.
+		std::string base = fSystemPrompt;
+		if (!fRole.empty()) {
+			if (const agents::Agent* agent = agents::Find(fRole)) {
+				if (!agent->prompt.empty())
+					base = agent->prompt
+					     + (fSystemPrompt.empty() ? "" : "\n\n" + fSystemPrompt);
+			}
+		}
+		systemPrompt = config::ComposeSystem(base, effectiveDir);
 	}
 	const BMessenger   target       = Target();
 	// Captured by value so the worker's tool sandbox is this session's

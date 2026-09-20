@@ -70,6 +70,15 @@ public:
 	const std::string& WorkingDir() const     { return fWorkingDir; }
 	void  SetWorkingDir(const std::string& d) { fWorkingDir = d; }
 
+	// The role (agent name, see agents.h) this conversation is held in.
+	// Empty = unassigned. The agent's prompt is prepended to the system
+	// prompt at request time (see StartTurn), so the session's own
+	// SystemPrompt stays the user's extra instructions, not a copy of the
+	// role text — a role can be re-edited and every conversation in it
+	// picks the change up on its next turn.
+	const std::string& Role() const           { return fRole; }
+	void  SetRole(const std::string& r)       { fRole = r; }
+
 	// The app-wide default, pushed in by the window from the GUI prefs.
 	// Not persisted per-session: it is a preference, not conversation state.
 	const std::string& ProjectDir() const     { return fProjectDir; }
@@ -225,6 +234,7 @@ private:
 	int            fMaxTokens;
 	std::string    fSystemPrompt;
 	std::string    fWorkingDir;
+	std::string    fRole;
 	bool           fNotificationsEnabled = true;
 	int            fNotifyMinSec         = 5;
 

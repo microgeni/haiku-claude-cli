@@ -75,6 +75,7 @@
 #include <PopUpMenu.h>
 
 #include <private/interface/AboutWindow.h>
+#include "agents.h"
 #include "api.h"
 #include "code_styler.h"
 #include "syntax_highlight.h"
@@ -992,6 +993,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				_Session()->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
 				_Session()->SetWorkingDir(fSettings->WorkingDir());
 
+				// Role change re-files the conversation in the tree; the
+				// attribute follows on the next auto-save.
+				const std::string role = fSettings->Role();
+				const bool roleChanged = role != _Session()->Role();
+				_Session()->SetRole(role);
+				if (roleChanged) _RefreshSessionList();
+
 				// The project default is per-window and lives on the
 				// project directory itself, so it is written straight to
 				// the attribute rather than into any session or prefs.
@@ -1016,6 +1024,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 					}
 				}
 				fSettings->SetProject(fProjectDir, fProjectDefaultModel, ids);
+				fSettings->SetRoleChoices(_RoleNames(), _Session()->Role());
 			}
 			fSettings->Toggle();
 			fSettings->Unlock();
@@ -1160,6 +1169,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_NewTab();
 		_RefreshSessionList();
 		break;
+
+	case gui::MSG_NEW_ROLE_SESSION: {
+		const char* role = nullptr;
+		if (msg->FindString("role", &role) == B_OK && role && role[0])
+			_NewSessionInRole(role);
+		break;
+	}
 
 	case gui::MSG_FIND_NEXT:
 		if (_Tab() != nullptr) _Tab()->FindNext(true);
@@ -1698,6 +1714,7 @@ void ChatWindow::_SyncChromeToSession()
 	if (fSettings && fSettings->Lock()) {
 		fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
 		                     session->NotifyMinSeconds(), session->WorkingDir());
+		fSettings->SetRoleChoices(_RoleNames(), session->Role());
 		fSettings->Unlock();
 	}
 }
@@ -1800,7 +1817,7 @@ void ChatWindow::_NewTab()
 		const config::Config cfg = config::Load();
 		session = std::make_unique<ChatSession>(
 			config::ResolveAuth(),
-			config::ResolveModel(fProjectDefaultModel, cfg.model, std::string()),
+			config::ResolveModel(std::string(), fProjectDefaultModel, cfg.model, std::string()),
 			cfg.max_tokens, cfg.system, fProjectDir);
 	}
 	session->SetProjectDir(fProjectDir);

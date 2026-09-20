@@ -488,7 +488,8 @@ std::string ResolveWorkingDir(const std::string& session_dir,
 }
 
 // See config.h for the precedence and why it lives in exactly one place.
-std::string ResolveModel(const std::string& project_default,
+std::string ResolveModel(const std::string& role_model,
+                         const std::string& project_default,
                          const std::string& config_model,
                          const std::string& last_used) {
 	auto trimmed = [](const std::string& in) {
@@ -497,6 +498,9 @@ std::string ResolveModel(const std::string& project_default,
 		const size_t last = in.find_last_not_of(" \t\n\r");
 		return in.substr(first, last - first + 1);
 	};
+
+	const std::string role = trimmed(role_model);
+	if (!role.empty()) return role;
 
 	const std::string project = trimmed(project_default);
 	if (!project.empty()) return project;

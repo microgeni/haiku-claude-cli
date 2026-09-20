@@ -214,6 +214,8 @@ private:
 	void _ToggleSessionList();          // collapse/expand the project sidebar
 	void _RefreshSessionList();         // rebuild the tree from session::List()
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
+	void _NewSessionInRole(const std::string& role); // tree: new tab bound to a role
+	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
 	void _LoadSelectedSession();        // load the highlighted session
 	void _DeleteSelectedSession();      // delete the highlighted session (confirm)
 	void _RenameSelectedSession();      // rename the highlighted session (prompt)
