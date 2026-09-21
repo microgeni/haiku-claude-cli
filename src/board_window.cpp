@@ -2,6 +2,7 @@
 
 #include <sstream>
 
+#include <Bitmap.h>
 #include <Button.h>
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
@@ -11,6 +12,7 @@
 #include <ScrollView.h>
 #include <StringView.h>
 
+#include "avatar.h"
 #include "gui_colors.h"
 #include "gui_messages.h"
 #include "gui_scale.h"
@@ -41,12 +43,95 @@ const char* ColumnLabel(board::Status s)
 
 // ── TaskItem ───────────────────────────────────────────────────────────
 
-TaskItem::TaskItem(const board::Task& task, bool running)
+// Geometry shared by Update() (which sizes the row) and DrawItem()
+// (which fills it). They have to agree or the card is clipped.
+namespace {
+
+const float kCardMarginX = 3.0f;   // gap between card and column edge
+const float kCardMarginY = 2.0f;   // gap between one card and the next
+const float kCardPad     = 6.0f;   // card edge to its contents
+const float kCardRadius  = 4.0f;
+const float kFaceSize    = 20.0f;  // avatar side, unscaled
+
+// A card only reads as a tile if the surface behind it is a different
+// one, so the column is recessed and the card sits at (or above) the
+// list's own colour. Derived from B_LIST_BACKGROUND_COLOR rather than
+// named outright, so both follow the user's theme — including a dark
+// one, where "raised" has to lighten rather than darken.
+bool DarkTheme()
+{
+	const rgb_color bg = ui_color(B_LIST_BACKGROUND_COLOR);
+	return (bg.red + bg.green + bg.blue) < 384;
+}
+
+rgb_color GutterColor()
+{
+	return tint_color(ui_color(B_LIST_BACKGROUND_COLOR),
+	                  DarkTheme() ? 1.15f : 1.05f);
+}
+
+rgb_color CardColor()
+{
+	const rgb_color bg = ui_color(B_LIST_BACKGROUND_COLOR);
+	return DarkTheme() ? tint_color(bg, 0.88f) : bg;
+}
+
+} // namespace
+
+
+TaskItem::TaskItem(const board::Task& task, bool running,
+                   const Person* assignee, const Person* from)
 	:
 	BListItem(),
 	fTask(task),
 	fRunning(running)
 {
+	// "anyone" is a real state — a task posted to the board with nobody
+	// named — and it gets a face too, so the row is not ragged.
+	_LoadFace(fAssignee, assignee, task.assignee.empty() ? "?" : task.assignee,
+	          gui::ScalePx(kFaceSize));
+	// Only a delegated task has a sender; a task the user posted by hand
+	// has none and shows one face.
+	if (!task.from.empty())
+		_LoadFace(fFrom, from, task.from, gui::ScalePx(kFaceSize));
+}
+
+
+TaskItem::~TaskItem()
+{
+	delete fAssignee.picture;
+	delete fFrom.picture;
+}
+
+
+void
+TaskItem::_LoadFace(Face& face, const Person* person,
+                    const std::string& fallbackName, float size)
+{
+	// The roster is the team as it stands now, and a task outlives the
+	// person it was assigned to. Falling back to the name off the task
+	// keeps a card readable after its assignee has left the team.
+	face.name = (person != nullptr) ? person->name : fallbackName;
+	if (person == nullptr) return;
+	if (person->hasColor) face.color = person->color;
+	if (!person->sessionPath.empty())
+		face.picture = avatar::LoadPicture(person->sessionPath, size);
+}
+
+
+void
+TaskItem::_DrawFace(BView* owner, BRect rect, const Face& face)
+{
+	if (face.Empty()) return;
+	if (face.picture != nullptr) {
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->DrawBitmap(face.picture, face.picture->Bounds(), rect,
+		                  B_FILTER_BITMAP_BILINEAR);
+		owner->SetDrawingMode(B_OP_COPY);
+	} else {
+		avatar::DrawInitials(owner, rect, face.name, face.color);
+		owner->SetDrawingMode(B_OP_COPY);
+	}
 }
 
 
@@ -54,54 +139,106 @@ void
 TaskItem::Update(BView* owner, const BFont* font)
 {
 	BListItem::Update(owner, font);
-	// Two lines: the title, then the assignee beneath it. A card that
-	// only showed the title would hide the one thing you scan a board
-	// for — who is it waiting on.
+	// Two rows of content: the title, then the faces. The face is the
+	// taller of the two, so it — not the font — sets the second row.
 	font_height fh;
 	font->GetHeight(&fh);
 	const float line = fh.ascent + fh.descent + fh.leading;
-	SetHeight(line * 2.0f + gui::ScalePx(10));
+	const float face = gui::ScalePx(kFaceSize);
+	SetHeight(line + face + gui::ScalePx(kCardPad) * 2.0f
+	          + gui::ScalePx(kCardMarginY) * 2.0f + gui::ScalePx(3.0f));
 }
 
 
 void
 TaskItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 {
-	const rgb_color bg = IsSelected()
-		? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
-		: ui_color(B_LIST_BACKGROUND_COLOR);
-	owner->SetHighColor(bg);
-	owner->SetLowColor(bg);
+	// The row's full width is the gap between cards, so it is painted in
+	// the column's gutter colour and the card is inset within it. Painting
+	// the card edge-to-edge instead is what made the column read as a
+	// list rather than a board.
+	owner->SetHighColor(GutterColor());
+	owner->SetLowColor(GutterColor());
 	owner->FillRect(frame);
+
+	BRect card = frame;
+	card.InsetBy(gui::ScalePx(kCardMarginX), gui::ScalePx(kCardMarginY));
+
+	const rgb_color listBg = ui_color(B_LIST_BACKGROUND_COLOR);
+	const bool dark = DarkTheme();
+	const rgb_color cardBg = IsSelected()
+		? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+		: CardColor();
+
+	owner->SetHighColor(cardBg);
+	owner->FillRoundRect(card, gui::ScalePx(kCardRadius),
+	                     gui::ScalePx(kCardRadius));
+
+	// Border: the selection is a ring rather than a fill swap, which is
+	// what lets the card keep looking like a card when it is selected.
+	owner->SetHighColor(IsSelected()
+		? ui_color(B_CONTROL_HIGHLIGHT_COLOR)
+		: tint_color(listBg, dark ? 0.70f : 0.92f));
+	owner->SetPenSize(IsSelected() ? 2.0f : 1.0f);
+	owner->StrokeRoundRect(card, gui::ScalePx(kCardRadius),
+	                       gui::ScalePx(kCardRadius));
+	owner->SetPenSize(1.0f);
 
 	font_height fh;
 	owner->GetFontHeight(&fh);
-	const float line = fh.ascent + fh.descent + fh.leading;
-	const float pad  = gui::ScalePx(5);
+	const float pad  = gui::ScalePx(kCardPad);
+	const float face = gui::ScalePx(kFaceSize);
 
-	// Title, truncated to the column's width rather than spilling.
-	owner->SetHighColor(ui_color(B_LIST_ITEM_TEXT_COLOR));
+	BRect content = card;
+	content.InsetBy(pad, pad);
+
+	// Title, truncated to the card rather than spilling over its edge.
+	owner->SetHighColor(IsSelected()
+		? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
+		: ui_color(B_LIST_ITEM_TEXT_COLOR));
 	BString title(fTask.title.c_str());
-	owner->TruncateString(&title, B_TRUNCATE_END, frame.Width() - pad * 2.0f);
+	owner->TruncateString(&title, B_TRUNCATE_END, content.Width());
 	owner->DrawString(title.String(),
-		BPoint(frame.left + pad, frame.top + pad + fh.ascent));
+		BPoint(content.left, content.top + fh.ascent));
 
-	// Second line: who it is for, and whether it is running right now.
+	// Bottom row: faces to the right, running pill to the left.
+	const float faceTop = content.bottom - face;
+	float faceRight = content.right;
+
+	BRect assigneeRect(faceRight - face, faceTop, faceRight, faceTop + face);
+	_DrawFace(owner, assigneeRect, fAssignee);
+
+	if (!fFrom.Empty()) {
+		// Side by side, not overlapping: a pool face is drawn on a square
+		// background while initials are a disc, so an overlap cut with a
+		// round halo would fit one and clip the other. Order reads
+		// "from → for", right-most being who holds it now. Smaller,
+		// because the sender is the lesser of the two facts.
+		const float small = face * 0.75f;
+		const float right = assigneeRect.left - gui::ScalePx(3.0f);
+		BRect fromRect(right - small, faceTop + (face - small),
+		               right, faceTop + face);
+		_DrawFace(owner, fromRect, fFrom);
+		faceRight = fromRect.left;
+	} else {
+		faceRight = assigneeRect.left;
+	}
+
 	// "running" has to be visible or a task in flight reads as idle and
 	// invites a second Run.
-	std::string sub = fTask.assignee.empty() ? "anyone" : fTask.assignee;
-	if (!fTask.from.empty()) sub += "  \xE2\x86\x90 " + fTask.from;   // ←
-	if (fRunning)            sub = "\xE2\x96\xB6 running \xE2\x80\xA6 " + sub;
-
-	rgb_color subColor = ui_color(B_LIST_ITEM_TEXT_COLOR);
-	subColor.alpha = 160;
-	owner->SetHighColor(fRunning ? kColorUserLabel : subColor);
-	owner->SetDrawingMode(B_OP_ALPHA);
-	BString subStr(sub.c_str());
-	owner->TruncateString(&subStr, B_TRUNCATE_END, frame.Width() - pad * 2.0f);
-	owner->DrawString(subStr.String(),
-		BPoint(frame.left + pad, frame.top + pad + line + fh.ascent));
-	owner->SetDrawingMode(B_OP_COPY);
+	if (fRunning) {
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(kColorUserLabel);
+		BString pill("\xE2\x96\xB6 running\xE2\x80\xA6");
+		const float room = faceRight - content.left - gui::ScalePx(6.0f);
+		owner->TruncateString(&pill, B_TRUNCATE_END, room);
+		if (room > gui::ScalePx(20.0f)) {
+			owner->DrawString(pill.String(),
+				BPoint(content.left,
+				       faceTop + (face + fh.ascent - fh.descent) / 2.0f));
+		}
+		owner->SetDrawingMode(B_OP_COPY);
+	}
 }
 
 
@@ -114,6 +251,10 @@ ColumnView::ColumnView(const char* name, board::Status status,
 	fStatus(status),
 	fTarget(target)
 {
+	// The empty space below the last card is part of the gutter: left at
+	// the list's own colour it would read as one big blank card.
+	SetViewColor(GutterColor());
+	SetLowColor(GutterColor());
 }
 
 
@@ -279,6 +420,7 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 		BStringView* header = new BStringView("hdr", ColumnLabel(kStatuses[i]));
 		header->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
 		header->SetAlignment(B_ALIGN_CENTER);
+		fHeaders[i] = header;
 
 		columns->AddView(BGroupLayoutBuilder(B_VERTICAL, gui::ScalePx(2))
 			.Add(header)
@@ -304,15 +446,26 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 	BScrollView* detailScroll = new BScrollView("detailscroll", fDetail,
 		0, false, true, B_FANCY_BORDER);
 
+	// A floor for the splitter: without one the divider can be dragged
+	// far enough to leave the pane a border with no text in it, and the
+	// only way back is to guess where the invisible divider went.
+	detailScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, gui::ScalePx(60)));
+
 	fRunButton = new BButton("run", "Run",
 		new BMessage(gui::MSG_TASK_RUN));
 	BButton* deleteButton = new BButton("delete", "Delete",
 		new BMessage(gui::MSG_TASK_DELETE));
 
+	// A split rather than a plain group: the 3:1 ratio is only a starting
+	// point, and how much of the window a task's request deserves depends
+	// on the task. The weights still set the initial division; dragging
+	// the divider overrides it from there.
 	BLayoutBuilder::Group<>(this, B_VERTICAL, gui::ScalePx(6))
 		.SetInsets(gui::ScalePx(6))
-		.Add(columnStrip, 3.0f)
-		.Add(detailScroll, 1.0f)
+		.AddSplit(B_VERTICAL, gui::ScalePx(3))
+			.Add(columnStrip, 3.0f)
+			.Add(detailScroll, 1.0f)
+		.End()
 		.AddGroup(B_HORIZONTAL, gui::ScalePx(6))
 			.AddGlue()
 			.Add(fRunButton)
@@ -322,6 +475,14 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 
 	fRunButton->SetTarget(this);
 	deleteButton->SetTarget(this);
+
+	// The board's own copy of the shortcut that opens it. A menu shortcut
+	// only fires in the window owning the menu, and the View menu belongs
+	// to ChatWindow — so without this the combination is one-way: it
+	// brings the board up and then cannot send it back.
+	AddShortcut('B', B_COMMAND_KEY | B_SHIFT_KEY,
+	            new BMessage(gui::MSG_SHOW_BOARD));
+
 	_ShowDetail(nullptr);
 }
 
@@ -330,6 +491,23 @@ void
 BoardWindow::SetProjectName(const std::string& name)
 {
 	SetTitle(name.empty() ? "Board" : ("Board: " + name).c_str());
+}
+
+
+void
+BoardWindow::SetRoster(const std::vector<Person>& roster)
+{
+	fRoster = roster;
+}
+
+
+const Person*
+BoardWindow::_PersonNamed(const std::string& name) const
+{
+	if (name.empty()) return nullptr;
+	for (const Person& p : fRoster)
+		if (p.name == name) return &p;
+	return nullptr;
 }
 
 
@@ -354,7 +532,9 @@ BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
 		for (int i = 0; i < 4; ++i)
 			if (kStatuses[i] == task.status) column = i;
 
-		TaskItem* item = new TaskItem(task, running.count(task.path) > 0);
+		TaskItem* item = new TaskItem(task, running.count(task.path) > 0,
+		                              _PersonNamed(task.assignee),
+		                              _PersonNamed(task.from));
 		fColumns[column]->AddItem(item);
 
 		if (!selected.empty() && task.path == selected) {
@@ -369,6 +549,16 @@ BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
 	// disables Run, and a stale pane would leave the button pointing at a
 	// task that no longer exists.
 	if (!restored) _ShowDetail(nullptr);
+
+	// Counts in the headers: a kanban column says how much is in it, and
+	// it is the one number you read a board for.
+	for (int i = 0; i < 4; ++i) {
+		if (fHeaders[i] == nullptr) continue;
+		const int32 n = fColumns[i]->CountItems();
+		std::string label = ColumnLabel(kStatuses[i]);
+		if (n > 0) label += "  " + std::to_string(static_cast<int>(n));
+		fHeaders[i]->SetText(label.c_str());
+	}
 }
 
 
@@ -405,18 +595,47 @@ BoardWindow::_ShowDetail(const TaskItem* item)
 	board::Task full;
 	const bool ok = board::Read(task.path, full);
 
-	std::string text;
+	const std::string title = full.title.empty() ? task.title : full.title;
+
+	// H2, not H1: the pane is a few hundred pixels tall and a 1.6x golden
+	// heading ate a visible share of it.
+	std::string text = "## " + title;
+
+	// The cards show faces rather than names, so this is where the names
+	// are written out: a face you do not recognise has to be resolvable
+	// somewhere, and the pane is one click away.
+	std::string who = task.assignee.empty() ? "anyone" : task.assignee;
+	if (!task.from.empty()) who += " \xE2\x86\x90 from " + task.from;
+	text += "\n\n*For " + who + "*";
+
 	if (ok && !full.request.empty()) {
-		// The title IS the request's first line (board::TitleOf), so
-		// printing both would say the same thing twice. Promote that line
-		// to a heading instead — unless the body already opens with one.
-		text = (full.request[0] == '#') ? full.request : "# " + full.request;
+		// board::TitleOf derives the title FROM the request's first line,
+		// so that line is at risk of being said twice. Drop it from the
+		// body only when the heading already shows it in full — when the
+		// title is a shortened form, the complete line is still worth
+		// reading, and cutting it would lose text the user typed.
+		std::string first = full.request.substr(0, full.request.find('\n'));
+		size_t hashes = 0;
+		while (hashes < first.size() && first[hashes] == '#') ++hashes;
+		if (hashes > 0 && hashes < first.size() && first[hashes] == ' ')
+			first.erase(0, hashes + 1);
+		while (!first.empty() && (first.back() == ' ' || first.back() == '\r'))
+			first.pop_back();
+
+		std::string body = full.request;
+		if (first == title) {
+			const size_t nl = full.request.find('\n');
+			body = (nl == std::string::npos) ? std::string()
+			                                 : full.request.substr(nl + 1);
+		}
+		if (body.find_first_not_of(" \t\r\n") != std::string::npos)
+			text += "\n\n" + body;
 	} else {
-		text = "# " + task.title + "\n\n*(no request body)*";
+		text += "\n\n*(no request body)*";
 	}
 
 	if (ok && !full.result.empty())
-		text += "\n\n---\n\n## Done note\n\n" + full.result;
+		text += "\n\n---\n\n### Done note\n\n" + full.result;
 
 	_RenderMarkdown(text);
 
@@ -489,6 +708,14 @@ void
 BoardWindow::MessageReceived(BMessage* msg)
 {
 	switch (msg->what) {
+		case gui::MSG_SHOW_BOARD:
+			// Handed straight back to ChatWindow rather than hiding
+			// ourselves: it owns the toggle, and it is also what raises
+			// the chat window afterwards. Doing half of it here would
+			// leave the two windows disagreeing about which is in front.
+			fTarget.SendMessage(gui::MSG_SHOW_BOARD);
+			break;
+
 		case gui::MSG_BOARD_SELECT: {
 			// Selecting in one column clears the others, so "the
 			// selection" stays a single card across the whole board.
@@ -537,6 +764,9 @@ BoardWindow::QuitRequested()
 	// Hide, do not close: the board toggles off the View menu and should
 	// come back showing what it showed before.
 	if (!IsHidden()) Hide();
+	// Escape dismisses the board, so hand focus back deliberately rather
+	// than leaving it to whichever window happens to be underneath.
+	fTarget.SendMessage(gui::MSG_RAISE_CHAT);
 	return false;
 }
 

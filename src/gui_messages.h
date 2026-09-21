@@ -79,6 +79,7 @@ constexpr uint32_t MSG_TASK_FINISHED   = 'TKFN'; // run thread -> window: "path"
 constexpr uint32_t MSG_TASK_SET_STATUS = 'TKSS';
 constexpr uint32_t MSG_BOARD_SELECT    = 'BDSL'; // a card was selected
 constexpr uint32_t MSG_SHOW_BOARD      = 'BDSH'; // View: toggle the board window
+constexpr uint32_t MSG_RAISE_CHAT      = 'BDRC'; // board: bring the chat window forward
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

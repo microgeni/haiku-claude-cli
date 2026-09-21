@@ -1784,6 +1784,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ToggleBoardWindow();
 		break;
 
+	case gui::MSG_RAISE_CHAT:
+		Activate(true);
+		break;
+
 	case gui::MSG_TASK_RUN:
 		_RunSelectedTasks(msg);
 		break;

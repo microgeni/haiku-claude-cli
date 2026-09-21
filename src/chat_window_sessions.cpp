@@ -71,7 +71,10 @@ void ChatWindow::_ToggleBoardWindow()
 		const bool visible = !fBoardWindow->IsHidden();
 		if (visible) fBoardWindow->Hide();
 		fBoardWindow->Unlock();
-		if (visible) return;
+		// Hiding the board is half a switch: the chat window has to come
+		// forward too, or the shortcut leaves focus on whatever was
+		// behind the board.
+		if (visible) { Activate(true); return; }
 	}
 	_ShowBoardWindow();
 }
@@ -111,8 +114,31 @@ void ChatWindow::_FeedBoardWindow()
 {
 	if (fBoardWindow == nullptr) return;
 	const std::vector<board::Task> tasks = board::List(fProjectDir);
+
+	// The roster the cards draw faces from. Built here rather than passed
+	// in because _FeedBoardWindow is also called straight from
+	// _ShowBoardWindow, where no tree rebuild has just happened.
+	std::vector<board_ui::Person> roster;
+	for (const session::SessionInfo& s : session::List()) {
+		if (s.person.empty()) continue;
+		if (!fProjectDir.empty() && !s.project.empty()
+		    && s.project != fProjectDir)
+			continue;
+		board_ui::Person p;
+		p.name        = s.person;
+		p.sessionPath = s.path;
+		// The face's fallback colour is the role's, the same one the tree
+		// draws initials in, so a person looks the same in both places.
+		if (fAgents != nullptr && !s.role.empty()) {
+			if (const agents::Agent* a = fAgents->Find(s.role))
+				p.hasColor = avatar::ParseColor(a->color, p.color);
+		}
+		roster.push_back(std::move(p));
+	}
+
 	if (fBoardWindow->Lock()) {
 		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fBoardWindow->SetRoster(roster);
 		fBoardWindow->SetTasks(tasks, fRunningTasks);
 		fBoardWindow->Unlock();
 	}
