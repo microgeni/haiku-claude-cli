@@ -94,6 +94,7 @@
 #include "telegram.h"
 #include "transcript_export.h"
 #include "gui_widgets.h"
+#include "gui_prefs.h"
 #include "gui_scale.h"
 #include "avatar.h"
 #include "project_tree.h"
@@ -844,10 +845,25 @@ void ChatWindow::_BuildMenuBar()
 	// New Session spawns a fresh window with its own live session, so the
 	// phone can /sessions list and /session N switch between them. Targets
 	// be_app (the application) which owns window creation.
-	BMenuItem* newWin = new BMenuItem("New Session",
+	// "New Window", not "New Session": a window is a project (§12.1), and
+	// this opens an empty one that then asks which project it is for.
+	// Calling it New Session invited the reading that it made another
+	// conversation in the current project, which is what New Tab does.
+	BMenuItem* newWin = new BMenuItem("New Window",
 		new BMessage(gui::MSG_NEW_WINDOW), 'N');
 	newWin->SetTarget(be_app);
 	fileMenu->AddItem(newWin);
+
+	// Open a project in a window of its own. Distinct from Project
+	// Directory below, which re-points THIS window at another project.
+	fileMenu->AddItem(new BMenuItem("Open Project" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_OPEN_PROJECT), 'O'));
+
+	// Populated from the preferences file; empty until a project has been
+	// opened at least once.
+	fRecentMenu = new BMenu("Open Recent");
+	fileMenu->AddItem(new BMenuItem(fRecentMenu));
+	_RefreshRecentMenu();
 	// Cmd-W closes the TAB, not the window. Declaring the shortcut on this
 	// item replaces BWindow's built-in Cmd-W, which posts B_QUIT_REQUESTED
 	// to the window and would take every other tab with it. Closing the
@@ -1325,6 +1341,55 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fSettings->Unlock();
 		}
 		break;
+
+	case gui::MSG_OPEN_PROJECT: {
+		// Same picker as Project Directory, but the reply opens a new
+		// window instead of re-pointing this one.
+		BFilePanel* panel = new BFilePanel(B_OPEN_PANEL,
+		                                   new BMessenger(this),
+		                                   nullptr, B_DIRECTORY_NODE, false,
+		                                   new BMessage(gui::MSG_OPEN_PROJECT_PICKED));
+		panel->SetButtonLabel(B_DEFAULT_BUTTON, "Open");
+		panel->Show();
+		break;
+	}
+
+	case gui::MSG_OPEN_PROJECT_PICKED: {
+		entry_ref ref;
+		if (msg->FindRef("refs", &ref) != B_OK) break;
+		BEntry entry(&ref);
+		BPath  path;
+		if (!entry.Exists() || !entry.IsDirectory()
+		    || entry.GetPath(&path) != B_OK) {
+			BAlert* bad = new BAlert("Open Project",
+			    "That is not a directory that exists.",
+			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			bad->Go();
+			break;
+		}
+		_OpenProjectInNewWindow(path.Path());
+		break;
+	}
+
+	case gui::MSG_OPEN_RECENT: {
+		const char* path = nullptr;
+		if (msg->FindString("path", &path) != B_OK || path == nullptr) break;
+
+		// A project can be deleted or unmounted between sessions. Say so
+		// and drop it from the list rather than opening an empty window
+		// pointed at nothing.
+		BEntry entry(path);
+		if (!entry.Exists() || !entry.IsDirectory()) {
+			BAlert* gone = new BAlert("Open Recent",
+			    "That project is no longer there.",
+			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			gone->Go();
+			_ForgetRecentProject(path);
+			break;
+		}
+		_OpenProjectInNewWindow(path);
+		break;
+	}
 
 	case gui::MSG_PROJECT_DIR: {
 		// Directory picker for the app-wide default. Its reply comes back
@@ -2325,6 +2390,14 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 	// now for the wrong one. Drop it before anything below re-stamps it
 	// onto the tabs; _Agents() reloads on next use.
 	fAgents.reset();
+
+	// Remember it for File ▸ Open Recent. Done here rather than at the
+	// picker so every route to a project — the picker, Open Recent, a
+	// restored window — keeps the list current.
+	if (!dir.empty()) {
+		guiprefs::NoteRecentProject(dir);
+		_RefreshRecentMenu();
+	}
 	// The project default model travels with the directory, so it is
 	// re-read here rather than cached anywhere else. Per (b) in the plan it
 	// only seeds NEW sessions: changing the project mid-window does not

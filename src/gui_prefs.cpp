@@ -1,5 +1,7 @@
 #include "gui_prefs.h"
 
+#include <algorithm>
+
 #include <File.h>
 
 #include "paths.h"
@@ -10,6 +12,9 @@ namespace {
 
 // The field holding each window's record.
 constexpr const char* kWindow = "window";
+
+// Recently-opened project roots, most recent first.
+constexpr const char* kRecent = "recent_project";
 
 // A legacy flat file is recognised by any of the keys that used to live at
 // the top level. Checking several rather than one means a file written by
@@ -82,6 +87,51 @@ bool WindowAt(const BMessage& file, int32 index, BMessage& out)
 void AddWindow(BMessage& file, const BMessage& record)
 {
 	file.AddMessage(kWindow, &record);
+}
+
+
+void CarryForwardAppKeys(const BMessage& oldFile, BMessage& newFile)
+{
+	// Only the recent-projects list so far. Anything app-level added
+	// later must be listed here too, or it will be silently dropped by
+	// the next save — the file is always rewritten from scratch.
+	const char* path = nullptr;
+	for (int32 i = 0; oldFile.FindString(kRecent, i, &path) == B_OK; ++i) {
+		if (path != nullptr && path[0] != '\0')
+			newFile.AddString(kRecent, path);
+	}
+}
+
+
+std::vector<std::string> RecentProjects(const BMessage& file)
+{
+	std::vector<std::string> out;
+	const char* path = nullptr;
+	for (int32 i = 0; file.FindString(kRecent, i, &path) == B_OK; ++i) {
+		if (path != nullptr && path[0] != '\0')
+			out.emplace_back(path);
+	}
+	return out;
+}
+
+
+void NoteRecentProject(const std::string& path)
+{
+	if (path.empty()) return;
+
+	BMessage file = LoadFile();
+	std::vector<std::string> recent = RecentProjects(file);
+
+	// Move-to-front, so the list is a genuine MRU rather than a log of
+	// every project ever opened.
+	recent.erase(std::remove(recent.begin(), recent.end(), path),
+	             recent.end());
+	recent.insert(recent.begin(), path);
+	if (recent.size() > kMaxRecentProjects) recent.resize(kMaxRecentProjects);
+
+	file.RemoveName(kRecent);
+	for (const std::string& p : recent) file.AddString(kRecent, p.c_str());
+	WriteFile(file);
 }
 
 } // namespace guiprefs

@@ -11,12 +11,14 @@
 
 #include <atomic>
 #include <cctype>
+#include <algorithm>
 #include <set>
 #include <thread>
 #include <string>
 #include <vector>
 
 #include <Alert.h>
+#include <Application.h>
 #include <Entry.h>
 #include <FilePanel.h>
 #include <Path.h>
@@ -30,6 +32,7 @@
 #include "config.h"
 #include "gui_widgets.h"     // RenameModal
 #include "name_gen.h"
+#include "gui_prefs.h"
 #include "paths.h"
 #include "project_tree.h"
 #include "role_dialog.h"
@@ -384,6 +387,93 @@ agents::RegistryPtr ChatWindow::_Agents() const
 			agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
 	}
 	return fAgents;
+}
+
+
+// Ask the application for a window on `projectDir`. Window creation
+// belongs to the app, so this is a request, not a construction — the same
+// reason File ▸ New Window targets be_app.
+//
+// An already-open window on that project is brought forward instead of
+// opening a second one: a window is a project, so two windows on one
+// project are two views of the same thing, and the user almost always
+// meant "show me that project".
+void ChatWindow::_OpenProjectInNewWindow(const std::string& projectDir)
+{
+	if (projectDir.empty() || be_app == nullptr) return;
+
+	guiprefs::NoteRecentProject(projectDir);
+
+	if (be_app->Lock()) {
+		for (int32 i = 0; i < be_app->CountWindows(); ++i) {
+			ChatWindow* win = dynamic_cast<ChatWindow*>(be_app->WindowAt(i));
+			if (win == nullptr || win == this) continue;
+			bool match = false;
+			if (win->LockWithTimeout(50000) == B_OK) {
+				match = (win->fProjectDir == projectDir);
+				win->Unlock();
+			}
+			if (match) {
+				be_app->Unlock();
+				win->Activate(true);
+				return;
+			}
+		}
+		be_app->Unlock();
+	}
+
+	BMessage open(gui::MSG_NEW_WINDOW);
+	open.AddString("project_dir", projectDir.c_str());
+	be_app->PostMessage(&open);
+}
+
+
+// Rebuild the Open Recent submenu from the preferences file. Cheap enough
+// to redo whenever the list can have changed rather than tracking deltas.
+void ChatWindow::_RefreshRecentMenu()
+{
+	if (fRecentMenu == nullptr) return;
+
+	while (BMenuItem* item = fRecentMenu->RemoveItem((int32)0))
+		delete item;
+
+	const std::vector<std::string> recent =
+		guiprefs::RecentProjects(guiprefs::LoadFile());
+
+	if (recent.empty()) {
+		BMenuItem* none = new BMenuItem("(no recent projects)", nullptr);
+		none->SetEnabled(false);
+		fRecentMenu->AddItem(none);
+		return;
+	}
+
+	for (const std::string& path : recent) {
+		// The leaf identifies the project; the full path is often wider
+		// than a menu should be. It stays in the message either way.
+		BMessage* msg = new BMessage(gui::MSG_OPEN_RECENT);
+		msg->AddString("path", path.c_str());
+		const std::string leaf = paths::Leaf(path);
+		BMenuItem* item =
+			new BMenuItem((leaf.empty() ? path : leaf).c_str(), msg);
+		item->SetTarget(this);
+		fRecentMenu->AddItem(item);
+	}
+}
+
+
+// Drop a project from the recent list — used when opening one finds it
+// gone, so the menu corrects itself rather than offering it again.
+void ChatWindow::_ForgetRecentProject(const std::string& path)
+{
+	BMessage file = guiprefs::LoadFile();
+	std::vector<std::string> recent = guiprefs::RecentProjects(file);
+	recent.erase(std::remove(recent.begin(), recent.end(), path),
+	             recent.end());
+
+	file.RemoveName("recent_project");
+	for (const std::string& p : recent) file.AddString("recent_project", p.c_str());
+	guiprefs::WriteFile(file);
+	_RefreshRecentMenu();
 }
 
 

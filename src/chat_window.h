@@ -289,6 +289,7 @@ private:
 	BMenuItem*     fPlanItem      = nullptr;  // Tools > Plan Mode (checkmark)
 	BMenuItem*     fRemoteItem    = nullptr;  // Tools > Remote Control (checkmark)
 	BMenu*         fSkillMenu    = nullptr;  // Tools > Skills (rebuilt on demand)
+	BMenu*         fRecentMenu = nullptr;  // File ▸ Open Recent
 	BMenuItem*     fCopyItem = nullptr;   // Edit ▸ Copy; greyed without a selection
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
@@ -315,6 +316,12 @@ private:
 	std::unique_ptr<BMessageRunner> fRefreshRunner;
 
 	// Arm (or re-arm) the watches for the current project.
+	// Open (or bring forward) a window for `projectDir`, and record it as
+	// the most recent project.
+	void _OpenProjectInNewWindow(const std::string& projectDir);
+	void _RefreshRecentMenu();
+	void _ForgetRecentProject(const std::string& path);
+
 	void _RearmWatches();
 	// Coalesce a burst of node-monitor messages into one refresh.
 	void _ScheduleTreeRefresh();

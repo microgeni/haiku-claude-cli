@@ -81,6 +81,12 @@ constexpr uint32_t MSG_NEW_TAB         = 'NTAB'; // File: new tab in this window
 constexpr uint32_t MSG_PROJECT_DIR     = 'PRJD'; // File: set project directory
 constexpr uint32_t MSG_PROJECT_DIR_PICKED = 'PRJP'; // reply from its file panel
 
+// Open a project in a NEW window (a window is one project, §12.1), as
+// distinct from MSG_PROJECT_DIR which re-points THIS window.
+constexpr uint32_t MSG_OPEN_PROJECT        = 'OPRJ';
+constexpr uint32_t MSG_OPEN_PROJECT_PICKED = 'OPRP'; // reply from its file panel
+constexpr uint32_t MSG_OPEN_RECENT         = 'ORCT'; // string "path"
+
 // ── Tab → window notifications (docs/TABS_PLAN.md §3) ──────────────────────
 // A ChatTabView never holds a ChatWindow*: everything window-scoped is
 // requested by posting one of these to Window(). That is what lets a tab be

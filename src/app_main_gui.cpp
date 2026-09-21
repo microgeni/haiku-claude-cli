@@ -400,10 +400,19 @@ public:
 	// Each window self-registers as a live remote-control session in its
 	// constructor, so the phone can list/switch between them. Used for the
 	// initial window and every File ▸ New Session.
-	void _SpawnWindow(int32 prefsSlot = 0)
+	// `projectDir` overrides the app's stored working directory; pass
+	// nullptr to inherit it. `prefsSlot` selects which preferences record
+	// the window restores from, or -1 for a genuinely fresh window (no
+	// saved frame, no restored tabs) — which is what File ▸ New Window
+	// wants, since restoring the last layout into a brand-new window
+	// would be indistinguishable from it having opened the wrong thing.
+	void _SpawnWindow(int32 prefsSlot = 0, const char* projectDir = nullptr)
 	{
+		const std::string workingDir =
+			projectDir != nullptr ? std::string(projectDir) : fWorkingDir;
+
 		ChatWindow* win = new ChatWindow(fAuth, fModel, fMaxTokens, fSystemPmt,
-		                                 fNotifyMin, fWorkingDir,
+		                                 fNotifyMin, workingDir,
 		                                 fInitialPrompt, fAutoSend, prefsSlot);
 		win->Show();
 
@@ -428,9 +437,26 @@ public:
 	void MessageReceived(BMessage* msg) override
 	{
 		switch (msg->what) {
-			case gui::MSG_NEW_WINDOW:
-				_SpawnWindow();
+			case gui::MSG_NEW_WINDOW: {
+				// Either "open this project in a window" (from Open
+				// Project / Open Recent, which name one) or File ▸ New
+				// Window, which opens an empty one and then asks.
+				const char* project = nullptr;
+				if (msg->FindString("project_dir", &project) == B_OK
+				    && project != nullptr && project[0] != '\0') {
+					_SpawnWindow(-1, project);
+					break;
+				}
+				_SpawnWindow(-1, "");
+				// Ask which project it is for. Posted to the new window so
+				// the panel belongs to it, and so a cancel simply leaves a
+				// project-less window rather than an aborted launch.
+				if (be_app->CountWindows() > 0) {
+					BWindow* last = be_app->WindowAt(be_app->CountWindows() - 1);
+					if (last != nullptr) last->PostMessage(gui::MSG_PROJECT_DIR);
+				}
 				break;
+			}
 
 			// 'ASKP' — programmatic "ask Claude" from another app (e.g.
 			// Genio's "Ask Claude to fix this"). Carries optional fields:

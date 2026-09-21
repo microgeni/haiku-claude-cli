@@ -40,6 +40,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **File ▸ New Window, Open Project… and Open Recent.** "New Session" was
+  misleading — it opened another window on the *same* project, which is
+  what New Tab does. It is now **New Window**: an empty window that asks
+  which project it is for. **Open Project…** and **Open Recent** open a
+  project in a window of its own, bringing an already-open window for that
+  project forward rather than opening a duplicate. The recent list holds
+  the last 10 projects, most recent first, and drops entries that have
+  gone missing.
+
 - **A multi-window layout is restored on launch.** The preferences file
   described exactly one window — one frame, one project, one tab list — so
   with several open, whichever quit last overwrote the rest and a

@@ -137,3 +137,56 @@ TEST_CASE("a negative index is rejected rather than wrapping")
 	BMessage out;
 	CHECK_FALSE(guiprefs::WindowAt(file, -1, out));
 }
+
+
+TEST_CASE("app-level keys survive a rebuild of the window records")
+{
+	// The file is rewritten from scratch on every save, so anything that
+	// is not a window record has to be carried across explicitly. Without
+	// that, opening a second window would wipe the recent-projects list —
+	// a data-loss bug with no visible cause.
+	BMessage oldFile('GPRF');
+	oldFile.AddString("recent_project", "/Data/Code/one");
+	oldFile.AddString("recent_project", "/Data/Code/two");
+	guiprefs::AddWindow(oldFile, Record("/Data/Code/one", BRect(0, 0, 800, 600)));
+
+	BMessage rebuilt('GPRF');
+	guiprefs::CarryForwardAppKeys(oldFile, rebuilt);
+	guiprefs::AddWindow(rebuilt, Record("/Data/Code/two", BRect(0, 0, 800, 600)));
+
+	const std::vector<std::string> recent = guiprefs::RecentProjects(rebuilt);
+	REQUIRE(recent.size() == 2);
+	CHECK(recent[0] == "/Data/Code/one");
+	CHECK(recent[1] == "/Data/Code/two");
+
+	// And the new layout is what it says it is.
+	CHECK(guiprefs::WindowCount(rebuilt) == 1);
+}
+
+
+TEST_CASE("a file holding only recents describes no windows")
+{
+	// WindowCount() must not mistake app-level keys for a legacy window
+	// record, or a first run that has merely opened a project would
+	// restore a phantom window.
+	BMessage file('GPRF');
+	file.AddString("recent_project", "/Data/Code/one");
+
+	CHECK(guiprefs::WindowCount(file) == 0);
+	BMessage out;
+	CHECK_FALSE(guiprefs::WindowAt(file, 0, out));
+}
+
+
+TEST_CASE("recent projects read back in the order stored")
+{
+	BMessage file('GPRF');
+	file.AddString("recent_project", "/first");
+	file.AddString("recent_project", "/second");
+	file.AddString("recent_project", "/third");
+
+	const std::vector<std::string> recent = guiprefs::RecentProjects(file);
+	REQUIRE(recent.size() == 3);
+	CHECK(recent[0] == "/first");    // most recent first
+	CHECK(recent[2] == "/third");
+}

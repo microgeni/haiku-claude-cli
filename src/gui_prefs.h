@@ -1,6 +1,9 @@
 #ifndef HAIKU_CLAUDE_CLI_GUI_PREFS_H
 #define HAIKU_CLAUDE_CLI_GUI_PREFS_H
 
+#include <string>
+#include <vector>
+
 #include <Message.h>
 
 // The GUI preferences file: a flattened BMessage at paths::GuiPrefsPath().
@@ -39,6 +42,27 @@ bool WindowAt(const BMessage& file, int32 index, BMessage& out);
 
 // Add a window record to a file being built.
 void AddWindow(BMessage& file, const BMessage& record);
+
+// ── Application-level keys ─────────────────────────────────────────────
+// Keys that belong to the app rather than to any one window. They live at
+// the top level alongside the "window" array, which is free for them now
+// that per-window state has moved into records.
+
+// Copy the app-level keys from an existing file into one being rebuilt.
+// Saving writes the file wholesale, so without this every save would
+// discard them.
+void CarryForwardAppKeys(const BMessage& oldFile, BMessage& newFile);
+
+// The recently-opened project roots, most recent first.
+std::vector<std::string> RecentProjects(const BMessage& file);
+
+// Record `path` as the most recent project: moved to the front if already
+// present, trimmed to a fixed maximum. Reads, updates and rewrites the
+// preferences file, so it is safe to call without holding one.
+void NoteRecentProject(const std::string& path);
+
+// How many recent projects are kept.
+constexpr size_t kMaxRecentProjects = 10;
 
 } // namespace guiprefs
 

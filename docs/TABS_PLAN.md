@@ -931,9 +931,19 @@ the existing round-trip, drag-to-input inserting a path. Not built.
   file listing nothing. The app writes the full layout once up front and
   sets `SetAppQuitting`, after which the windows leave the file alone.
   Closing *one* window of several still drops just that one.
-- **`File ▸ New Session` spawns a window on the same project.** It
-  should be *New Window*, opening with no project and prompting; later
-  *Open Project…* and a recent-projects list.
+- ~~**`File ▸ New Session` spawns a window on the same project.**~~
+  **DONE.** It is now *New Window*: an empty window that then asks which
+  project it is for, opened with no preferences record so it does not
+  inherit the last layout's tabs. *Open Project…* and *Open Recent* ship
+  with it; both open the project in a window of its own, and an
+  already-open window on that project is brought forward instead of
+  duplicated — a window is a project, so two windows on one project are
+  two views of the same thing.
+
+  The recent list lives at the top level of `gui_prefs.msg`, which is
+  free now that per-window state moved into records. That needed
+  `CarryForwardAppKeys`: the file is rewritten wholesale on every save,
+  so without it opening a second window would silently wipe the list.
 - **Cross-window drag (§7.2)** now means moving a conversation to
   another project: re-point its working directory and let the next save
   re-file it. Decided; not built.

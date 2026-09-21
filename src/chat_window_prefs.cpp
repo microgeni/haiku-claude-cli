@@ -236,6 +236,12 @@ void ChatWindow::SaveAllWindowPrefs(ChatWindow* excluding)
 	if (sAppQuitting || be_app == nullptr) return;
 
 	BMessage file('GPRF');
+	// The file is rewritten from scratch, so anything app-level — the
+	// recent-projects list — has to be carried across or each save would
+	// quietly erase it.
+	guiprefs::CarryForwardAppKeys(guiprefs::LoadFile(), file);
+
+	bool hasRecords = false;
 	const bool appLocked = be_app->Lock();
 	for (int32 i = 0; i < be_app->CountWindows(); ++i) {
 		ChatWindow* win = dynamic_cast<ChatWindow*>(be_app->WindowAt(i));
@@ -255,21 +261,25 @@ void ChatWindow::SaveAllWindowPrefs(ChatWindow* excluding)
 			BMessage record = win->_BuildPrefsRecord();
 			win->_CacheRecord(record);
 			guiprefs::AddWindow(file, record);
+			hasRecords = true;
 			if (!mine) win->Unlock();
 		} else {
 			// Fall back to what that window last wrote. Dropping it would
 			// silently delete a window from the restored layout, which is
 			// far worse than restoring it at a slightly old size.
 			BMessage cached;
-			if (win->_CachedRecord(cached))
+			if (win->_CachedRecord(cached)) {
 				guiprefs::AddWindow(file, cached);
+				hasRecords = true;
+			}
 		}
 	}
 	if (appLocked) be_app->Unlock();
 
-	// Nothing to write would mean truncating the file to empty, which
-	// would silently discard the layout. Leave the previous one in place.
-	if (guiprefs::WindowCount(file) > 0) guiprefs::WriteFile(file);
+	// Writing a file with no window records would discard the layout, so
+	// leave the previous one in place. (Checked before the carry-forward
+	// keys could make the message look non-empty.)
+	if (hasRecords) guiprefs::WriteFile(file);
 }
 
 
