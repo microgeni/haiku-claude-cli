@@ -1077,6 +1077,10 @@ void ChatWindow::_BuildMenuBar()
 	// width, and the sidebar is the wrong shape for four columns.
 	viewMenu->AddItem(new BMenuItem("Board" B_UTF8_ELLIPSIS,
 		new BMessage(gui::MSG_SHOW_BOARD), 'B', B_SHIFT_KEY));
+	// The feed reads the board, so it sits next to it: what the team has
+	// handed to each other, oldest first.
+	viewMenu->AddItem(new BMenuItem("Activity" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_ACTIVITY), 'A', B_SHIFT_KEY));
 
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
@@ -1784,6 +1788,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ToggleBoardWindow();
 		break;
 
+	case gui::MSG_SHOW_ACTIVITY:
+		_ToggleActivityWindow();
+		break;
+
 	case gui::MSG_RAISE_CHAT:
 		Activate(true);
 		break;
@@ -2207,6 +2215,12 @@ bool ChatWindow::QuitRequested()
 	if (fBoardWindow && fBoardWindow->Lock())
 		fBoardWindow->Quit();
 	fBoardWindow = nullptr;
+
+	// The activity feed hides on close for the same reason and so vetoes
+	// shutdown the same way. Same treatment.
+	if (fActivityWindow && fActivityWindow->Lock())
+		fActivityWindow->Quit();
+	fActivityWindow = nullptr;
 
 	// The project tree is an ordinary child view, freed with the window.
 

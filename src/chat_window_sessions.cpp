@@ -112,12 +112,36 @@ void ChatWindow::_ShowBoardWindow()
 // the same place the tree is rebuilt, so the two never disagree.
 void ChatWindow::_FeedBoardWindow()
 {
-	if (fBoardWindow == nullptr) return;
+	if (fBoardWindow == nullptr && fActivityWindow == nullptr) return;
 	const std::vector<board::Task> tasks = board::List(fProjectDir);
+	const std::vector<board_ui::Person> roster = _TeamRoster();
 
-	// The roster the cards draw faces from. Built here rather than passed
-	// in because _FeedBoardWindow is also called straight from
-	// _ShowBoardWindow, where no tree rebuild has just happened.
+	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
+		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fBoardWindow->SetRoster(roster);
+		fBoardWindow->SetTasks(tasks, fRunningTasks);
+		fBoardWindow->Unlock();
+	}
+
+	// The feed is fed from the same place for the same reason: it reads
+	// the board, so anything that changes the board changes it too.
+	if (fActivityWindow != nullptr && fActivityWindow->Lock()) {
+		fActivityWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fActivityWindow->SetRoster(roster);
+		fActivityWindow->SetTasks(tasks);
+		fActivityWindow->Unlock();
+	}
+}
+
+
+// The team as the board and the feed need it: everyone with a person
+// name, the file their face is stored on, and their role's colour.
+//
+// Built on demand rather than passed in, because _FeedBoardWindow is
+// also called straight from _ShowBoardWindow, where no tree rebuild has
+// just happened.
+std::vector<board_ui::Person> ChatWindow::_TeamRoster() const
+{
 	std::vector<board_ui::Person> roster;
 	for (const session::SessionInfo& s : session::List()) {
 		if (s.person.empty()) continue;
@@ -127,20 +151,53 @@ void ChatWindow::_FeedBoardWindow()
 		board_ui::Person p;
 		p.name        = s.person;
 		p.sessionPath = s.path;
-		// The face's fallback colour is the role's, the same one the tree
-		// draws initials in, so a person looks the same in both places.
+		// The fallback colour is the role's, the same one the tree draws
+		// initials in, so a person looks the same everywhere.
 		if (fAgents != nullptr && !s.role.empty()) {
 			if (const agents::Agent* a = fAgents->Find(s.role))
 				p.hasColor = avatar::ParseColor(a->color, p.color);
 		}
 		roster.push_back(std::move(p));
 	}
+	return roster;
+}
 
-	if (fBoardWindow->Lock()) {
-		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
-		fBoardWindow->SetRoster(roster);
-		fBoardWindow->SetTasks(tasks, fRunningTasks);
-		fBoardWindow->Unlock();
+
+// Toggle the activity feed, mirroring the board's behaviour exactly:
+// hiding it raises the chat window, so the shortcut is a switch rather
+// than a one-way trip.
+void ChatWindow::_ToggleActivityWindow()
+{
+	if (fActivityWindow != nullptr && fActivityWindow->Lock()) {
+		const bool visible = !fActivityWindow->IsHidden();
+		if (visible) fActivityWindow->Hide();
+		fActivityWindow->Unlock();
+		if (visible) { Activate(true); return; }
+	}
+	_ShowActivityWindow();
+}
+
+
+void ChatWindow::_ShowActivityWindow()
+{
+	if (fActivityWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(60), gui::ScalePx(60));
+		frame.right  = frame.left + gui::ScalePx(620);
+		frame.bottom = frame.top  + gui::ScalePx(560);
+		fActivityWindow = new activity_ui::ActivityWindow(frame,
+			BMessenger(this));
+		fActivityWindow->SetProjectName(paths::Leaf(fProjectDir));
+		_FeedBoardWindow();
+		fActivityWindow->Show();
+		return;
+	}
+
+	_FeedBoardWindow();
+	if (fActivityWindow->Lock()) {
+		if (fActivityWindow->IsHidden()) fActivityWindow->Show();
+		fActivityWindow->Activate(true);
+		fActivityWindow->Unlock();
 	}
 }
 

@@ -34,6 +34,11 @@ const char* kAttrStatus   = "claude:status";
 const char* kAttrTitle    = "claude:title";
 const char* kAttrCreated  = "claude:created";
 const char* kAttrModified = "claude:modified";
+// Written once, by SetDone. `modified` is rewritten by every status
+// change and reassignment, so it answers "when was this card last
+// touched", not "when was the reply written" — the second is what an
+// activity history has to sort on.
+const char* kAttrCompleted = "claude:completed";
 const char* kMime         = "text/x-claude-task";
 const char* kDoneSep      = "\n\n---- done ----\n";
 
@@ -243,6 +248,7 @@ std::vector<Task> List(const std::string& projectRoot)
 		ParseStatus(ReadStr(node, kAttrStatus), t.status);
 		t.created  = ReadTime(node, kAttrCreated);
 		t.modified = ReadTime(node, kAttrModified);
+		t.completed = ReadTime(node, kAttrCompleted);
 		out.push_back(std::move(t));
 	}
 	std::sort(out.begin(), out.end(), [](const Task& a, const Task& b) {
@@ -267,6 +273,7 @@ bool Read(const std::string& path, Task& out)
 	ParseStatus(ReadStr(node, kAttrStatus), out.status);
 	out.created  = ReadTime(node, kAttrCreated);
 	out.modified = ReadTime(node, kAttrModified);
+	out.completed = ReadTime(node, kAttrCompleted);
 	const std::string body = Slurp(path);
 	const size_t sep = body.find(kDoneSep);
 	if (sep == std::string::npos) {
@@ -311,6 +318,13 @@ bool SetDone(const std::string& path, const std::string& result)
 		if (!t.request.empty() && t.request.back() != '\n') out << "\n";
 		out << kDoneSep << result;
 		if (!result.empty() && result.back() != '\n') out << "\n";
+	}
+	// Before SetStatus, which rewrites `modified`: this is the timestamp
+	// that survives a later drag between columns.
+	{
+		BNode node(path.c_str());
+		if (node.InitCheck() == B_OK)
+			WriteTime(node, kAttrCompleted, std::time(nullptr));
 	}
 	return SetStatus(path, Status::Done);
 #endif

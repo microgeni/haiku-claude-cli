@@ -41,6 +41,11 @@ struct Task {
 	Status      status = Status::Todo;
 	time_t      created  = 0;
 	time_t      modified = 0;
+	// When the Done note was written. Separate from `modified`, which
+	// SetStatus and Reassign rewrite — dragging a card between columns
+	// bumps that, so it cannot order a history. 0 = not done (or done
+	// before this attribute existed; fall back to `modified`).
+	time_t      completed = 0;
 };
 
 // <root>/.claude/board — created on first Post.

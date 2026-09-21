@@ -35,6 +35,7 @@
 #include <nlohmann/json.hpp>
 
 #include "agents.h"
+#include "activity_window.h"
 #include "board_window.h"
 #include "dir_watch.h"
 #include "chat_session.h"
@@ -350,6 +351,12 @@ private:
 	void _ToggleBoardWindow();
 	void _ShowBoardWindow();
 	void _FeedBoardWindow();
+	void _ToggleActivityWindow();
+	void _ShowActivityWindow();
+	// The roster the board and the feed draw faces from: everyone in this
+	// project with a claude:person name, their session file and their
+	// role colour.
+	std::vector<board_ui::Person> _TeamRoster() const;
 
 	void _RearmWatches();
 	// Coalesce a burst of node-monitor messages into one refresh.
@@ -368,6 +375,7 @@ private:
 	// ── Project sidebar (docked left, Genio-style tree) ──────────────────────
 	ProjectTreeView* fTree        = nullptr;  // team + sessions (Files later)
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
+	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
 	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
