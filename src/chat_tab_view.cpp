@@ -1723,8 +1723,15 @@ bool ChatTabView::LoadSession(const std::string& path)
 {
 	_DismissWelcome();
 	if (path.empty()) return false;
+	// An empty transcript is legitimate: a person exists from the moment
+	// they are created, before their first turn. session::Load() returns
+	// an empty array for an unreadable file too, so readability is probed
+	// through LoadSettings, which fails only when the file cannot be read.
+	// Refusing here used to leave the tab on a fresh, nameless session, so
+	// the person's first turn saved to a NEW file with no role or name.
+	session::SessionSettings probe;
+	if (!session::LoadSettings(path, probe)) return false;
 	nlohmann::json loaded = session::Load(path);
-	if (loaded.empty()) return false;
 
 	// Cancel any running worker first.
 	CancelTurn();
