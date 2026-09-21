@@ -32,6 +32,10 @@ constexpr uint32_t MSG_LUDICROUS     = 'LUDC'; // Tools > Ludicrous Mode toggle
 constexpr uint32_t MSG_PLAN_MODE     = 'PLAN'; // Tools > Plan Mode toggle
 constexpr uint32_t MSG_LEARN_SKILL   = 'LRNS'; // Tools > Learn a Skill…
 constexpr uint32_t MSG_RUN_SKILL     = 'RSKL'; // Tools > Skills > <name>; "skill" string
+// Pin or unpin a skill: string "skill", bool "pinned". Pinning exempts a
+// skill from every automatic lifecycle transition, so it is the way out
+// of the garbage collector for something used rarely but worth keeping.
+constexpr uint32_t MSG_PIN_SKILL     = 'PSKL';
 constexpr uint32_t MSG_REMOTE_CONTROL = 'RMTC'; // Tools > Remote Control toggle
 constexpr uint32_t MSG_REMOTE_APPEND  = 'RMAP'; // remote turn finished: append to history
 constexpr uint32_t MSG_BROWSE_WORKDIR = 'BRWD'; // Settings: browse for working dir

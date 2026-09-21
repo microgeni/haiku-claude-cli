@@ -239,7 +239,9 @@ private:
 	// the turn lifecycle now lives in ChatTabView; menu items and shortcuts
 	// are forwarded to the front tab. What is left here is genuinely
 	// window-scoped.
-	void _RefreshSkillMenu();    // rebuild Tools > Skills from disk
+	// `reload` re-reads the skills from disk; pass false to only re-apply
+	// the front tab's role scoping to what is already loaded.
+	void _RefreshSkillMenu(bool reload = true);    // rebuild Tools > Skills from disk
 	void _UpdateTitle();         // set window title from model + state
 	void _SaveSession();         // session->Save() + refresh session list
 	void _ShowDiagnostics();     // open the Help ▸ Diagnostics report window

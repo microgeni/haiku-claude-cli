@@ -2091,6 +2091,20 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (_Tab() != nullptr) _Tab()->CopyTranscriptAsMarkdown();
 		break;
 
+	case gui::MSG_PIN_SKILL: {
+		const char* name = nullptr;
+		bool pinned = true;
+		if (msg->FindString("skill", &name) != B_OK || name == nullptr) break;
+		msg->FindBool("pinned", &pinned);
+		if (skills::SetPinned(name, pinned) && _Tab() != nullptr) {
+			_Tab()->AppendNotice(std::string(name)
+				+ (pinned ? " pinned \xE2\x80\x94 it will not be collected\n"
+				          : " unpinned\n"));
+		}
+		_RefreshSkillMenu();
+		break;
+	}
+
 	case gui::MSG_TAB_STATE:		// The front tab's session changed underneath us (model, topic,
 		// loaded file, turn finished). Resync everything window-scoped that
 		// is derived from it.
@@ -2186,7 +2200,7 @@ bool ChatWindow::QuitRequested()
 // menu is built and again after /learn, so a freshly authored skill shows
 // up without restarting. Archived skills are listed too — the user asking
 // for one by name is exactly the signal that revives it.
-void ChatWindow::_RefreshSkillMenu()
+void ChatWindow::_RefreshSkillMenu(bool reload)
 {
 	if (!fSkillMenu) return;
 
@@ -2194,7 +2208,12 @@ void ChatWindow::_RefreshSkillMenu()
 	while (BMenuItem* old = fSkillMenu->RemoveItem(int32(0)))
 		delete old;
 
-	skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
+	// Re-reading the disk is for when the skill SET can have changed (a
+	// new one written, the collector having run). A tab switch only
+	// changes which role is looking, so it rebuilds from what is already
+	// loaded rather than scanning on every MSG_TAB_STATE.
+	if (reload)
+		skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
 	const auto& all = skills::All();
 
 	if (all.empty()) {
@@ -2204,15 +2223,65 @@ void ChatWindow::_RefreshSkillMenu()
 		return;
 	}
 
+	// The menu is scoped the same way the system prompt is: this tab's
+	// role sees its own skills plus the shared ones. Showing everything
+	// here while the prompt showed a subset would make the two disagree
+	// about what this person can do.
+	const std::string role = (_Session() != nullptr) ? _Session()->Role()
+	                                                 : std::string();
+
+	int shown = 0;
 	for (const auto& s : all) {
-		// Label with the description so the menu is self-documenting.
+		if (!skills::InScopeForRole(s, role)) continue;
+
+		// Lifecycle state, spelled out. This matters now that a skill
+		// left alone long enough is deleted: a user who cannot see that
+		// something is on its way out cannot rescue it, and the first
+		// they would know is its absence.
 		std::string label = s.name;
+		if (s.pinned)                  label = "\xF0\x9F\x93\x8C " + label; // 📌
+		if (s.state == "stale")        label += "  (stale)";
+		else if (s.state == "archived") label += "  (archived)";
+		else if (s.state == "garbage")  label += "  (to be deleted)";
 		if (!s.description.empty())
 			label += "  \xE2\x80\x94  " + s.description;   // —
+
 		BMessage* msg = new BMessage(gui::MSG_RUN_SKILL);
 		msg->AddString("skill", s.name.c_str());
 		fSkillMenu->AddItem(new BMenuItem(label.c_str(), msg));
+		++shown;
 	}
+
+	if (shown == 0) {
+		BMenuItem* none = new BMenuItem("(no skills for this role)", nullptr);
+		none->SetEnabled(false);
+		fSkillMenu->AddItem(none);
+	}
+
+	// Pinning is the escape hatch from automatic deletion, so it has to
+	// exist somewhere a GUI user can reach — it was CLI-only (/skills
+	// pin), which was survivable while nothing was ever deleted and is
+	// not now. Kept in its own submenu so a click in the list above still
+	// means "run this".
+	fSkillMenu->AddSeparatorItem();
+	BMenu* pinMenu = new BMenu("Keep (pin)");
+	for (const auto& s : all) {
+		if (!skills::InScopeForRole(s, role)) continue;
+		BMessage* msg = new BMessage(gui::MSG_PIN_SKILL);
+		msg->AddString("skill", s.name.c_str());
+		msg->AddBool("pinned", !s.pinned);
+		BMenuItem* item = new BMenuItem(s.name.c_str(), msg);
+		item->SetMarked(s.pinned);
+		pinMenu->AddItem(item);
+	}
+	if (pinMenu->CountItems() == 0) {
+		BMenuItem* none = new BMenuItem("(nothing to pin)", nullptr);
+		none->SetEnabled(false);
+		pinMenu->AddItem(none);
+	}
+	pinMenu->SetTargetForItems(this);
+	fSkillMenu->AddItem(new BMenuItem(pinMenu));
+
 	fSkillMenu->SetTargetForItems(this);
 }
 
@@ -2374,6 +2443,9 @@ void ChatWindow::_SyncChromeToSession()
 	session->SetAgents(_Agents());
 
 	if (fInputItem && _Tab() != nullptr) fInputItem->SetMarked(_Tab()->InputVisible());
+	// The skills menu is role-scoped, and the role belongs to the front
+	// tab, so it has to follow a tab switch like the model checkmark does.
+	_RefreshSkillMenu(false);
 	// Copy is only meaningful with a selection; the menu says so. Checked
 	// against the focused view first, for the same reason the handler
 	// routes there.
@@ -2444,10 +2516,13 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 	msg->FindBool("notify",   &notify);
 	msg->FindString("preview", &preview);
 
-	// A /learn turn may have written a new SKILL.md — rescan so it appears
-	// in Tools ▸ Skills without needing a restart.
-	if (learn)
-		_RefreshSkillMenu();
+	// Any turn may now have written a SKILL.md, not just a /learn one:
+	// skills are created automatically when something worth repeating is
+	// finished. Rescanning unconditionally is what makes a freshly
+	// written skill appear without a restart — gating this on `learn` was
+	// correct only while /learn was the sole way one could appear.
+	(void)learn;
+	_RefreshSkillMenu();
 
 	// Keep the project tree current: the title or turn count may have
 	// changed, or this may be a brand-new session file that should now

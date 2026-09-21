@@ -6,6 +6,27 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Skills are role-scoped.** A `role:` key in a skill's frontmatter puts
+  it in that role's prompt only; a skill with no role stays shared with
+  everyone, so existing skills are unaffected. Tools ▸ Skills is scoped
+  the same way and follows the front tab.
+
+- **Skills are created automatically.** Finishing something worth
+  repeating now writes the skill rather than offering to — the prompt to
+  confirm arrived exactly when you had moved on. It says in one line what
+  it saved, and improves an existing skill rather than adding a
+  near-duplicate.
+
+- **A garbage collector for unused skills.** Past a long threshold (180
+  days) an unused skill is marked garbage and removed by a later sweep.
+  Marking and sweeping are separate and the sweep runs first, so a skill
+  is never created, marked and deleted without a chance to see it —
+  using it revives it, and **Tools ▸ Skills ▸ Keep (pin)** exempts it
+  permanently. Every removal is logged. Pinning was previously reachable
+  only from the CLI.
+
 ### Fixed
 
 - **The agent registry is now per-project, not process-wide.** Two project

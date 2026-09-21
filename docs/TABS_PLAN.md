@@ -1116,6 +1116,21 @@ the tool description rather than a fixed org chart.
   presses **Run** (user-gated by default; a per-person *autonomous*
   switch later); the result becomes the task's Done note and is told
   to the requester on their next turn rather than blocking them.
+- **The skills registry is process-wide, and project skills are
+  cwd-relative.** `skills::Load()` replaces a single global vector and
+  `paths::ProjectSkillsDir()` resolves against the process working
+  directory, not the window's project. Same shape as the agent-registry
+  bug fixed in 2f6d21e, with the same two consequences: two project
+  windows share one skill set, and whichever refreshed last wins.
+
+  It has not bitten yet because every window scanned the same cwd, so
+  the result was at least consistent. It matters more now that skills are
+  created automatically into a project and that a role's skills are meant
+  to be that project's. The fix is the one that worked for agents —
+  immutable per-project snapshots behind a shared_ptr, with a scoped
+  install for the worker thread — plus a `ProjectSkillsDir(root)`
+  overload to match `ProjectAgentsDir(root)`.
+
 - Cost visibility per delegated turn in the asker's transcript.
 - A meeting tab (one message, every person in a role answers). Later.
 

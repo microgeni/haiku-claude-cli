@@ -234,3 +234,40 @@ TEST_CASE("a pinned skill is never collected")
 	// reaches the state the sweep acts on.
 	CHECK(t.Exists("precious"));
 }
+
+
+TEST_CASE("menu scoping matches prompt scoping")
+{
+	// Tools > Skills filters with InScopeForRole, the same predicate
+	// SystemBlock() uses. If the two ever diverge the menu would offer a
+	// person skills their prompt says they do not have, or hide ones it
+	// says they do — and either way the disagreement is invisible until
+	// somebody notices the menu lying.
+	TempSkills t;
+	REQUIRE_FALSE(t.root.empty());
+	t.Write("shared-thing", "Everyone.");
+	t.Write("ship-it",      "Release.", "developer");
+	t.Write("pick-colours", "Palette.", "designer");
+	t.Load();
+
+	const std::string role = "developer";
+
+	// What the menu would show.
+	std::vector<std::string> menu;
+	for (const auto& s : skills::All())
+		if (skills::InScopeForRole(s, role)) menu.push_back(s.name);
+
+	// What the prompt shows.
+	std::string block;
+	{
+		skills::ScopedRole scope(role);
+		block = skills::SystemBlock();
+	}
+
+	REQUIRE(menu.size() == 2);
+	for (const std::string& name : menu)
+		CHECK(block.find(name) != std::string::npos);
+
+	// And the one left out of the menu is left out of the prompt too.
+	CHECK(block.find("pick-colours") == std::string::npos);
+}
