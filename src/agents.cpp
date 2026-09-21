@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdio>
 #include <dirent.h>
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
+
+#include "paths.h"
 
 namespace agents {
 
@@ -87,6 +91,7 @@ void parse_frontmatter(const std::string& fm, Agent& agent) {
 		else if (key == "tools")       agent.tools = val;
 		else if (key == "model")       agent.model = val;
 		else if (key == "color")       agent.color = val;
+		else if (key == "title")       agent.title = val;
 	}
 }
 
@@ -96,6 +101,7 @@ void load_agent_file(const std::string& path, const std::string& fileStem) {
 
 	Agent agent;
 	agent.name = fileStem;  // default; frontmatter overrides
+	agent.path = path;
 	std::string fm, body;
 	split_frontmatter(content, fm, body);
 	parse_frontmatter(fm, agent);
@@ -133,6 +139,45 @@ void Load(const std::string& userDir, const std::string& projectDir) {
 	scan_dir(projectDir);
 	std::sort(g_agents.begin(), g_agents.end(),
 		[](const Agent& a, const Agent& b) { return a.name < b.name; });
+}
+
+std::string Save(const Agent& agent, const std::string& dir) {
+	if (agent.name.empty() || dir.empty()) return {};
+	paths::MkdirP(dir);
+	const std::string path = dir + "/" + agent.name + ".md";
+
+	// A value with a colon or leading '#' would be misparsed by the
+	// reader above, so quote anything that is not a bare word.
+	auto quoted = [](const std::string& v) {
+		const bool bare = v.find_first_of(":#\"'\n") == std::string::npos;
+		if (bare) return v;
+		std::string out = "\"";
+		for (char c : v) {
+			if (c == '"')       out += '\'';   // the reader does not unescape
+			else if (c == '\n') out += ' ';
+			else                out += c;
+		}
+		return out + "\"";
+	};
+
+	std::ofstream out(path, std::ios::trunc);
+	if (!out) return {};
+	out << "---\n";
+	out << "name: " << agent.name << "\n";
+	if (!agent.title.empty())       out << "title: "       << quoted(agent.title)       << "\n";
+	if (!agent.description.empty()) out << "description: " << quoted(agent.description) << "\n";
+	if (!agent.model.empty())       out << "model: "       << agent.model               << "\n";
+	if (!agent.color.empty())       out << "color: "       << quoted(agent.color)       << "\n";
+	if (!agent.tools.empty())       out << "tools: "       << quoted(agent.tools)       << "\n";
+	out << "---\n";
+	out << agent.prompt;
+	if (agent.prompt.empty() || agent.prompt.back() != '\n') out << "\n";
+	return out ? path : std::string();
+}
+
+bool Delete(const std::string& path) {
+	if (path.empty()) return false;
+	return std::remove(path.c_str()) == 0 || errno == ENOENT;
 }
 
 const std::vector<Agent>& All() { return g_agents; }

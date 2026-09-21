@@ -87,6 +87,7 @@ ChatSession::Settings() const
 	s.workingDir   = fWorkingDir;
 	s.projectDir   = fProjectDir;
 	s.role         = fRole;
+	s.person       = fPerson;
 	s.maxTokens    = fMaxTokens;
 	return s;
 }
@@ -101,7 +102,8 @@ ChatSession::ApplySettings(const session::SessionSettings& s)
 	// Role is applied unconditionally: an empty saved role means the
 	// conversation is unassigned, which must not be masked by whatever
 	// role the tab happened to inherit before the file was loaded.
-	fRole = s.role;
+	fRole   = s.role;
+	fPerson = s.person;
 	if (s.maxTokens > 0)         fMaxTokens    = s.maxTokens;
 }
 
@@ -109,6 +111,10 @@ ChatSession::ApplySettings(const session::SessionSettings& s)
 std::string
 ChatSession::Label() const
 {
+	// A person is labelled by who they are, not what was last discussed:
+	// the tab strip is narrow and the name is what tells two developers
+	// apart. The topic still shows in the tree row beside the name.
+	if (!fPerson.empty()) return fPerson;
 	if (!fConvTopic.empty()) return fConvTopic;
 	return "GUI session " + std::to_string(fRegistrySessionId);
 }
@@ -470,10 +476,16 @@ ChatSession::SetTurnCommitted(bool committed)
 void
 ChatSession::Save()
 {
-	if (fMessages.empty()) return;
+	// An empty conversation is not worth a file — except a person, who
+	// exists from the moment they are created: they must appear in the
+	// tree and be restored on relaunch before their first turn.
+	if (fMessages.empty() && fPerson.empty()) return;
 	const std::string saved = session::Save(
 		fSessionPath,
-		fConvTopic.empty() ? "Untitled" : fConvTopic,
+		// A person with nothing discussed yet is filed under their name,
+		// which also seeds a readable filename slug.
+		fConvTopic.empty() ? (fPerson.empty() ? "Untitled" : fPerson)
+		                   : fConvTopic,
 		fModel,
 		fTurnCount,
 		fMessages,

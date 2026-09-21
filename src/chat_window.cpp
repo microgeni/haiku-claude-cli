@@ -1012,18 +1012,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				// Opening: the project section is not covered by the
 				// per-tab SetValues sync, so populate it here. The id list
 				// comes from the Model menu so the two can't disagree.
-				std::vector<std::string> ids;
-				if (fModelMenu) {
-					for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
-						const BMenuItem* item = fModelMenu->ItemAt(i);
-						const char* id = nullptr;
-						if (item && item->Message()
-						    && item->Message()->FindString("model", &id) == B_OK
-						    && id)
-							ids.emplace_back(id);
-					}
-				}
-				fSettings->SetProject(fProjectDir, fProjectDefaultModel, ids);
+				fSettings->SetProject(fProjectDir, fProjectDefaultModel, _ModelIds());
 				fSettings->SetRoleChoices(_RoleNames(), _Session()->Role());
 			}
 			fSettings->Toggle();
@@ -1176,6 +1165,57 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			_NewSessionInRole(role);
 		break;
 	}
+
+	case gui::MSG_ROLE_NEW:
+		_NewRole();
+		break;
+
+	case gui::MSG_ROLE_EDIT: {
+		const char* role = nullptr;
+		if (msg->FindString("role", &role) == B_OK && role && role[0])
+			_EditRole(role);
+		break;
+	}
+
+	case gui::MSG_ROLE_DELETE: {
+		const char* role = nullptr;
+		if (msg->FindString("role", &role) == B_OK && role && role[0])
+			_DeleteRole(role);
+		break;
+	}
+
+	case gui::MSG_ROLE_SAVE:
+		_SaveRole(msg);
+		break;
+
+	case gui::MSG_PERSON_RENAME:
+		_RenamePerson();
+		break;
+
+	case gui::MSG_PERSON_PICTURE:
+		_ChoosePersonPicture();
+		break;
+
+	case gui::MSG_PERSON_PICTURE_FILE: {
+		// From the picker's "Choose file…": open the file panel for the
+		// session the picker was bound to.
+		const char* session = nullptr;
+		if (msg->FindString("session", &session) == B_OK && session && session[0])
+			_ChoosePersonPictureFile(session);
+		break;
+	}
+
+	case gui::MSG_AVATAR_PICKED:
+		_AvatarPicked(msg);
+		break;
+
+	case gui::MSG_PERSON_PICTURE_PICKED:
+		_PersonPicturePicked(msg);
+		break;
+
+	case gui::MSG_PERSON_CLEAR_PICTURE:
+		_ClearPersonPicture();
+		break;
 
 	case gui::MSG_FIND_NEXT:
 		if (_Tab() != nullptr) _Tab()->FindNext(true);

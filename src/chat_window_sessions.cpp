@@ -14,13 +14,20 @@
 #include <vector>
 
 #include <Alert.h>
+#include <Entry.h>
+#include <FilePanel.h>
+#include <Path.h>
 #include <SplitView.h>
 
 #include "agents.h"
+#include "avatar.h"
+#include "avatar_picker.h"
 #include "config.h"
 #include "gui_widgets.h"     // RenameModal
+#include "name_gen.h"
 #include "paths.h"
 #include "project_tree.h"
+#include "role_dialog.h"
 #include "session_store.h"
 
 // ---------------------------------------------------------------------------
@@ -73,7 +80,7 @@ void ChatWindow::_RefreshSessionList()
 	agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir(fProjectDir));
 	std::vector<RoleInfo> roles;
 	for (const agents::Agent& a : agents::All())
-		roles.push_back({ a.name, a.color });
+		roles.push_back({ a.name, a.color, a.title });
 
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
@@ -99,20 +106,24 @@ void ChatWindow::_SyncTreeOpenState()
 }
 
 // ---------------------------------------------------------------------------
-// New conversation in a role
+// People
 // ---------------------------------------------------------------------------
 
-// Double-click on a role in the tree (or its context menu). Opens a new tab
-// the usual way — inheriting the front tab's settings — then binds it to
-// the role. The role's own model, if its definition names one, replaces
-// the inherited model: starting a conversation AS the architect is a more
-// specific statement than "same as the tab I was looking at".
+// Double-click on a role in the tree (or its "New person"). A person is a
+// long-lived conversation held in a role, with a name: open a new tab the
+// usual way — inheriting the front tab's settings — bind it to the role,
+// give it a generated name, and save it at once so the person exists in
+// the tree from this moment rather than after their first turn. The
+// role's own model, if its definition names one, replaces the inherited
+// model: starting a conversation AS a developer is a more specific
+// statement than "same as the tab I was looking at".
 void ChatWindow::_NewSessionInRole(const std::string& role)
 {
 	_NewTab();
 	ChatSession* session = _Session();
 	if (session == nullptr) return;
 	session->SetRole(role);
+	session->SetPerson(namegen::Generate());
 
 	if (const agents::Agent* agent = agents::Find(role)) {
 		if (!agent->model.empty()) {
@@ -121,8 +132,126 @@ void ChatWindow::_NewSessionInRole(const std::string& role)
 			if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
 		}
 	}
+	session->Save();
+	// The face is initials in the role colour by default (nothing stored);
+	// Choose picture… offers the pool and the user's own images.
 	_SyncChromeToSession();
+	_RefreshSessionList();
 }
+
+void ChatWindow::_RenamePerson()
+{
+	if (fTree == nullptr) return;
+	std::string path, title;
+	if (!fTree->SelectedSession(path, title)) return;
+
+	// Current name: from the open tab if there is one, else the file.
+	std::string current;
+	ChatTabView* openTab = nullptr;
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab && tab->Session() && tab->Session()->SessionPath() == path) {
+				openTab = tab;
+				current = tab->Session()->Person();
+			}
+		}
+	}
+	if (current.empty()) {
+		for (const session::SessionInfo& s : session::List())
+			if (s.path == path) { current = s.person; break; }
+	}
+
+	RenameModal* modal = new RenameModal(current, "Rename Person",
+	                                     "Name:", "Rename");
+	std::string name = modal->Go();   // self-quits
+	while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
+		name.erase(name.begin());
+	while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+		name.pop_back();
+	if (name.empty() || name == current) return;
+
+	if (session::SetPerson(path, name)) {
+		if (openTab != nullptr && openTab->Session() != nullptr) {
+			openTab->Session()->SetPerson(name);
+			fTabView->RefreshTabLabels();
+		}
+		_RefreshSessionList();
+	}
+}
+
+void ChatWindow::_ChoosePersonPicture()
+{
+	if (fTree == nullptr) return;
+	std::string path, title;
+	if (!fTree->SelectedSession(path, title)) return;
+	// The picker owns itself: it posts MSG_AVATAR_PICKED (or
+	// MSG_PERSON_PICTURE_FILE) here with the session path and quits.
+	(new AvatarPicker(this, path))->Show();
+}
+
+void ChatWindow::_ChoosePersonPictureFile(const std::string& sessionPath)
+{
+	// The reply carries the session path, so the pick is bound to the
+	// person it was opened for even if the selection moves meanwhile.
+	BMessage* reply = new BMessage(gui::MSG_PERSON_PICTURE_PICKED);
+	reply->AddString("session", sessionPath.c_str());
+	BFilePanel* panel = new BFilePanel(B_OPEN_PANEL, new BMessenger(this),
+	                                   nullptr, B_FILE_NODE, false, reply);
+	panel->SetButtonLabel(B_DEFAULT_BUTTON, "Use as picture");
+	panel->Show();
+}
+
+void ChatWindow::_AvatarPicked(const BMessage* msg)
+{
+	const char* session = nullptr;
+	if (msg->FindString("session", &session) != B_OK || !session || !session[0])
+		return;
+	int32 pool = -1;
+	const char* file = nullptr;
+	bool clear = false;
+	bool ok = false;
+	if (msg->FindInt32("pool", &pool) == B_OK)
+		ok = avatar::SetPoolFace(session, pool);
+	else if (msg->FindString("file", &file) == B_OK && file)
+		ok = avatar::SetPicture(session, file);
+	else if (msg->FindBool("clear", &clear) == B_OK && clear)
+		ok = avatar::ClearPicture(session);
+	if (ok) _RefreshSessionList();
+}
+
+void ChatWindow::_PersonPicturePicked(const BMessage* msg)
+{
+	entry_ref ref;
+	const char* sessionPath = nullptr;
+	if (msg->FindRef("refs", &ref) != B_OK
+	    || msg->FindString("session", &sessionPath) != B_OK || !sessionPath)
+		return;
+	BEntry entry(&ref);
+	BPath  image;
+	if (!entry.Exists() || entry.GetPath(&image) != B_OK) return;
+
+	if (!avatar::SetPicture(sessionPath, image.Path())) {
+		BAlert* bad = new BAlert("Picture",
+		    "That file could not be read as an image.",
+		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		bad->Go();
+		return;
+	}
+	_RefreshSessionList();
+}
+
+void ChatWindow::_ClearPersonPicture()
+{
+	if (fTree == nullptr) return;
+	std::string path, title;
+	if (!fTree->SelectedSession(path, title)) return;
+	if (avatar::ClearPicture(path)) _RefreshSessionList();
+}
+
+// ---------------------------------------------------------------------------
+// Roles
+// ---------------------------------------------------------------------------
 
 // The team's role names, for the Settings picker. Reads the registry as
 // last loaded by _RefreshSessionList (this window's project).
@@ -132,6 +261,89 @@ std::vector<std::string> ChatWindow::_RoleNames() const
 	for (const agents::Agent& a : agents::All())
 		names.push_back(a.name);
 	return names;
+}
+
+// The Model menu's ids, so every picker offers exactly what the menu
+// does — the live fetch when it has landed, the fallback list before.
+std::vector<std::string> ChatWindow::_ModelIds() const
+{
+	std::vector<std::string> ids;
+	if (fModelMenu == nullptr) return ids;
+	for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
+		const BMenuItem* item = fModelMenu->ItemAt(i);
+		const char* id = nullptr;
+		if (item && item->Message()
+		    && item->Message()->FindString("model", &id) == B_OK && id)
+			ids.emplace_back(id);
+	}
+	return ids;
+}
+
+void ChatWindow::_NewRole()
+{
+	// The dialog owns itself: it posts MSG_ROLE_SAVE here and quits.
+	(new RoleDialog(this, nullptr, fProjectDir, paths::UserAgentsDir(),
+	                _ModelIds()))->Show();
+}
+
+void ChatWindow::_EditRole(const std::string& role)
+{
+	const agents::Agent* agent = agents::Find(role);
+	if (agent == nullptr) return;
+	(new RoleDialog(this, agent, fProjectDir, paths::UserAgentsDir(),
+	                _ModelIds()))->Show();
+}
+
+void ChatWindow::_DeleteRole(const std::string& role)
+{
+	const agents::Agent* agent = agents::Find(role);
+	if (agent == nullptr || agent->path.empty()) return;
+
+	// People are never deleted with their role: they move to Unassigned
+	// (the tree already files a session whose role is unknown there) and
+	// keep their name, picture and transcript.
+	const std::string text = "Delete the role \"" + role + "\"?\n\n"
+		"People in it keep their conversations and move to Unassigned. "
+		"The role's definition file is removed.";
+	BAlert* confirm = new BAlert("Delete role", text.c_str(),
+	    "Cancel", "Delete", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	confirm->SetShortcut(0, B_ESCAPE);
+	if (confirm->Go() != 1) return;
+
+	if (agents::Delete(agent->path)) _RefreshSessionList();
+}
+
+void ChatWindow::_SaveRole(const BMessage* msg)
+{
+	auto str = [&](const char* key) {
+		const char* v = nullptr;
+		return (msg->FindString(key, &v) == B_OK && v) ? std::string(v)
+		                                                : std::string();
+	};
+	agents::Agent agent;
+	agent.name        = str("name");
+	agent.title       = str("title");
+	agent.description = str("description");
+	agent.color       = str("color");
+	agent.model       = str("model");
+	agent.tools       = str("tools");
+	agent.prompt      = str("prompt");
+	const std::string dir      = str("dir");
+	const std::string original = str("original_path");
+
+	const std::string written = agents::Save(agent, dir);
+	if (written.empty()) {
+		BAlert* bad = new BAlert("Role",
+		    ("Could not write the role to " + dir).c_str(),
+		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		bad->Go();
+		return;
+	}
+	// The dialog locks id and location on edit, so this only fires if a
+	// future change lets them move; kept so the old file cannot linger.
+	if (!original.empty() && original != written)
+		agents::Delete(original);
+	_RefreshSessionList();
 }
 
 // ---------------------------------------------------------------------------

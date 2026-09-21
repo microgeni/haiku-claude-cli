@@ -44,6 +44,7 @@ struct SessionInfo {
 	                       // "" for sessions saved before projects existed
 	std::string role;      // claude:role — agent name this conversation is
 	                       // held in; "" = unassigned
+	std::string person;    // claude:person — the team member this is; "" = none
 	int32_t     turns    = 0;
 	time_t      created  = 0;
 	time_t      modified = 0;
@@ -61,6 +62,7 @@ struct SessionSettings {
 	std::string workingDir;
 	std::string projectDir;
 	std::string role;
+	std::string person;
 	int         maxTokens = 0;   // 0 = unset (caller keeps its default)
 };
 
@@ -92,6 +94,10 @@ bool Delete(const std::string& path);
 // stored in the file-body envelope) without touching the conversation.
 // Cheap — does not rewrite the messages. Returns true on success.
 bool Rename(const std::string& path, const std::string& newTitle);
+
+// Set (or clear, with "") the claude:person attribute on a session file
+// — the team member's name. Attribute only; see the note in the .cpp.
+bool SetPerson(const std::string& path, const std::string& person);
 
 // List all sessions in the sessions directory, sorted by modified
 // time descending (most recent first).

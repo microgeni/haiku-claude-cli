@@ -214,8 +214,19 @@ private:
 	void _ToggleSessionList();          // collapse/expand the project sidebar
 	void _RefreshSessionList();         // rebuild the tree from session::List()
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
-	void _NewSessionInRole(const std::string& role); // tree: new tab bound to a role
+	void _NewSessionInRole(const std::string& role); // tree: new person in a role
 	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
+	std::vector<std::string> _ModelIds() const;      // the Model menu's ids, for pickers
+	void _NewRole();                                 // Role dialog, blank
+	void _EditRole(const std::string& role);         // Role dialog on an existing one
+	void _DeleteRole(const std::string& role);       // confirm, remove the file
+	void _SaveRole(const BMessage* msg);             // MSG_ROLE_SAVE from the dialog
+	void _RenamePerson();                            // selected person in the tree
+	void _ChoosePersonPicture();                     // open the face picker for the selected person
+	void _ChoosePersonPictureFile(const std::string& sessionPath); // file panel instead
+	void _AvatarPicked(const BMessage* msg);         // picker's answer
+	void _PersonPicturePicked(const BMessage* msg);  // file panel's answer
+	void _ClearPersonPicture();                      // back to initials
 	void _LoadSelectedSession();        // load the highlighted session
 	void _DeleteSelectedSession();      // delete the highlighted session (confirm)
 	void _RenameSelectedSession();      // rename the highlighted session (prompt)

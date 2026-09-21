@@ -79,6 +79,13 @@ public:
 	const std::string& Role() const           { return fRole; }
 	void  SetRole(const std::string& r)       { fRole = r; }
 
+	// The team member this conversation IS. A person is a long-lived
+	// conversation held in a role: their memory is this transcript. Empty
+	// for a conversation that is not a person (unassigned, or in a role
+	// but started before people existed).
+	const std::string& Person() const         { return fPerson; }
+	void  SetPerson(const std::string& p)     { fPerson = p; }
+
 	// The app-wide default, pushed in by the window from the GUI prefs.
 	// Not persisted per-session: it is a preference, not conversation state.
 	const std::string& ProjectDir() const     { return fProjectDir; }
@@ -235,6 +242,7 @@ private:
 	std::string    fSystemPrompt;
 	std::string    fWorkingDir;
 	std::string    fRole;
+	std::string    fPerson;
 	bool           fNotificationsEnabled = true;
 	int            fNotifyMinSec         = 5;
 

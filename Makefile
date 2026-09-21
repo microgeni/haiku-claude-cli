@@ -121,6 +121,10 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/role_dialog.cpp       \
+    $(SRCDIR)/avatar.cpp            \
+    $(SRCDIR)/avatar_picker.cpp     \
+    $(SRCDIR)/name_gen.cpp          \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/chat_window.cpp       \
@@ -255,6 +259,10 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/role_dialog.cpp       \
+    $(SRCDIR)/avatar.cpp            \
+    $(SRCDIR)/avatar_picker.cpp     \
+    $(SRCDIR)/name_gen.cpp          \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
@@ -303,7 +311,7 @@ endif
 GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES) \
                 -I$(SRCDIR)/gtab
 GUI_LIBS     := $(CURL_LIBS) $(OPENSSL_LIBS) $(YAMLCPP_LIBS) \
-                -pthread -lbe -lshared -lnetwork -ltracker $(GUI_EXTRA_LIBS)
+                -pthread -lbe -lshared -lnetwork -ltracker -ltranslation $(GUI_EXTRA_LIBS)
 
 $(BUILDDIR)/gui_%.o: $(SRCDIR)/%.cpp | $(BUILDDIR)
 	@mkdir -p $(@D)

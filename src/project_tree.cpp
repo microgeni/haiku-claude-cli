@@ -6,6 +6,7 @@
 #include <ctime>
 #include <map>
 
+#include <Bitmap.h>
 #include <Font.h>
 #include <InterfaceDefs.h>
 #include <MenuItem.h>
@@ -13,6 +14,7 @@
 #include <PopUpMenu.h>
 #include <Window.h>
 
+#include "avatar.h"
 #include "gui_messages.h"
 
 namespace {
@@ -98,31 +100,87 @@ bool ParseColor(const std::string& spec, rgb_color& out)
 // SessionTreeItem
 // ---------------------------------------------------------------------------
 
-SessionTreeItem::SessionTreeItem(const std::string& title,
-                                 const std::string& path, int turns,
-                                 uint32 level)
+SessionTreeItem::SessionTreeItem(const session::SessionInfo& info,
+                                 uint32 level, const rgb_color* roleColor)
 	:
 	BStringItem("", level, false),
-	fPath(path),
-	fTitle(title)
+	fPath(info.path),
+	fTitle(info.title),
+	fPerson(info.person)
 {
-	std::string label = title.empty() ? "(untitled)" : title;
-	if (turns > 0) label += "  (" + std::to_string(turns) + ")";
+	// "Anna Lindqvist · tab strip fix  (14)": who, then what was last
+	// discussed. A conversation that is not a person is just its title.
+	std::string label;
+	if (!fPerson.empty()) {
+		label = fPerson;
+		// The title is the person's name until something is discussed;
+		// no point printing it twice.
+		if (!fTitle.empty() && fTitle != fPerson) label += "  \xC2\xB7  " + fTitle;
+	} else {
+		label = fTitle.empty() ? "(untitled)" : fTitle;
+	}
+	if (info.turns > 0) label += "  (" + std::to_string(info.turns) + ")";
 	SetText(label.c_str());
+
+	if (roleColor != nullptr) {
+		fColor    = *roleColor;
+		fHasColor = true;
+	} else {
+		fColor = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
+	}
+	// Only a person has a face. Loaded once per rebuild; the tree is
+	// rebuilt after every turn, which is rarer than it is drawn.
+	if (!fPerson.empty())
+		fPicture = avatar::LoadPicture(fPath, 16.0f);
+}
+
+SessionTreeItem::~SessionTreeItem()
+{
+	delete fPicture;
 }
 
 void
 SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 {
-	// BStringItem already handles selection highlight and enabled state
-	// with the owner's current font, so only the weight needs swapping.
+	BRect textFrame = frame;
+	if (!fPerson.empty()) {
+		// Avatar on the left, square, a hair shorter than the row.
+		const float side = frame.Height() - 2.0f;
+		BRect face(frame.left + 2.0f, frame.top + 1.0f,
+		           frame.left + 2.0f + side, frame.top + 1.0f + side);
+		textFrame.left = face.right + 4.0f;
+
+		// Background under the avatar ourselves: BStringItem paints only
+		// the frame it is given, and the highlight must run the full row.
+		rgb_color bg = IsSelected()
+			? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
+			: ui_color(B_LIST_BACKGROUND_COLOR);
+		owner->SetHighColor(bg);
+		owner->SetLowColor(bg);
+		BRect left = frame;
+		left.right = textFrame.left;
+		owner->FillRect(left);
+
+		if (fPicture != nullptr) {
+			owner->SetDrawingMode(B_OP_ALPHA);
+			owner->DrawBitmap(fPicture, fPicture->Bounds(), face,
+			                  B_FILTER_BITMAP_BILINEAR);
+			owner->SetDrawingMode(B_OP_COPY);
+		} else {
+			avatar::DrawInitials(owner, face, fPerson, fColor);
+			owner->SetDrawingMode(B_OP_COPY);
+		}
+	}
+
+	// BStringItem handles selection highlight and enabled state with the
+	// owner's current font, so only the weight needs swapping.
 	if (fOpen) {
 		BFont bold(be_bold_font);
 		owner->SetFont(&bold);
-		BStringItem::DrawItem(owner, frame, complete);
+		BStringItem::DrawItem(owner, textFrame, complete);
 		owner->SetFont(be_plain_font);
 	} else {
-		BStringItem::DrawItem(owner, frame, complete);
+		BStringItem::DrawItem(owner, textFrame, complete);
 	}
 }
 
@@ -165,7 +223,7 @@ TreeGroupItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 
 RoleTreeItem::RoleTreeItem(const RoleInfo& role, uint32 level, bool expanded)
 	:
-	TreeGroupItem(role.name, level, expanded),
+	TreeGroupItem(role.title.empty() ? role.name : role.title, level, expanded),
 	fRole(role.name)
 {
 	fHasColor = ParseColor(role.color, fColor);
@@ -302,28 +360,42 @@ ProjectTreeView::MouseDown(BPoint where)
 
 	const int32 index = IndexOf(where);
 	BListItem* item = (index >= 0) ? ItemAt(index) : nullptr;
+	const bool secondary = (buttons & B_SECONDARY_MOUSE_BUTTON) != 0;
 
-	// A role heading: double-click starts a conversation in it, right-click
-	// offers the same, single-click toggles like any heading.
+	auto popup = [&](BPopUpMenu* menu) {
+		menu->SetTargetForItems(fTarget);
+		BPoint screen = where;
+		ConvertToScreen(&screen);
+		menu->Go(screen, true, true, true);
+	};
+	auto withRole = [](uint32 what, const std::string& role) {
+		BMessage* m = new BMessage(what);
+		m->AddString("role", role.c_str());
+		return m;
+	};
+
+	// A role heading: double-click adds a person, right-click offers that
+	// plus editing the role itself, single-click toggles like any heading.
 	if (RoleTreeItem* role = dynamic_cast<RoleTreeItem*>(item)) {
-		auto newInRole = [&]() {
-			BMessage msg(gui::MSG_NEW_ROLE_SESSION);
-			msg.AddString("role", role->RoleName().c_str());
-			BMessenger(fTarget).SendMessage(&msg);
-		};
-		if (buttons & B_SECONDARY_MOUSE_BUTTON) {
+		const std::string& name = role->RoleName();
+		if (secondary) {
 			BPopUpMenu* menu = new BPopUpMenu("rolectx", false, false);
-			BMessage* m = new BMessage(gui::MSG_NEW_ROLE_SESSION);
-			m->AddString("role", role->RoleName().c_str());
-			menu->AddItem(new BMenuItem(
-				("New conversation as " + role->RoleName()).c_str(), m));
-			menu->SetTargetForItems(fTarget);
-			BPoint screen = where;
-			ConvertToScreen(&screen);
-			menu->Go(screen, true, true, true);
+			menu->AddItem(new BMenuItem("New person",
+				withRole(gui::MSG_NEW_ROLE_SESSION, name)));
+			menu->AddSeparatorItem();
+			menu->AddItem(new BMenuItem("Edit role\xE2\x80\xA6",
+				withRole(gui::MSG_ROLE_EDIT, name)));
+			menu->AddItem(new BMenuItem("Delete role\xE2\x80\xA6",
+				withRole(gui::MSG_ROLE_DELETE, name)));
+			popup(menu);
 			return;
 		}
-		if (clicks >= 2) { newInRole(); return; }
+		if (clicks >= 2) {
+			BMessage msg(gui::MSG_NEW_ROLE_SESSION);
+			msg.AddString("role", name.c_str());
+			BMessenger(fTarget).SendMessage(&msg);
+			return;
+		}
 		if (buttons & B_PRIMARY_MOUSE_BUTTON) {
 			if (item->IsExpanded()) Collapse(item);
 			else                    Expand(item);
@@ -332,8 +404,16 @@ ProjectTreeView::MouseDown(BPoint where)
 	}
 
 	// Any other heading toggles its branch wherever it is clicked, not
-	// only on the latch. It is never selected.
-	if (dynamic_cast<TreeGroupItem*>(item) != nullptr) {
+	// only on the latch. It is never selected. The Team heading also
+	// offers "New role…" on right-click — the only way to create one.
+	if (TreeGroupItem* group = dynamic_cast<TreeGroupItem*>(item)) {
+		if (secondary && std::string(group->Text()) == "Team") {
+			BPopUpMenu* menu = new BPopUpMenu("teamctx", false, false);
+			menu->AddItem(new BMenuItem("New role\xE2\x80\xA6",
+				new BMessage(gui::MSG_ROLE_NEW)));
+			popup(menu);
+			return;
+		}
 		if (buttons & B_PRIMARY_MOUSE_BUTTON) {
 			if (item->IsExpanded()) Collapse(item);
 			else                    Expand(item);
@@ -341,26 +421,34 @@ ProjectTreeView::MouseDown(BPoint where)
 		return;
 	}
 
-	if ((buttons & B_SECONDARY_MOUSE_BUTTON)
-	    && dynamic_cast<SessionTreeItem*>(item) != nullptr) {
-		// Right-clicking a row outside the current selection makes it the
-		// sole selection (Tracker-like), so the menu acts on what was hit.
-		if (!IsItemSelected(index)) Select(index);
+	if (SessionTreeItem* session = dynamic_cast<SessionTreeItem*>(item)) {
+		if (secondary) {
+			// Right-clicking a row outside the current selection makes it
+			// the sole selection (Tracker-like), so the menu acts on what
+			// was hit.
+			if (!IsItemSelected(index)) Select(index);
 
-		BPopUpMenu* menu = new BPopUpMenu("ctx", false, false);
-		menu->AddItem(new BMenuItem("Open",
-			new BMessage(gui::MSG_SESSION_SELECT)));
-		menu->AddItem(new BMenuItem("Rename\xE2\x80\xA6",
-			new BMessage(gui::MSG_SESSION_RENAME)));
-		menu->AddSeparatorItem();
-		menu->AddItem(new BMenuItem("Delete",
-			new BMessage(gui::MSG_SESSION_DELETE)));
-		menu->SetTargetForItems(fTarget);
-
-		BPoint screen = where;
-		ConvertToScreen(&screen);
-		menu->Go(screen, true, true, true);
-		return;
+			const bool person = !session->Person().empty();
+			BPopUpMenu* menu = new BPopUpMenu("ctx", false, false);
+			menu->AddItem(new BMenuItem("Open",
+				new BMessage(gui::MSG_SESSION_SELECT)));
+			if (person) {
+				menu->AddItem(new BMenuItem("Rename person\xE2\x80\xA6",
+					new BMessage(gui::MSG_PERSON_RENAME)));
+				menu->AddItem(new BMenuItem("Choose picture\xE2\x80\xA6",
+					new BMessage(gui::MSG_PERSON_PICTURE)));
+				menu->AddItem(new BMenuItem("Use initials",
+					new BMessage(gui::MSG_PERSON_CLEAR_PICTURE)));
+			}
+			menu->AddItem(new BMenuItem(
+				person ? "Rename conversation\xE2\x80\xA6" : "Rename\xE2\x80\xA6",
+				new BMessage(gui::MSG_SESSION_RENAME)));
+			menu->AddSeparatorItem();
+			menu->AddItem(new BMenuItem("Delete",
+				new BMessage(gui::MSG_SESSION_DELETE)));
+			popup(menu);
+			return;
+		}
 	}
 
 	BOutlineListView::MouseDown(where);
@@ -382,8 +470,9 @@ ProjectTreeView::_Rebuild()
 	MakeEmpty();
 	for (BListItem* item : old) delete item;
 
-	auto addSession = [&](const session::SessionInfo& s, uint32 level) {
-		SessionTreeItem* item = new SessionTreeItem(s.title, s.path, s.turns, level);
+	auto addSession = [&](const session::SessionInfo& s, uint32 level,
+	                      const rgb_color* color) {
+		SessionTreeItem* item = new SessionTreeItem(s, level, color);
 		item->SetOpen(fOpen.count(s.path) > 0);
 		AddItem(item);
 	};
@@ -393,22 +482,26 @@ ProjectTreeView::_Rebuild()
 
 	heading(fProjectName.empty() ? "No project" : fProjectName, kLevelRoot);
 
-	// Team: one heading per role, its conversations beneath, newest first
-	// (fSessions arrives sorted). A role with no conversations still
-	// appears — that is how you start the first one.
+	// Team: one heading per role, its people beneath, newest first
+	// (fSessions arrives sorted). A role with nobody in it still appears
+	// — that is how you add the first person.
 	heading("Team", kLevelBranch);
 	std::set<std::string> knownRoles;
 	for (const RoleInfo& role : fRoles) {
 		knownRoles.insert(role.name);
-		AddItem(new RoleTreeItem(role, kLevelRole, collapsed.count(role.name) == 0));
+		rgb_color color;
+		const bool hasColor = ParseColor(role.color, color);
+		const std::string label = role.title.empty() ? role.name : role.title;
+		AddItem(new RoleTreeItem(role, kLevelRole, collapsed.count(label) == 0));
 		for (const session::SessionInfo& s : fSessions)
-			if (s.role == role.name) addSession(s, kLevelRoleSession);
+			if (s.role == role.name)
+				addSession(s, kLevelRoleSession, hasColor ? &color : nullptr);
 	}
 
 	// Unassigned: no role, or a role whose definition is gone. Bucketed by
 	// date because this pile is large and anonymous (every session from
-	// before roles existed), where a role's conversations are few and
-	// named. Emitting a bucket heading each time the bucket changes yields
+	// before roles existed), where a role's people are few and named.
+	// Emitting a bucket heading each time the bucket changes yields
 	// Today → Yesterday → This week → Earlier without a second pass.
 	heading("Unassigned", kLevelBranch);
 	const time_t today = TodayStart();
@@ -421,6 +514,6 @@ ProjectTreeView::_Rebuild()
 			bucket = b;
 			heading(bucket, kLevelBucket);
 		}
-		addSession(s, kLevelLooseSession);
+		addSession(s, kLevelLooseSession, nullptr);
 	}
 }

@@ -10,6 +10,8 @@
 
 #include "session_store.h"
 
+class BBitmap;
+
 // ProjectTreeView — the docked left sidebar of a project window, in the
 // shape of Genio's project tree. One root per window (the window IS the
 // project). Beneath it, the project's team — one heading per role, where a
@@ -45,26 +47,35 @@
 struct RoleInfo {
 	std::string name;
 	std::string color;   // "#rrggbb" or a Claude Code colour name; "" = none
+	std::string title;   // job title for display; "" = show the name
 };
 
-// A saved conversation. Drawn bold while open in a tab so the tree doubles
-// as an overview of what is open, not just what exists.
+// A saved conversation — or, when it has a person name, a team member.
+// Drawn bold while open in a tab so the tree doubles as an overview of
+// what is open. A person's row leads with their avatar: the stored
+// picture if one was chosen, else initials on a disc in the role colour.
 class SessionTreeItem : public BStringItem {
 public:
-	SessionTreeItem(const std::string& title, const std::string& path,
-	                int turns, uint32 level);
+	SessionTreeItem(const session::SessionInfo& info, uint32 level,
+	                const rgb_color* roleColor);
+	~SessionTreeItem() override;
 
-	const std::string& Path()  const { return fPath; }
-	const std::string& Title() const { return fTitle; }
-	void SetOpen(bool open)          { fOpen = open; }
-	bool IsOpen() const              { return fOpen; }
+	const std::string& Path()   const { return fPath; }
+	const std::string& Title()  const { return fTitle; }
+	const std::string& Person() const { return fPerson; }
+	void SetOpen(bool open)           { fOpen = open; }
+	bool IsOpen() const               { return fOpen; }
 
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
 
 private:
 	std::string fPath;
-	std::string fTitle;   // raw title, without the "  (N)" turn suffix
-	bool        fOpen = false;
+	std::string fTitle;    // raw title, without the "  (N)" turn suffix
+	std::string fPerson;   // "" for a conversation that is not a person
+	rgb_color   fColor;
+	bool        fHasColor = false;
+	BBitmap*    fPicture  = nullptr;   // owned; nullptr = draw initials
+	bool        fOpen     = false;
 };
 
 // A heading: the project root, "Team", "Unassigned", or a date bucket.

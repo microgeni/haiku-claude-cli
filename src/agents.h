@@ -40,11 +40,22 @@ struct Agent {
 	std::string tools;         // raw allow-list string ("" = all)
 	std::string model;         // model override ("" = inherit)
 	std::string color;         // UI hint (unused by the CLI)
+	std::string title;         // job title for the GUI ("Developer"); "" = name
+	std::string path;          // file it was loaded from; "" if not from disk
 };
 
 // (Re)scan the user and project agent directories. Replaces the
 // in-memory registry on each call.
 void Load(const std::string& userDir, const std::string& projectDir);
+
+// Write an agent definition to <dir>/<name>.md (frontmatter + prompt
+// body), creating the directory. Does NOT reload the registry — call
+// Load() after. Returns the path written, or "" on failure. Used by the
+// GUI's Role dialog; the CLI only reads.
+std::string Save(const Agent& agent, const std::string& dir);
+
+// Remove a definition file. True on success or if already gone.
+bool Delete(const std::string& path);
 
 // All loaded subagents, sorted by name.
 const std::vector<Agent>& All();
