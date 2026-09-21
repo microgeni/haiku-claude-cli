@@ -273,7 +273,12 @@ private:
 	// assignee's tab on a worker thread, gated by the user pressing Run.
 	std::vector<std::string> _TaskPathsFrom(const BMessage* msg) const;
 	void _RunSelectedTasks(const BMessage* msg = nullptr);
-	void _RunTask(const std::string& path);
+	// `quiet` suppresses the "nobody is called X" / "X is busy" alerts.
+	// Dragging a card is a gesture, not a command: it must not put up a
+	// modal dialog, so a drop that cannot run simply does not.
+	// True if a turn was actually started (in which case the caller need
+	// not refresh — _RunTask has). False means nothing ran.
+	bool _RunTask(const std::string& path, bool quiet = false);
 	void _TaskFinished(const BMessage* msg);
 	void _MarkSelectedTasks(bool done, const BMessage* msg = nullptr);
 	void _DeleteSelectedTasks(const BMessage* msg = nullptr);

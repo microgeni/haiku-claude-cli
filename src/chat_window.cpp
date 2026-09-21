@@ -1779,7 +1779,29 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// A task with a turn in flight is not the user's to move: its
 		// status is about to be written by the run that owns it.
 		if (fRunningTasks.count(path)) break;
-		board::SetStatus(path, static_cast<board::Status>(raw));
+		const board::Status status = static_cast<board::Status>(raw);
+		// Read the status it is leaving before overwriting it: a card
+		// dragged out of Done must not auto-run. Run refuses a finished
+		// task outright, and starting one here would silently replace a
+		// Done note that is the only record of the work. Dragging it out
+		// reopens it; double-click then redoes it deliberately.
+		board::Task before;
+		const bool wasDone = board::Read(path, before)
+			&& before.status == board::Status::Done;
+		board::SetStatus(path, status);
+		// Dropping a card into In progress starts it, when it can be
+		// started: the column means the work is happening, and a card
+		// sitting there doing nothing is the board telling a lie.
+		//
+		// Quietly, though. A drop that cannot run — no such assignee,
+		// or they are mid-turn — leaves the card in In progress and says
+		// nothing, because a drag must not raise a modal dialog. The
+		// card then shows no "running" marker, which is the honest
+		// signal that it is waiting for you rather than working.
+		if (status == board::Status::Doing && !wasDone) {
+			if (_RunTask(path, /*quiet=*/true))
+				break;      // It started, and refreshed on the way.
+		}
 		_RefreshSessionList();
 		break;
 	}

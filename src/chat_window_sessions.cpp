@@ -1013,11 +1013,12 @@ void ChatWindow::_RunSelectedTasks(const BMessage* msg)
 // thread so the window stays responsive and several tasks can run at
 // once (each in a different person). The assignee is opened on demand
 // like Ask does. The result comes back as MSG_TASK_FINISHED.
-void ChatWindow::_RunTask(const std::string& path)
+bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 {
-	if (fRunningTasks.count(path)) return;
+	if (fRunningTasks.count(path)) return false;
 	board::Task task;
-	if (!board::Read(path, task) || task.status == board::Status::Done) return;
+	if (!board::Read(path, task) || task.status == board::Status::Done)
+		return false;
 
 	// Find or open the assignee. Empty assignee = the front tab's person
 	// (or the front tab, if it is not a person) — "anyone" means "you".
@@ -1037,22 +1038,30 @@ void ChatWindow::_RunTask(const std::string& path)
 		target = _Session();
 	}
 	if (target == nullptr) {
-		BAlert* a = new BAlert("Board",
-			("Nobody on the team is called \"" + task.assignee + "\".").c_str(),
-			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		a->Go();
-		return;
+		if (!quiet) {
+			BAlert* a = new BAlert("Board",
+				("Nobody on the team is called \"" + task.assignee + "\".").c_str(),
+				"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			a->Go();
+		}
+		return false;
 	}
 	if (target->IsBusy()) {
-		BAlert* a = new BAlert("Board",
-			(target->Label() + " is busy; try again when their turn ends.").c_str(),
-			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		a->Go();
-		return;
+		if (!quiet) {
+			BAlert* a = new BAlert("Board",
+				(target->Label() + " is busy; try again when their turn ends.").c_str(),
+				"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			a->Go();
+		}
+		return false;
 	}
 
 	fRunningTasks.insert(path);
-	board::SetStatus(path, board::Status::Doing);
+	// Already Doing when a drop into In progress is what started this;
+	// rewriting it would touch the file and set the node monitor off for
+	// a change that did not happen.
+	if (task.status != board::Status::Doing)
+		board::SetStatus(path, board::Status::Doing);
 	_RefreshSessionList();
 
 	const std::string from = task.from.empty() ? "the board" : task.from;
@@ -1076,6 +1085,7 @@ void ChatWindow::_RunTask(const std::string& path)
 		done.AddBool  ("ok",     ok);
 		me.SendMessage(&done);
 	}).detach();
+	return true;
 }
 
 void ChatWindow::_TaskFinished(const BMessage* msg)
