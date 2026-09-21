@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <dirent.h>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -15,7 +17,25 @@ namespace agents {
 
 namespace {
 
-std::vector<Agent> g_agents;
+// ── Snapshot storage ───────────────────────────────────────────────────
+// One cached snapshot per project root, plus the process default for
+// threads that never install one (the CLI). Guarded by g_mutex; readers
+// take a RegistryPtr copy and then work lock-free off the snapshot, which
+// is what keeps a worker thread safe against another window reloading.
+std::mutex                        g_mutex;
+std::map<std::string, RegistryPtr> g_byProject;
+RegistryPtr                       g_default;
+
+// The registry installed on this thread. A window thread installs its
+// project's for good; a worker thread installs its session's for a turn.
+thread_local RegistryPtr tl_registry;
+
+// Returned by Current() when nothing is loaded at all, so All() can keep
+// returning a reference and callers need no null checks.
+const Registry& EmptyRegistry() {
+	static const Registry empty;
+	return empty;
+}
 
 std::string slurp(const std::string& path) {
 	std::ifstream f(path);
@@ -95,7 +115,8 @@ void parse_frontmatter(const std::string& fm, Agent& agent) {
 	}
 }
 
-void load_agent_file(const std::string& path, const std::string& fileStem) {
+void load_agent_file(std::vector<Agent>& out, const std::string& path,
+                     const std::string& fileStem) {
 	const std::string content = slurp(path);
 	if (content.empty()) return;
 
@@ -109,16 +130,16 @@ void load_agent_file(const std::string& path, const std::string& fileStem) {
 	agent.prompt = trim(body);
 	if (agent.prompt.empty()) return;  // a subagent needs a system prompt
 
-	for (auto& existing : g_agents) {
+	for (auto& existing : out) {
 		if (existing.name == agent.name) {
 			existing = std::move(agent);
 			return;
 		}
 	}
-	g_agents.push_back(std::move(agent));
+	out.push_back(std::move(agent));
 }
 
-void scan_dir(const std::string& root) {
+void scan_dir(std::vector<Agent>& out, const std::string& root) {
 	DIR* d = opendir(root.c_str());
 	if (!d) return;
 	const struct dirent* ent;
@@ -126,19 +147,83 @@ void scan_dir(const std::string& root) {
 		const std::string name = ent->d_name;
 		if (!ends_with(name, ".md")) continue;
 		const std::string stem = name.substr(0, name.size() - 3);
-		load_agent_file(root + "/" + name, stem);
+		load_agent_file(out, root + "/" + name, stem);
 	}
 	closedir(d);
 }
 
 } // namespace
 
-void Load(const std::string& userDir, const std::string& projectDir) {
-	g_agents.clear();
-	scan_dir(userDir);
-	scan_dir(projectDir);
-	std::sort(g_agents.begin(), g_agents.end(),
+
+// ── Registry ───────────────────────────────────────────────────────────
+
+Registry::Registry(std::vector<Agent> agents)
+	: fAgents(std::move(agents))
+{
+}
+
+const Agent* Registry::Find(const std::string& name) const {
+	for (const auto& a : fAgents)
+		if (a.name == name) return &a;
+	return nullptr;
+}
+
+std::vector<std::string> Registry::Names() const {
+	std::vector<std::string> out;
+	out.reserve(fAgents.size());
+	for (const auto& a : fAgents) out.push_back(a.name);
+	return out;
+}
+
+
+// ── Loading and installation ───────────────────────────────────────────
+
+RegistryPtr Load(const std::string& userDir, const std::string& projectDir) {
+	std::vector<Agent> agents;
+	scan_dir(agents, userDir);
+	scan_dir(agents, projectDir);
+	std::sort(agents.begin(), agents.end(),
 		[](const Agent& a, const Agent& b) { return a.name < b.name; });
+
+	RegistryPtr snapshot = std::make_shared<const Registry>(std::move(agents));
+	{
+		std::lock_guard<std::mutex> lock(g_mutex);
+		g_byProject[projectDir] = snapshot;
+	}
+	return snapshot;
+}
+
+RegistryPtr ForProject(const std::string& projectDir) {
+	{
+		std::lock_guard<std::mutex> lock(g_mutex);
+		auto it = g_byProject.find(projectDir);
+		if (it != g_byProject.end()) return it->second;
+	}
+	// First use of this project: scan it. Done outside the lock — the
+	// scan touches the filesystem, and a duplicate concurrent scan is
+	// harmless (last writer wins, both snapshots are equivalent).
+	return Load(paths::UserAgentsDir(), projectDir);
+}
+
+RegistryPtr Current() {
+	if (tl_registry) return tl_registry;
+	std::lock_guard<std::mutex> lock(g_mutex);
+	return g_default;
+}
+
+ScopedRegistry::ScopedRegistry(RegistryPtr registry)
+	: fPrev(tl_registry)
+{
+	tl_registry = std::move(registry);
+}
+
+ScopedRegistry::~ScopedRegistry() {
+	tl_registry = fPrev;
+}
+
+void SetProcessDefault(RegistryPtr registry) {
+	std::lock_guard<std::mutex> lock(g_mutex);
+	g_default = std::move(registry);
 }
 
 std::string Save(const Agent& agent, const std::string& dir) {
@@ -180,19 +265,21 @@ bool Delete(const std::string& path) {
 	return std::remove(path.c_str()) == 0 || errno == ENOENT;
 }
 
-const std::vector<Agent>& All() { return g_agents; }
+// ── Convenience wrappers over Current() ────────────────────────────────
+
+const std::vector<Agent>& All() {
+	const RegistryPtr reg = Current();
+	return reg ? reg->All() : EmptyRegistry().All();
+}
 
 std::vector<std::string> Names() {
-	std::vector<std::string> out;
-	out.reserve(g_agents.size());
-	for (const auto& a : g_agents) out.push_back(a.name);
-	return out;
+	const RegistryPtr reg = Current();
+	return reg ? reg->Names() : std::vector<std::string>();
 }
 
 const Agent* Find(const std::string& name) {
-	for (const auto& a : g_agents)
-		if (a.name == name) return &a;
-	return nullptr;
+	const RegistryPtr reg = Current();
+	return reg ? reg->Find(name) : nullptr;
 }
 
 std::string ResolveModel(const Agent& a, const std::string& parentModel) {
@@ -224,18 +311,23 @@ std::vector<std::string> ToolAllowList(const Agent& a) {
 	return out;
 }
 
-std::string SystemBlock() {
-	if (g_agents.empty()) return {};
+std::string Registry::SystemBlock() const {
+	if (fAgents.empty()) return {};
 	std::string block =
 		"Available subagents (delegate via the Task tool by setting "
 		"subagent_type to the matching name when a task fits its "
 		"description):\n";
-	for (const auto& a : g_agents) {
+	for (const auto& a : fAgents) {
 		block += "- " + a.name;
 		if (!a.description.empty()) block += ": " + a.description;
 		block += "\n";
 	}
 	return block;
+}
+
+std::string SystemBlock() {
+	const RegistryPtr reg = Current();
+	return reg ? reg->SystemBlock() : std::string();
 }
 
 } // namespace agents

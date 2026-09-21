@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_AGENTS_H
 #define HAIKU_CLAUDE_CLI_AGENTS_H
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -44,9 +45,80 @@ struct Agent {
 	std::string path;          // file it was loaded from; "" if not from disk
 };
 
-// (Re)scan the user and project agent directories. Replaces the
-// in-memory registry on each call.
-void Load(const std::string& userDir, const std::string& projectDir);
+// An immutable snapshot of one project's roles: the user library plus
+// that project's .claude/agents, merged. Immutable because Find() returns
+// pointers into it that outlive the call — a snapshot is never mutated
+// after it is published, only replaced.
+class Registry {
+public:
+	Registry() = default;
+	explicit Registry(std::vector<Agent> agents);
+
+	const std::vector<Agent>& All() const { return fAgents; }
+	const Agent* Find(const std::string& name) const;
+	std::vector<std::string> Names() const;
+
+	// A block describing available subagents for the system prompt so the
+	// model can pass the right subagent_type to the Task tool. Empty when
+	// no subagents are loaded.
+	std::string SystemBlock() const;
+
+private:
+	std::vector<Agent> fAgents;
+};
+
+using RegistryPtr = std::shared_ptr<const Registry>;
+
+// (Re)scan the user and project agent directories for one project and
+// cache the result. Returns the new snapshot.
+//
+// This used to replace a single process-wide vector, which was wrong two
+// ways once the GUI grew more than one project window: two windows with
+// different .claude/agents each saw whichever loaded last, and — worse —
+// Find() hands out raw pointers INTO that vector while a worker thread is
+// using them. One window refreshing its tree could clear and reallocate
+// the vector under another window's in-flight turn. Snapshots are
+// immutable and reference-counted, so a pointer stays valid for as long as
+// its caller holds the RegistryPtr it came from.
+RegistryPtr Load(const std::string& userDir, const std::string& projectDir);
+
+// The cached snapshot for a project, loading it on first use. `projectDir`
+// is the project root; the user library is always included.
+RegistryPtr ForProject(const std::string& projectDir);
+
+// The registry this thread should resolve roles against: the one installed
+// on this thread, else the process default, else an empty registry.
+//
+// A worker thread installs its session's registry for the duration of a
+// turn, so api.cpp and config.cpp resolve correctly without being handed
+// one. Anything that never installs one — the CLI throughout — gets the
+// process default, unchanged.
+RegistryPtr Current();
+
+// Install `registry` for a scope, restoring the previous one on exit. For
+// a thread that runs one turn: ChatSession's worker installs its session's
+// registry so everything downstream — api.cpp resolving a subagent_type,
+// config.cpp emitting SystemBlock() — resolves against the right project
+// with no further plumbing. Mirrors api::ScopedCancelFlag.
+//
+// Deliberately no "install on this thread for good" call: a BWindow's
+// constructor runs on the thread that CREATED the window, not on its
+// looper thread, so such a call would reliably install onto the wrong
+// thread. Window-thread code holds its RegistryPtr explicitly instead.
+class ScopedRegistry {
+public:
+	explicit ScopedRegistry(RegistryPtr registry);
+	~ScopedRegistry();
+	ScopedRegistry(const ScopedRegistry&)            = delete;
+	ScopedRegistry& operator=(const ScopedRegistry&) = delete;
+
+private:
+	RegistryPtr fPrev;
+};
+
+// The fallback for threads with nothing installed. The CLI sets this once
+// at startup and never thinks about registries again.
+void SetProcessDefault(RegistryPtr registry);
 
 // Write an agent definition to <dir>/<name>.md (frontmatter + prompt
 // body), creating the directory. Does NOT reload the registry — call
@@ -56,6 +128,12 @@ std::string Save(const Agent& agent, const std::string& dir);
 
 // Remove a definition file. True on success or if already gone.
 bool Delete(const std::string& path);
+
+// ── Convenience wrappers over Current() ────────────────────────────────
+// Unchanged signatures, so every existing call site keeps working; they
+// now resolve against the calling thread's registry rather than a global.
+// A caller that holds the returned Agent* across a suspension point
+// should keep the RegistryPtr alive itself via Current().
 
 // All loaded subagents, sorted by name.
 const std::vector<Agent>& All();

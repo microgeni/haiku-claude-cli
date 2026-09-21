@@ -951,11 +951,27 @@ the tool description rather than a fixed org chart.
   says the window's message loop *stalls* rather than the turn merely
   looking stuck, and the fix carries a deferral mechanism plus two
   latent semaphore bugs with it. Medium, not small.
-- **The agent registry is process-wide (phase 2.5b).** Two project
-  windows with different `.claude/agents/` each see whichever loaded
-  last. Each refresh reloads for its window, so the front window is
-  usually right — but `Ask` in one window can reach the other's roles.
-  Becomes necessary, not nice, the moment two projects are open.
+- **The agent registry is per-project (was phase 2.5b). DONE.** It used to
+  be a process-wide vector, so two project windows with different
+  `.claude/agents/` each saw whichever loaded last. Worse than the
+  documented symptom: `Find()` hands out raw pointers *into* that vector,
+  and one window refreshing its tree could `clear()` and reallocate it
+  under another window's in-flight turn — a data race with use-after-free
+  potential, not just the wrong roles.
+
+  Now an immutable `agents::Registry` snapshot per project root, handed
+  out as `shared_ptr<const Registry>`, so a pointer stays valid as long as
+  its holder keeps the `RegistryPtr`. A `ChatWindow` owns its project's
+  snapshot; each `ChatSession` carries it and installs it on the worker
+  thread for the length of a turn via `agents::ScopedRegistry`, which is
+  how `api.cpp` (subagent_type) and `config.cpp` (`SystemBlock()`) resolve
+  correctly with no signature changes. The CLI sets a process default once
+  and is otherwise untouched.
+
+  Note for anyone extending this: there is deliberately no "install on
+  this thread for good" call. A `BWindow`'s constructor runs on the thread
+  that *created* the window, not on its looper thread, so such a call
+  would reliably install onto the wrong one.
 - **The board** — level-2 orchestration. What synchronous `Ask` cannot
   do: work that outlives a turn, runs in parallel, or waits for the
   user. Tasks as files under `<root>/.claude/board/` with

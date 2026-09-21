@@ -21,6 +21,7 @@
 #include "gui_messages.h"
 #include "gui_sink.h"
 #include "learn.h"
+#include "paths.h"
 #include "session_store.h"
 #include "tee_sink.h"
 #include "telegram.h"
@@ -399,6 +400,11 @@ ChatSession::_Spawn()
 		// so Stop in one tab cannot cancel a turn in another — and so
 		// starting a turn here cannot clear another tab's pending cancel.
 		api::ScopedCancelFlag cancelScope(&fCancel);
+		// This session's project roles, for everything downstream on this
+		// thread: api.cpp resolving a subagent_type, config.cpp emitting
+		// SystemBlock(). Without it they would fall back to the process
+		// default and could see another project's team.
+		agents::ScopedRegistry agentScope(Agents());
 		// Plan mode gates which tools are even advertised to the model, so
 		// it must be this session's value on the worker too.
 		api::ScopedPlanMode planScope(planMode);
@@ -694,7 +700,7 @@ ChatSession::_RoleSystemPrompt() const
 	if (!fPerson.empty()) {
 		out = "Your name is " + fPerson + ".";
 		std::string job = fRole;
-		if (const agents::Agent* a = fRole.empty() ? nullptr : agents::Find(fRole))
+		if (const agents::Agent* a = fRole.empty() ? nullptr : Agents()->Find(fRole))
 			if (!a->title.empty()) job = a->title;
 		if (!job.empty())
 			out += " You are the " + job + " on this project's team.";
@@ -702,7 +708,7 @@ ChatSession::_RoleSystemPrompt() const
 		       "yourself, not as an assistant.";
 	}
 	if (!fRole.empty()) {
-		if (const agents::Agent* agent = agents::Find(fRole))
+		if (const agents::Agent* agent = Agents()->Find(fRole))
 			if (!agent->prompt.empty())
 				out += (out.empty() ? "" : "\n\n") + agent->prompt;
 	}
@@ -712,11 +718,23 @@ ChatSession::_RoleSystemPrompt() const
 }
 
 
+// The project's roles. Set by the owning window; otherwise resolved from
+// this session's own project directory, so a session that never had one
+// handed to it still sees the right team rather than an empty registry.
+agents::RegistryPtr
+ChatSession::Agents() const
+{
+	if (!fAgents)
+		fAgents = agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
+	return fAgents;
+}
+
+
 std::vector<std::string>
 ChatSession::_AllowedTools() const
 {
 	if (fRole.empty()) return {};
-	const agents::Agent* agent = agents::Find(fRole);
+	const agents::Agent* agent = Agents()->Find(fRole);
 	return agent != nullptr ? agents::ToolAllowList(*agent)
 	                        : std::vector<std::string>{};
 }
@@ -761,7 +779,10 @@ ChatSession::FindByPersonOrRole(const std::string& who)
 	// A role's title ("Developer") is what the tree shows, so accept it too.
 	for (ChatSession* s : live) {
 		if (s->Person().empty() || s->Role().empty()) continue;
-		if (const agents::Agent* a = agents::Find(s->Role()))
+		// That session's own registry: the title being matched belongs to
+		// the colleague's project, which is the same one in practice but
+		// should not depend on whose turn happens to be installed here.
+		if (const agents::Agent* a = s->Agents()->Find(s->Role()))
 			if (!a->title.empty() && lower(a->title) == want) return s;
 	}
 	return nullptr;

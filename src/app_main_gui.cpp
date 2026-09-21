@@ -300,7 +300,12 @@ public:
 		skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
 		skills::EnsureUsageIndexes();
 		skills::ApplyLifecycle();
-		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir());
+		// The process default covers threads that never install their own
+		// registry. Each ChatWindow installs its project's on its own
+		// window thread, and each turn installs its session's on the
+		// worker — see agents::Current().
+		agents::SetProcessDefault(
+			agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir()));
 		// The Ask tool: only the GUI has a team (people in tabs), so only
 		// the GUI installs the hooks that make it exist.
 		ChatSession::InstallTeamHooks();

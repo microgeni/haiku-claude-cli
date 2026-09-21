@@ -8,6 +8,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The agent registry is now per-project, not process-wide.** Two project
+  windows with different `.claude/agents/` each saw whichever loaded last,
+  so `Ask` in one window could reach the other's roles. The sharper
+  problem was memory safety: `agents::Find()` returns pointers into the
+  registry's vector, and one window refreshing its tree cleared and
+  reallocated that vector while another window's turn was using it. Roles
+  are now immutable reference-counted snapshots, one per project root; a
+  window owns its project's, and each session carries it to its worker
+  thread. The CLI is unaffected — it sets a process default once.
+
 - **A permission prompt in a background tab no longer freezes the window.**
   `ChatTabView` is a `BView`, so the prompt handler ran on the window
   thread and ended in `BAlert::Go()`, which pumps redraws but dispatches

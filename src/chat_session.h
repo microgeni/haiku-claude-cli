@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "agents.h"
 #include "api.h"
 #include "config.h"
 #include "gui_sink.h"
@@ -212,6 +213,15 @@ public:
 	const BMessage& PendingPrompt() const { return fPendingPrompt; }
 	void ClearPendingPrompt()             { fPendingPrompt.MakeEmpty(); }
 
+	// ── Team ─────────────────────────────────────────────────────────────
+	// The project's roles. Handed in by the owning window so the session
+	// resolves its role against ITS project rather than whichever window
+	// loaded a process-wide registry last. Falls back to the snapshot for
+	// its own project directory when nothing was set, which keeps a
+	// session created outside a window (the CLI, tests) working.
+	void SetAgents(agents::RegistryPtr r) { fAgents = std::move(r); }
+	agents::RegistryPtr Agents() const;
+
 	void StartTurn(const std::string& userText);
 	void StartCompact();                       // summarise + replace context
 	void StartLearn(const std::string& prompt); // distil a SKILL.md
@@ -352,6 +362,10 @@ private:
 
 	// App-wide default working directory (GUI preference). See ProjectDir.
 	std::string         fProjectDir;
+
+	// This project's roles; see SetAgents(). Mutable so the lazy fallback
+	// in Agents() can memoise from a const method.
+	mutable agents::RegistryPtr fAgents;
 
 	// This session's cancel flag. The worker installs it for the duration
 	// of a turn (api::ScopedCancelFlag) so every interruption check inside

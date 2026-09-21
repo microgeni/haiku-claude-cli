@@ -33,6 +33,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "agents.h"
 #include "chat_session.h"
 #include "chat_tab_view.h"
 #include "gtab/GTabView.h"
@@ -237,6 +238,10 @@ private:
 	void _DeleteSelectedTasks();
 	void _NewTaskFor(const std::string& person);
 	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
+
+	// This window's role snapshot, loaded on first use. Always non-null,
+	// so call sites can use it without a null check.
+	agents::RegistryPtr _Agents() const;
 	std::vector<std::string> _ModelIds() const;      // the Model menu's ids, for pickers
 	void _NewRole();                                 // Role dialog, blank
 	void _EditRole(const std::string& role);         // Role dialog on an existing one
@@ -266,6 +271,15 @@ private:
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
 	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar
 	std::string    fProjectDir;               // app-wide default working dir
+
+	// This window's roles: the user library plus <project>/.claude/agents.
+	// A window is one project, so the team is per-window — it used to be a
+	// process-wide vector, which meant two project windows each saw
+	// whichever loaded last, and a refresh in one could reallocate the
+	// vector under an in-flight turn in the other. Refreshed by
+	// _RefreshSessionList(); never null after that, so _Agents() seeds it
+	// on first use for anything that runs earlier.
+	agents::RegistryPtr fAgents;
 	// Default model for new sessions in this project (ResolveModel tier 1).
 	// Read from the claude:default_model attribute on fProjectDir whenever
 	// the project directory changes; empty means "no project default".

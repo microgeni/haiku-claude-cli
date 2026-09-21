@@ -77,16 +77,26 @@ void ChatWindow::_RefreshSessionList()
 	}
 
 	// The team is the agent registry for THIS project: the user library
-	// plus <root>/.claude/agents. NOTE: agents::Load replaces a process-
-	// wide registry, so two project windows with different .claude/agents
-	// will each see whichever loaded last (docs/TABS_PLAN.md phase 2.5b
-	// tracks the per-session registry that fixes this). Loading on every
-	// refresh at least means the front window is usually right.
-	agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir(fProjectDir));
+	// plus <root>/.claude/agents. Held by the window rather than in a
+	// process-wide vector, which is what keeps two project windows apart:
+	// a window is one project (§12.1), so its roles are its own. Every
+	// window-thread lookup goes through fAgents, and each session carries
+	// the same snapshot to its worker thread.
+	fAgents = agents::Load(paths::UserAgentsDir(),
+	                       paths::ProjectAgentsDir(fProjectDir));
+	// Push the fresh snapshot onto every tab, so an edited or deleted role
+	// takes effect in conversations already open rather than only in ones
+	// started afterwards.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab != nullptr && tab->Session() != nullptr)
+				tab->Session()->SetAgents(fAgents);
+		}
+	}
 	std::vector<RoleInfo> roles;
-	for (const agents::Agent& a : agents::All())
+	for (const agents::Agent& a : fAgents->All())
 		roles.push_back({ a.name, a.color, a.title });
-
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
 	fTree->SetBoard(board::List(fProjectDir), fRunningTasks);
@@ -205,7 +215,7 @@ void ChatWindow::_NewSessionInRole(const std::string& role)
 	session->SetRole(role);
 	session->SetPerson(name);
 
-	if (const agents::Agent* agent = agents::Find(role)) {
+	if (const agents::Agent* agent = _Agents()->Find(role)) {
 		if (!agent->model.empty()) {
 			session->SetModel(config::ResolveModel(agent->model,
 				fProjectDefaultModel, session->ConfigModel(), std::string()));
@@ -258,7 +268,7 @@ void ChatWindow::_RenamePerson()
 	if (_PersonNameTaken(name, path, &holder)) {
 		std::string who = "\"" + holder.person + "\"";
 		if (!holder.role.empty()) {
-			const agents::Agent* a = agents::Find(holder.role);
+			const agents::Agent* a = _Agents()->Find(holder.role);
 			who += " (" + ((a && !a->title.empty()) ? a->title : holder.role) + ")";
 		}
 		BAlert* a = new BAlert("Rename Person",
@@ -354,10 +364,23 @@ void ChatWindow::_ClearPersonPicture()
 
 // The team's role names, for the Settings picker. Reads the registry as
 // last loaded by _RefreshSessionList (this window's project).
+// This window's roles, loaded on first use. _RefreshSessionList() reloads
+// it whenever the tree is rebuilt; this covers anything that asks earlier
+// (the window is constructed before its first refresh).
+agents::RegistryPtr ChatWindow::_Agents() const
+{
+	if (!fAgents) {
+		const_cast<ChatWindow*>(this)->fAgents =
+			agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
+	}
+	return fAgents;
+}
+
+
 std::vector<std::string> ChatWindow::_RoleNames() const
 {
 	std::vector<std::string> names;
-	for (const agents::Agent& a : agents::All())
+	for (const agents::Agent& a : _Agents()->All())
 		names.push_back(a.name);
 	return names;
 }
@@ -387,7 +410,7 @@ void ChatWindow::_NewRole()
 
 void ChatWindow::_EditRole(const std::string& role)
 {
-	const agents::Agent* agent = agents::Find(role);
+	const agents::Agent* agent = _Agents()->Find(role);
 	if (agent == nullptr) return;
 	(new RoleDialog(this, agent, fProjectDir, paths::UserAgentsDir(),
 	                _ModelIds()))->Show();
@@ -395,7 +418,7 @@ void ChatWindow::_EditRole(const std::string& role)
 
 void ChatWindow::_DeleteRole(const std::string& role)
 {
-	const agents::Agent* agent = agents::Find(role);
+	const agents::Agent* agent = _Agents()->Find(role);
 	if (agent == nullptr || agent->path.empty()) return;
 
 	// People are never deleted with their role: they move to Unassigned

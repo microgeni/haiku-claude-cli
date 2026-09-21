@@ -550,7 +550,10 @@ ClaudeTabView::RefreshTabLabels()
 			}
 			rgb_color color;
 			bool hasColor = false;
-			if (const agents::Agent* a = agents::Find(s->Role()))
+			// The session's own registry, not the window's: a tab knows
+			// its project, and this keeps the face right even mid-move
+			// between windows.
+			if (const agents::Agent* a = s->Agents()->Find(s->Role()))
 				hasColor = avatar::ParseColor(a->color, color);
 			ct->SetAvatar(s->Person(), s->SessionPath(),
 			              hasColor ? &color : nullptr);
@@ -1982,6 +1985,7 @@ void ChatWindow::_SyncChromeToSession()
 	// tab today; in phase 3 this is what gives a newly created or switched-to
 	// tab the project directory without the window having to remember to.
 	session->SetProjectDir(fProjectDir);
+	session->SetAgents(_Agents());
 
 	if (fInputItem && _Tab() != nullptr) fInputItem->SetMarked(_Tab()->InputVisible());
 	// Plan mode belongs to the session, so the checkmark follows the front
@@ -2120,6 +2124,7 @@ void ChatWindow::_NewTab()
 			cfg.max_tokens, cfg.system, fProjectDir);
 	}
 	session->SetProjectDir(fProjectDir);
+	session->SetAgents(_Agents());
 
 	ChatTabView* tab = new ChatTabView(fStyler);
 	tab->AdoptSession(std::move(session));
@@ -2152,6 +2157,10 @@ void ChatWindow::_NewTab()
 void ChatWindow::_SetProjectDir(const std::string& dir)
 {
 	fProjectDir = dir;
+	// The roles are a property of the project, so the cached snapshot is
+	// now for the wrong one. Drop it before anything below re-stamps it
+	// onto the tabs; _Agents() reloads on next use.
+	fAgents.reset();
 	// The project default model travels with the directory, so it is
 	// re-read here rather than cached anywhere else. Per (b) in the plan it
 	// only seeds NEW sessions: changing the project mid-window does not
@@ -2175,11 +2184,14 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 	if (fTabView != nullptr) {
 		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
 			ChatTabView* tab = fTabView->TabAt(i);
-			if (tab != nullptr && tab->Session() != nullptr)
+			if (tab != nullptr && tab->Session() != nullptr) {
 				tab->Session()->SetProjectDir(fProjectDir);
+				tab->Session()->SetAgents(_Agents());
+			}
 		}
 	} else if (ChatSession* session = _Session()) {
 		session->SetProjectDir(fProjectDir);
+		session->SetAgents(_Agents());
 	}
 
 	// The session browser is per-project, so its contents follow this.

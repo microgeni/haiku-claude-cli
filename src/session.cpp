@@ -257,7 +257,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// after the first run.
 	skills::EnsureUsageIndexes();
 	skills::ApplyLifecycle();
-	agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir());
+	agents::SetProcessDefault(
+		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir()));
 	std::vector<std::string> all_slash = {
 		"/help", "/clear", "/model", "/compact", "/usage",
 		"/todos", "/memory", "/stats", "/skills", "/agents", "/learn",
