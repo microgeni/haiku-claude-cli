@@ -1,0 +1,300 @@
+// board.cpp — see board.h. Attribute helpers mirror session_store.cpp.
+
+#include "board.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+
+#ifdef __HAIKU__
+#include <Directory.h>
+#include <Entry.h>
+#include <Node.h>
+#include <NodeInfo.h>
+#include <Path.h>
+#include <Volume.h>
+#include <VolumeRoster.h>
+#include <fs_attr.h>
+#include <fs_index.h>
+#endif
+
+#include "paths.h"
+
+namespace board {
+
+namespace {
+
+const char* kAttrAssignee = "claude:assignee";
+const char* kAttrFrom     = "claude:from";
+const char* kAttrStatus   = "claude:status";
+const char* kAttrTitle    = "claude:title";
+const char* kAttrCreated  = "claude:created";
+const char* kAttrModified = "claude:modified";
+const char* kMime         = "text/x-claude-task";
+const char* kDoneSep      = "\n\n---- done ----\n";
+
+#ifdef __HAIKU__
+void WriteStr(BNode& n, const char* name, const std::string& v)
+{
+	if (v.empty()) n.RemoveAttr(name);
+	else           n.WriteAttr(name, B_STRING_TYPE, 0, v.c_str(), v.size() + 1);
+}
+std::string ReadStr(BNode& n, const char* name)
+{
+	attr_info info;
+	if (n.GetAttrInfo(name, &info) != B_OK || info.size <= 0) return {};
+	std::string v(static_cast<size_t>(info.size), '\0');
+	n.ReadAttr(name, B_STRING_TYPE, 0, &v[0], static_cast<size_t>(info.size));
+	while (!v.empty() && v.back() == '\0') v.pop_back();
+	return v;
+}
+void WriteTime(BNode& n, const char* name, time_t t)
+{
+	const int64_t v = static_cast<int64_t>(t);
+	n.WriteAttr(name, B_INT64_TYPE, 0, &v, sizeof(v));
+}
+time_t ReadTime(BNode& n, const char* name)
+{
+	int64_t v = 0;
+	n.ReadAttr(name, B_INT64_TYPE, 0, &v, sizeof(v));
+	return static_cast<time_t>(v);
+}
+#endif
+
+std::string Slurp(const std::string& path)
+{
+	std::ifstream in(path);
+	std::stringstream ss;
+	ss << in.rdbuf();
+	return ss.str();
+}
+
+// First line of the request, capped, for a tree row.
+std::string TitleOf(const std::string& request)
+{
+	std::string t = request.substr(0, request.find('\n'));
+	while (!t.empty() && (t.back() == ' ' || t.back() == '\r')) t.pop_back();
+	if (t.size() > 80) {
+		t.resize(77);
+		while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0) == 0x80)
+			t.pop_back();
+		t += "\xE2\x80\xA6";
+	}
+	return t.empty() ? "(untitled task)" : t;
+}
+
+} // namespace
+
+
+const char* StatusName(Status s)
+{
+	switch (s) {
+	case Status::Todo:    return "todo";
+	case Status::Doing:   return "doing";
+	case Status::Done:    return "done";
+	case Status::Blocked: return "blocked";
+	}
+	return "todo";
+}
+
+bool ParseStatus(const std::string& s, Status& out)
+{
+	if (s == "todo")    { out = Status::Todo;    return true; }
+	if (s == "doing")   { out = Status::Doing;   return true; }
+	if (s == "done")    { out = Status::Done;    return true; }
+	if (s == "blocked") { out = Status::Blocked; return true; }
+	return false;
+}
+
+std::string Dir(const std::string& projectRoot)
+{
+	if (projectRoot.empty()) return {};
+	std::string base = projectRoot;
+	while (base.size() > 1 && base.back() == '/') base.pop_back();
+	return base + "/.claude/board";
+}
+
+std::string Post(const std::string& projectRoot, const std::string& request,
+                 const std::string& assignee, const std::string& from)
+{
+#ifndef __HAIKU__
+	(void)projectRoot; (void)request; (void)assignee; (void)from;
+	return {};
+#else
+	const std::string dir = Dir(projectRoot);
+	if (dir.empty() || request.empty()) return {};
+	paths::MkdirP(dir);
+	EnsureIndexes();
+
+	// Filename: timestamp plus a slug of the title, like sessions. A
+	// collision within one second gets a numeric suffix.
+	const time_t now = std::time(nullptr);
+	char stamp[32];
+	std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+	std::string slug;
+	for (unsigned char c : TitleOf(request)) {
+		if (std::isalnum(c)) slug += static_cast<char>(std::tolower(c));
+		else if (!slug.empty() && slug.back() != '-') slug += '-';
+		if (slug.size() >= 40) break;
+	}
+	while (!slug.empty() && slug.back() == '-') slug.pop_back();
+	std::string path = dir + "/" + stamp + (slug.empty() ? "" : "-" + slug) + ".task";
+	for (int i = 2; BEntry(path.c_str()).Exists() && i < 100; ++i)
+		path = dir + "/" + stamp + "-" + slug + "-" + std::to_string(i) + ".task";
+
+	{
+		std::ofstream out(path, std::ios::trunc);
+		if (!out) return {};
+		out << request;
+		if (request.back() != '\n') out << "\n";
+	}
+
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return {};
+	WriteStr (node, kAttrTitle,    TitleOf(request));
+	WriteStr (node, kAttrAssignee, assignee);
+	WriteStr (node, kAttrFrom,     from);
+	WriteStr (node, kAttrStatus,   StatusName(Status::Todo));
+	WriteTime(node, kAttrCreated,  now);
+	WriteTime(node, kAttrModified, now);
+	BNodeInfo(&node).SetType(kMime);
+	return path;
+#endif
+}
+
+std::vector<Task> List(const std::string& projectRoot)
+{
+	std::vector<Task> out;
+#ifndef __HAIKU__
+	(void)projectRoot;
+#else
+	BDirectory dir(Dir(projectRoot).c_str());
+	if (dir.InitCheck() != B_OK) return out;
+	BEntry entry;
+	while (dir.GetNextEntry(&entry) == B_OK) {
+		BPath p;
+		if (entry.GetPath(&p) != B_OK) continue;
+		const std::string path = p.Path();
+		if (path.size() < 5 || path.compare(path.size() - 5, 5, ".task") != 0)
+			continue;
+		BNode node(path.c_str());
+		if (node.InitCheck() != B_OK) continue;
+		Task t;
+		t.path     = path;
+		t.title    = ReadStr(node, kAttrTitle);
+		t.assignee = ReadStr(node, kAttrAssignee);
+		t.from     = ReadStr(node, kAttrFrom);
+		ParseStatus(ReadStr(node, kAttrStatus), t.status);
+		t.created  = ReadTime(node, kAttrCreated);
+		t.modified = ReadTime(node, kAttrModified);
+		out.push_back(std::move(t));
+	}
+	std::sort(out.begin(), out.end(), [](const Task& a, const Task& b) {
+		return a.modified > b.modified;
+	});
+#endif
+	return out;
+}
+
+bool Read(const std::string& path, Task& out)
+{
+#ifndef __HAIKU__
+	(void)path; (void)out;
+	return false;
+#else
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return false;
+	out.path     = path;
+	out.title    = ReadStr(node, kAttrTitle);
+	out.assignee = ReadStr(node, kAttrAssignee);
+	out.from     = ReadStr(node, kAttrFrom);
+	ParseStatus(ReadStr(node, kAttrStatus), out.status);
+	out.created  = ReadTime(node, kAttrCreated);
+	out.modified = ReadTime(node, kAttrModified);
+	const std::string body = Slurp(path);
+	const size_t sep = body.find(kDoneSep);
+	if (sep == std::string::npos) {
+		out.request = body;
+		out.result.clear();
+	} else {
+		out.request = body.substr(0, sep);
+		out.result  = body.substr(sep + std::string(kDoneSep).size());
+	}
+	return true;
+#endif
+}
+
+bool SetStatus(const std::string& path, Status status)
+{
+#ifndef __HAIKU__
+	(void)path; (void)status;
+	return false;
+#else
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return false;
+	WriteStr (node, kAttrStatus,   StatusName(status));
+	WriteTime(node, kAttrModified, std::time(nullptr));
+	return true;
+#endif
+}
+
+bool SetDone(const std::string& path, const std::string& result)
+{
+#ifndef __HAIKU__
+	(void)path; (void)result;
+	return false;
+#else
+	// Append the note once: a re-run replaces the previous note rather
+	// than stacking them.
+	Task t;
+	if (!Read(path, t)) return false;
+	{
+		std::ofstream out(path, std::ios::trunc);
+		if (!out) return false;
+		out << t.request;
+		if (!t.request.empty() && t.request.back() != '\n') out << "\n";
+		out << kDoneSep << result;
+		if (!result.empty() && result.back() != '\n') out << "\n";
+	}
+	return SetStatus(path, Status::Done);
+#endif
+}
+
+bool Reassign(const std::string& path, const std::string& assignee)
+{
+#ifndef __HAIKU__
+	(void)path; (void)assignee;
+	return false;
+#else
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return false;
+	WriteStr (node, kAttrAssignee, assignee);
+	WriteTime(node, kAttrModified, std::time(nullptr));
+	return true;
+#endif
+}
+
+bool Delete(const std::string& path)
+{
+	if (path.empty()) return false;
+	return std::remove(path.c_str()) == 0;
+}
+
+void EnsureIndexes()
+{
+#ifdef __HAIKU__
+	BVolumeRoster roster;
+	BVolume vol;
+	roster.GetBootVolume(&vol);
+	fs_create_index(vol.Device(), kAttrAssignee, B_STRING_TYPE, 0);
+	fs_create_index(vol.Device(), kAttrFrom,     B_STRING_TYPE, 0);
+	fs_create_index(vol.Device(), kAttrStatus,   B_STRING_TYPE, 0);
+	// claude:title / created / modified are already indexed by
+	// session_store::EnsureIndexes; creating again is a harmless no-op.
+#endif
+}
+
+} // namespace board

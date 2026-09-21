@@ -264,6 +264,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
+    $(SRCDIR)/board.cpp             \
     $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/telegram.cpp          \

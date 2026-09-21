@@ -1,0 +1,66 @@
+#ifndef HAIKU_CLAUDE_CLI_BOARD_H
+#define HAIKU_CLAUDE_CLI_BOARD_H
+
+#include <ctime>
+#include <string>
+#include <vector>
+
+// board — tasks for the team, as files (docs/TABS_PLAN.md §13.4).
+//
+// The asynchronous half of delegation. Ask is synchronous: the asker
+// waits. A task is posted and waited for by nobody: it sits on the board
+// until the user runs it (or, later, until its assignee is allowed to
+// run their own). Tasks live under <project root>/.claude/board/, one
+// file each, because a board is project state — unlike a face — and
+// belongs with the project, in the repo if the user wants.
+//
+// A task file is the request as plain text; everything the board shows
+// or filters on is a BFS attribute (all claude:*, indexed by
+// EnsureIndexes): who it is for, who asked, its status, when. The Done
+// note — the assignee's reply — is appended to the file body under a
+// separator, so the file reads as a record when opened by hand.
+namespace board {
+
+enum class Status { Todo, Doing, Done, Blocked };
+const char* StatusName(Status s);           // "todo" / "doing" / "done" / "blocked"
+bool        ParseStatus(const std::string& s, Status& out);
+
+struct Task {
+	std::string path;       // absolute path of the .task file
+	std::string title;      // first line of the request, capped
+	std::string request;    // full body (without the Done note)
+	std::string result;     // the Done note, "" until done
+	std::string assignee;   // claude:assignee — a person's name; "" = anyone
+	std::string from;       // claude:from — who posted it ("" = the user)
+	Status      status = Status::Todo;
+	time_t      created  = 0;
+	time_t      modified = 0;
+};
+
+// <root>/.claude/board — created on first Post.
+std::string Dir(const std::string& projectRoot);
+
+// Create a task. Returns its path, or "" on failure.
+std::string Post(const std::string& projectRoot, const std::string& request,
+                 const std::string& assignee, const std::string& from);
+
+// All tasks on a project's board, newest first. Empty if there is none.
+std::vector<Task> List(const std::string& projectRoot);
+
+// Read one task fully (List() fills everything but `request`/`result`
+// from attributes; this reads the body too).
+bool Read(const std::string& path, Task& out);
+
+// Transitions. Done takes the assignee's reply as the Done note.
+bool SetStatus(const std::string& path, Status status);
+bool SetDone(const std::string& path, const std::string& result);
+bool Reassign(const std::string& path, const std::string& assignee);
+bool Delete(const std::string& path);
+
+// Make the attribute indexes so the tree can query the board in O(1).
+// Idempotent; called by Post.
+void EnsureIndexes();
+
+} // namespace board
+
+#endif // HAIKU_CLAUDE_CLI_BOARD_H
