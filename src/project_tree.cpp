@@ -80,14 +80,12 @@ SessionTreeItem::SessionTreeItem(const session::SessionInfo& info,
 	fTitle(info.title),
 	fPerson(info.person)
 {
-	// "Anna Lindqvist · tab strip fix  (14)": who, then what was last
-	// discussed. A conversation that is not a person is just its title.
+	// "Anna Lindqvist  (14)": a person is named, not described — what was
+	// last discussed is noise next to a name. A conversation that is not a
+	// person has only its title, so that is what it shows.
 	std::string label;
 	if (!fPerson.empty()) {
 		label = fPerson;
-		// The title is the person's name until something is discussed;
-		// no point printing it twice.
-		if (!fTitle.empty() && fTitle != fPerson) label += "  \xC2\xB7  " + fTitle;
 	} else {
 		label = fTitle.empty() ? "(untitled)" : fTitle;
 	}
