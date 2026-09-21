@@ -152,11 +152,39 @@ void ChatWindow::_SaveGuiPrefs()
 	paths::MkdirP(paths::ConfigDir());
 	BMessage prefs('GPRF');
 	prefs.AddRect("frame", Frame());
-	prefs.AddFloat("zoom", _Tab()->ZoomFactor());
-	prefs.AddString("model", _Session()->Model().c_str());
 	prefs.AddString("project_dir", fProjectDir.c_str());
 	prefs.AddBool("always_show_tabs",
 	              fTabView != nullptr && fTabView->AlwaysShowTabBar());
+
+	// Zoom, model and input-pane weight live on the front tab. There is
+	// one when this runs from Cmd-Q, from the View/Project menu actions,
+	// and — since closing the last tab quits the window with the tab still
+	// in place (ClaudeTabView::_CloseTab) — from Cmd-W at one tab too. The
+	// only way to get here without a front tab is OnTabRemoved's backstop
+	// quit after some other removal emptied the view. Rather than reset
+	// the user's layout to defaults on that path, carry the values forward
+	// from the last save: stale is better than lost, and the file is
+	// rewritten wholesale below so they would otherwise vanish.
+	ChatTabView* const front = _Tab();
+	if (front != nullptr) {
+		prefs.AddFloat("zoom", front->ZoomFactor());
+		if (front->Session() != nullptr)
+			prefs.AddString("model", front->Session()->Model().c_str());
+		prefs.AddFloat("input_weight", front->InputPaneWeight());
+	} else {
+		BFile old(paths::GuiPrefsPath().c_str(), B_READ_ONLY);
+		BMessage previous;
+		if (old.InitCheck() == B_OK && previous.Unflatten(&old) == B_OK) {
+			float f = 0.0f;
+			const char* s = nullptr;
+			if (previous.FindFloat("zoom", &f) == B_OK)
+				prefs.AddFloat("zoom", f);
+			if (previous.FindString("model", &s) == B_OK && s && s[0])
+				prefs.AddString("model", s);
+			if (previous.FindFloat("input_weight", &f) == B_OK)
+				prefs.AddFloat("input_weight", f);
+		}
+	}
 
 	// The open tabs, as session-file paths. A tab whose conversation was
 	// never saved has no path and is skipped: it has nothing to restore.
@@ -175,10 +203,6 @@ void ChatWindow::_SaveGuiPrefs()
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
 		prefs.AddBool ("sidebar_shown",  !fSplit->IsItemCollapsed(0));
-	}
-	// Splitter weight (relative height of the input pane).
-	if (_Tab() != nullptr) {
-		prefs.AddFloat("input_weight",  _Tab()->InputPaneWeight());
 	}
 
 	BFile file(paths::GuiPrefsPath().c_str(),

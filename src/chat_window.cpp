@@ -420,10 +420,14 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 	if (CountTabs() > 0)
 		EnsureSelectedIsDisplayed();
 
-	// Last tab closed: the window goes with it, matching WebPositive and
-	// Terminal (docs/TABS_PLAN.md §9.2). Posted rather than called — we are
-	// inside GTabView's teardown of this very tab, and quitting the looper
-	// underneath it would pull the rug out.
+	// Backstop: a user-initiated close never gets here at one tab (_CloseTab
+	// turns it into a window quit with the tab intact), but should any
+	// other removal ever empty the view, the window still goes with it
+	// rather than lingering as an empty pane (docs/TABS_PLAN.md §9.7).
+	// Posted rather than called — we are inside GTabView's teardown of this
+	// very tab, and quitting the looper underneath it would pull the rug
+	// out. Note that on this path the front tab is already gone, so the
+	// per-tab prefs cannot be saved; _SaveGuiPrefs skips them.
 	if (CountTabs() == 0 && Window() != nullptr)
 		Window()->PostMessage(B_QUIT_REQUESTED);
 }
@@ -461,7 +465,7 @@ ClaudeTabView::CloseTabAt(int32 index)
 	if (Container() == nullptr) return;
 	if (index < 0 || index >= Container()->CountTabs()) return;
 	if (GTab* tab = Container()->TabAt(index))
-		DestroyTabAndView(tab);
+		_CloseTab(tab);
 }
 
 
@@ -470,7 +474,34 @@ ClaudeTabView::CloseFrontTab()
 {
 	if (Container() == nullptr) return;
 	if (GTab* tab = Container()->SelectedTab())
-		DestroyTabAndView(tab);   // OnTabRemoved joins the worker first
+		_CloseTab(tab);
+}
+
+
+// Closing the last tab closes the window (docs/TABS_PLAN.md §9.7: "Cmd-W —
+// close tab, or window at one tab"). It does so the way WebPositive does:
+// by posting B_QUIT_REQUESTED with the tab still in place, NOT by tearing
+// the tab down and letting the empty window notice. The order matters.
+// QuitRequested() persists the zoom factor, model, input-pane weight and
+// prompt history — all of which live on the front tab — and a window whose
+// only tab has already been destroyed has nothing left to read them from:
+// FrontTab() is null once the card view is empty, and _SaveGuiPrefs()
+// dereferenced it. Leaving the tab alive means the last-tab close and Cmd-Q
+// are one quit path, saving the same things in the same order; the tab's
+// worker is joined by QuitRequested's Shutdown loop just as on Cmd-Q.
+//
+// OnTabRemoved still posts the quit when the count reaches zero, as a
+// backstop for any removal that bypasses this (there is none today).
+void
+ClaudeTabView::_CloseTab(GTab* tab)
+{
+	if (tab == nullptr) return;
+	if (CountTabs() <= 1) {
+		if (Window() != nullptr)
+			Window()->PostMessage(B_QUIT_REQUESTED);
+		return;
+	}
+	DestroyTabAndView(tab);   // OnTabRemoved joins the worker first
 }
 
 
@@ -627,6 +658,15 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 			Container()->ShiftTabs(0, "tab bar shown");
 			EnsureSelectedIsDisplayed();
 		}
+		return;
+	}
+	// A tab's own close button. GTabView would call DestroyTabAndView
+	// directly; route it through _CloseTab so the last-tab rule applies to
+	// the button as well as to Cmd-W. (Reachable at one tab only with
+	// "always show tab bar" on — the bar is hidden otherwise.)
+	if (msg->what == GTabCloseButton::kTVCloseTab) {
+		const int32 index = msg->GetInt32("index", -1);
+		CloseTabAt(index);
 		return;
 	}
 	GTabView::MessageReceived(msg);
@@ -1741,6 +1781,10 @@ bool ChatWindow::QuitRequested()
 	_SaveGuiPrefs();
 
 	// Persist prompt history so future GUI sessions can recall these prompts.
+	// Like the per-tab prefs above, this reads the front tab, which is
+	// still present on every user-initiated quit — including Cmd-W at one
+	// tab, which quits with the tab in place (ClaudeTabView::_CloseTab)
+	// precisely so that this and _SaveGuiPrefs have something to read.
 	if (_Tab() != nullptr) _Tab()->SavePromptHistory(paths::GuiHistoryPath());
 
 	// Stop every tab's worker, not just the front one: each tab owns a

@@ -113,8 +113,8 @@ public:
 	void SelectLastTab();
 
 	// Close the front tab, joining its worker first (OnTabRemoved). When it
-	// is the last tab the window closes with it. Wraps the protected
-	// DestroyTabAndView.
+	// is the last tab the WINDOW closes instead, with the tab left in
+	// place — see _CloseTab. Wraps the protected DestroyTabAndView.
 	void CloseFrontTab();
 	void CloseTabAt(int32 index);   // same path as a tab's close button
 
@@ -135,6 +135,11 @@ protected:
 
 private:
 	void _UpdateTabBarVisibility();
+
+	// The one place a user-initiated close goes through (Cmd-W, a tab's
+	// close button, CloseTabAt). At one tab it posts B_QUIT_REQUESTED and
+	// leaves the tab alone; otherwise it destroys the tab.
+	void _CloseTab(GTab* tab);
 
 	bool fAlwaysShowTabBar = false;
 
