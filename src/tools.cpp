@@ -77,12 +77,14 @@ bool ToolAllowed(const std::string& name)
 namespace {
 RosterProvider g_roster;
 AskHandler     g_ask;
+AskHandler     g_assign;
 }
 
-void SetTeamHooks(RosterProvider roster, AskHandler ask)
+void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
 {
 	g_roster = std::move(roster);
 	g_ask    = std::move(ask);
+	g_assign = std::move(assign);
 }
 
 std::vector<TeamMember> TeamRoster()
@@ -140,6 +142,52 @@ ToolResult run_ask(const json& input)
 	if (person.empty() || request.empty())
 		return {"error: Ask requires `person` and `request`", true};
 	return g_ask(person, request);
+}
+
+json assign_definition()
+{
+	if (!g_roster || !g_assign) return nullptr;
+	const std::vector<TeamMember> roster = g_roster();
+	if (roster.empty()) return nullptr;
+	std::string who;
+	for (const TeamMember& m : roster) {
+		if (!who.empty()) who += "; ";
+		who += m.name;
+		if (!m.role.empty()) who += " (" + m.role + ")";
+	}
+	return {
+		{"name", "Assign"},
+		{"description",
+			"Put a task on the project board for a colleague. Unlike Ask, "
+			"nobody waits: the task is queued, the user decides when it "
+			"runs, and you will be told the result the next time you speak. "
+			"Use it for work that can proceed without you, or that should "
+			"run in parallel with what you are doing. Team: " + who + "."},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", {
+				{"person", {
+					{"type", "string"},
+					{"description", "Who it is for: a team member's name, or a role."}}},
+				{"request", {
+					{"type", "string"},
+					{"description",
+						"The task, self-contained: they do not see this "
+						"conversation. Say what done looks like."}}},
+			}},
+			{"required", json::array({"person", "request"})},
+		}},
+	};
+}
+
+ToolResult run_assign(const json& input)
+{
+	if (!g_assign) return {"error: there is no board in this process", true};
+	const std::string person  = input.value("person",  std::string{});
+	const std::string request = input.value("request", std::string{});
+	if (person.empty() || request.empty())
+		return {"error: Assign requires `person` and `request`", true};
+	return g_assign(person, request);
 }
 
 } // namespace
@@ -1804,10 +1852,12 @@ json Definitions() {
 	for (const auto& t : haiku_definitions()) out.push_back(t);
 #endif
 	for (const auto& t : mcp::ToolDefinitions()) out.push_back(t);
-	// Ask: only when a team exists (GUI with people in the tree).
+	// Ask / Assign: only when a team exists (GUI with people in the tree).
 	{
 		const json ask = ask_definition();
 		if (!ask.is_null()) out.push_back(ask);
+		const json assign = assign_definition();
+		if (!assign.is_null()) out.push_back(assign);
 	}
 
 	// Plan mode: strip every tool that could mutate state so the model can
@@ -1851,6 +1901,7 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "TodoWrite") return run_todowrite(input);
 	if (name == "TodoRead")  return run_todoread(input);
 	if (name == "Ask")       return run_ask(input);
+	if (name == "Assign")    return run_assign(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
 #ifdef __HAIKU__
@@ -1932,12 +1983,13 @@ std::string Preview(const std::string& name, const json& input) {
 	if (name == "Write") return preview_write(input);
 	if (name == "Edit")  return preview_edit(input);
 	if (name == "Skill") return preview_skill(input);
-	if (name == "Ask") {
+	if (name == "Ask" || name == "Assign") {
 		// What the permission prompt shows: who, and the request, so the
-		// user can judge the delegation before a colleague spends tokens.
+		// user can judge the delegation before a colleague spends tokens
+		// (Ask) or before the board grows (Assign).
 		std::string req = input.value("request", std::string{});
 		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
-		return "Ask " + input.value("person", std::string{}) + ":\n" + req;
+		return name + " " + input.value("person", std::string{}) + ":\n" + req;
 	}
 #ifdef __HAIKU__
 	if (name == "WriteAttr") return preview_write_attr(input);

@@ -8,6 +8,7 @@
 #include <OutlineListView.h>
 #include <StringItem.h>
 
+#include "board.h"
 #include "session_store.h"
 
 class BBitmap;
@@ -101,6 +102,21 @@ private:
 	bool        fHasColor = false;
 };
 
+// A task on the board. The row reads "title  → assignee  (from)"; a task
+// being run right now is drawn bold, like an open person.
+class TaskTreeItem : public BStringItem {
+public:
+	TaskTreeItem(const board::Task& task, uint32 level);
+	const std::string& Path() const { return fPath; }
+	board::Status Status() const    { return fStatus; }
+	void SetRunning(bool on)        { fRunning = on; }
+	void DrawItem(BView* owner, BRect frame, bool complete) override;
+private:
+	std::string   fPath;
+	board::Status fStatus;
+	bool          fRunning = false;
+};
+
 class ProjectTreeView : public BOutlineListView {
 public:
 	explicit ProjectTreeView(BHandler* target);
@@ -115,6 +131,14 @@ public:
 	// buckets the unassigned pile by date.
 	void SetTeam(const std::vector<RoleInfo>& roles,
 	             const std::vector<session::SessionInfo>& sessions);
+
+	// Replace the Board branch. `running` are the paths of tasks whose
+	// delegated turn is in progress.
+	void SetBoard(const std::vector<board::Task>& tasks,
+	              const std::set<std::string>& running);
+
+	// Paths of every selected task (people and headings skipped).
+	std::vector<std::string> SelectedTasks() const;
 
 	// Re-mark which conversations are open in a tab and which is in front,
 	// without rebuilding. Cheap enough to call on every tab switch.
@@ -140,6 +164,8 @@ private:
 	std::string                       fProjectName;
 	std::vector<RoleInfo>             fRoles;
 	std::vector<session::SessionInfo> fSessions;
+	std::vector<board::Task>          fTasks;
+	std::set<std::string>             fRunning;
 	std::set<std::string>             fOpen;
 	std::string                       fFront;
 };

@@ -108,10 +108,16 @@ public:
 	// The session whose turn is running on the calling thread, or null.
 	static ChatSession* CurrentOnThread();
 
-	// Install the Ask tool's roster and handler (tools::SetTeamHooks).
-	// Called once at GUI startup; the CLI never calls it and so never
-	// offers Ask.
+	// Install the Ask/Assign tools' roster and handlers
+	// (tools::SetTeamHooks). Called once at GUI startup; the CLI never
+	// calls it and so never offers them.
 	static void InstallTeamHooks();
+
+	// Board delivery. A note is something this person should hear about
+	// on their next turn — "Anna finished: …" — without being interrupted
+	// now. Prepended to the next StartTurn's user text, then cleared.
+	void AddNote(const std::string& note);
+	bool HasNotes() const { return !fNotes.empty(); }
 
 	// The app-wide default, pushed in by the window from the GUI prefs.
 	// Not persisted per-session: it is a preference, not conversation state.
@@ -282,6 +288,7 @@ private:
 	std::string    fWorkingDir;
 	std::string    fRole;
 	std::string    fPerson;
+	std::vector<std::string> fNotes;   // board deliveries pending for the next turn
 	bool           fNotificationsEnabled = true;
 	int            fNotifyMinSec         = 5;
 

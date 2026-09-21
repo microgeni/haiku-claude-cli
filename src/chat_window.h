@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -219,6 +220,15 @@ private:
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
 	void _NewSessionInRole(const std::string& role); // tree: new person in a role
 	void _OpenSessionInTab(const std::string& path, bool bringToFront); // reuse/new tab
+	// Board (chat_window_sessions.cpp): tasks are files under
+	// <project>/.claude/board; running one is a delegated turn in the
+	// assignee's tab on a worker thread, gated by the user pressing Run.
+	void _RunSelectedTasks();
+	void _RunTask(const std::string& path);
+	void _TaskFinished(const BMessage* msg);
+	void _MarkSelectedTasks(bool done);
+	void _DeleteSelectedTasks();
+	void _NewTaskFor(const std::string& person);
 	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
 	std::vector<std::string> _ModelIds() const;      // the Model menu's ids, for pickers
 	void _NewRole();                                 // Role dialog, blank
@@ -261,7 +271,8 @@ private:
 	// ── Font zoom ──────────────────────────────────────────────────────────────
 
 	// ── Project sidebar (docked left, Genio-style tree) ──────────────────────
-	ProjectTreeView* fTree        = nullptr;  // conversations (Files later)
+	ProjectTreeView* fTree        = nullptr;  // team, sessions, board (Files later)
+	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
 	BMenuItem*     fSidebarItem   = nullptr;  // View > Project Sidebar (checkmark)

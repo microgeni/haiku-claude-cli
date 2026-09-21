@@ -469,8 +469,9 @@ ChatTabView::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_OPEN_PERSON:
-		// Ask wants a colleague's tab opened. Tabs are the window's to
-		// make; forward, keeping the path.
+	case gui::MSG_BOARD_CHANGED:
+		// Window-level requests from this session's worker (open a
+		// colleague's tab; the board changed). Forward, keeping fields.
 		if (Window() != nullptr) Window()->PostMessage(msg);
 		break;
 

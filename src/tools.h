@@ -77,7 +77,9 @@ struct TeamMember {
 using RosterProvider = std::function<std::vector<TeamMember>()>;
 using AskHandler     = std::function<ToolResult(const std::string& person,
                                                 const std::string& request)>;
-void SetTeamHooks(RosterProvider roster, AskHandler ask);
+// Assign is Ask's non-blocking sibling: the request goes on the project
+// board for the person and nobody waits. Same signature.
+void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign);
 // The current roster, or empty when no team hooks are installed.
 std::vector<TeamMember> TeamRoster();
 

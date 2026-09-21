@@ -1364,6 +1364,31 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_AvatarPicked(msg);
 		break;
 
+	case gui::MSG_BOARD_CHANGED:
+		_RefreshSessionList();
+		break;
+	case gui::MSG_TASK_RUN:
+		_RunSelectedTasks();
+		break;
+	case gui::MSG_TASK_DONE:
+		_MarkSelectedTasks(true);
+		break;
+	case gui::MSG_TASK_REOPEN:
+		_MarkSelectedTasks(false);
+		break;
+	case gui::MSG_TASK_DELETE:
+		_DeleteSelectedTasks();
+		break;
+	case gui::MSG_TASK_NEW: {
+		const char* person = nullptr;
+		if (msg->FindString("person", &person) == B_OK && person)
+			_NewTaskFor(person);
+		break;
+	}
+	case gui::MSG_TASK_FINISHED:
+		_TaskFinished(msg);
+		break;
+
 	case gui::MSG_OPEN_PERSON: {
 		const char* path = nullptr;
 		if (msg->FindString("path", &path) == B_OK && path && path[0])

@@ -9,7 +9,9 @@
 
 #include "chat_window.h"
 
+#include <atomic>
 #include <set>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -20,8 +22,10 @@
 #include <SplitView.h>
 
 #include "agents.h"
+#include "api.h"
 #include "avatar.h"
 #include "avatar_picker.h"
+#include "board.h"
 #include "config.h"
 #include "gui_widgets.h"     // RenameModal
 #include "name_gen.h"
@@ -84,6 +88,7 @@ void ChatWindow::_RefreshSessionList()
 
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
+	fTree->SetBoard(board::List(fProjectDir), fRunningTasks);
 	_SyncTreeOpenState();
 }
 
@@ -469,4 +474,165 @@ void ChatWindow::_RenameSelectedSession()
 		}
 		_RefreshSessionList();
 	}
+}
+
+
+// ---------------------------------------------------------------------------
+// Board
+// ---------------------------------------------------------------------------
+
+void ChatWindow::_RunSelectedTasks()
+{
+	if (fTree == nullptr) return;
+	for (const std::string& path : fTree->SelectedTasks())
+		_RunTask(path);
+}
+
+// Run one task: a delegated turn in the assignee's tab, on its own
+// thread so the window stays responsive and several tasks can run at
+// once (each in a different person). The assignee is opened on demand
+// like Ask does. The result comes back as MSG_TASK_FINISHED.
+void ChatWindow::_RunTask(const std::string& path)
+{
+	if (fRunningTasks.count(path)) return;
+	board::Task task;
+	if (!board::Read(path, task) || task.status == board::Status::Done) return;
+
+	// Find or open the assignee. Empty assignee = the front tab's person
+	// (or the front tab, if it is not a person) — "anyone" means "you".
+	ChatSession* target = nullptr;
+	if (!task.assignee.empty()) {
+		target = ChatSession::FindByPersonOrRole(task.assignee);
+		if (target == nullptr) {
+			for (const session::SessionInfo& s : session::List()) {
+				if (s.person == task.assignee) {
+					_OpenSessionInTab(s.path, /*bringToFront=*/false);
+					target = ChatSession::FindByPersonOrRole(task.assignee);
+					break;
+				}
+			}
+		}
+	} else {
+		target = _Session();
+	}
+	if (target == nullptr) {
+		BAlert* a = new BAlert("Board",
+			("Nobody on the team is called \"" + task.assignee + "\".").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
+	}
+	if (target->IsBusy()) {
+		BAlert* a = new BAlert("Board",
+			(target->Label() + " is busy; try again when their turn ends.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
+	}
+
+	fRunningTasks.insert(path);
+	board::SetStatus(path, board::Status::Doing);
+	_RefreshSessionList();
+
+	const std::string from = task.from.empty() ? "the board" : task.from;
+	const std::string request = "Task from the board:\n\n" + task.request
+		+ "\n\nDo it now, with your tools. Reply with what you did and what "
+		  "is left, briefly: your reply becomes the task's record.";
+	BMessenger me(this);
+	// Detached: the thread owns nothing the window frees. The target
+	// session cannot be closed meanwhile — IsBusy() covers a delegated
+	// turn and CloseTab refuses a busy tab.
+	std::thread([target, from, request, path, me]() {
+		// A cancel flag for this thread: the target's own turn would
+		// otherwise consult whatever flag the previous scope left.
+		std::atomic<bool> cancel { false };
+		api::ScopedCancelFlag cancelScope(&cancel);
+		std::string reply, error;
+		const bool ok = target->RunDelegatedTurn(from, request, &reply, &error);
+		BMessage done(gui::MSG_TASK_FINISHED);
+		done.AddString("path",   path.c_str());
+		done.AddString("result", (ok ? reply : error).c_str());
+		done.AddBool  ("ok",     ok);
+		me.SendMessage(&done);
+	}).detach();
+}
+
+void ChatWindow::_TaskFinished(const BMessage* msg)
+{
+	const char* path = nullptr;
+	const char* result = nullptr;
+	bool ok = false;
+	if (msg->FindString("path", &path) != B_OK || !path) return;
+	msg->FindString("result", &result);
+	msg->FindBool("ok", &ok);
+	fRunningTasks.erase(path);
+
+	board::Task task;
+	board::Read(path, task);
+	if (ok) {
+		board::SetDone(path, result ? result : "");
+	} else {
+		board::SetStatus(path, board::Status::Blocked);
+	}
+
+	// Deliver to whoever posted it, if they are a live person: they hear
+	// on their next turn rather than being interrupted now.
+	if (!task.from.empty()) {
+		if (ChatSession* poster = ChatSession::FindByPersonOrRole(task.from)) {
+			std::string note = (task.assignee.empty() ? "Someone" : task.assignee)
+				+ (ok ? " finished \"" : " could not do \"") + task.title + "\": "
+				+ (result ? result : "");
+			if (note.size() > 1200) note = note.substr(0, 1197) + "\xE2\x80\xA6";
+			poster->AddNote(note);
+		}
+	}
+	_RefreshSessionList();
+}
+
+void ChatWindow::_MarkSelectedTasks(bool done)
+{
+	if (fTree == nullptr) return;
+	for (const std::string& path : fTree->SelectedTasks()) {
+		if (fRunningTasks.count(path)) continue;
+		if (done) board::SetDone(path, "(marked done by hand)");
+		else      board::SetStatus(path, board::Status::Todo);
+	}
+	_RefreshSessionList();
+}
+
+void ChatWindow::_DeleteSelectedTasks()
+{
+	if (fTree == nullptr) return;
+	const std::vector<std::string> paths = fTree->SelectedTasks();
+	if (paths.empty()) return;
+	std::string msg = (paths.size() == 1)
+		? "Delete this task from the board?"
+		: "Delete " + std::to_string(paths.size()) + " tasks from the board?";
+	BAlert* confirm = new BAlert("Delete tasks", msg.c_str(),
+	    "Cancel", "Delete", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	confirm->SetShortcut(0, B_ESCAPE);
+	if (confirm->Go() != 1) return;
+	for (const std::string& path : paths)
+		if (!fRunningTasks.count(path)) board::Delete(path);
+	_RefreshSessionList();
+}
+
+// Right-click a person > Assign task…: the user posts a task by hand.
+// From is empty — it is the user's, and nobody needs delivering to.
+void ChatWindow::_NewTaskFor(const std::string& person)
+{
+	if (fProjectDir.empty()) {
+		BAlert* a = new BAlert("Board",
+			"Set a project directory first (File \xE2\x96\xB8 Project Directory\xE2\x80\xA6); "
+			"the board lives in it.",
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
+	}
+	RenameModal* modal = new RenameModal("", ("Task for " + person).c_str(),
+	                                     "Task:", "Post");
+	const std::string text = modal->Go();
+	if (text.find_first_not_of(" \t\n") == std::string::npos) return;
+	if (!board::Post(fProjectDir, text, person, std::string()).empty())
+		_RefreshSessionList();
 }

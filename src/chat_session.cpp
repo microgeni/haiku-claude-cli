@@ -16,6 +16,7 @@
 
 #include "agents.h"
 #include "api.h"
+#include "board.h"
 #include "config.h"
 #include "gui_messages.h"
 #include "gui_sink.h"
@@ -220,8 +221,19 @@ ChatSession::ClearPendingFlags()
 // and appends this turn's user message — plain text, or a multimodal block
 // array when images were dropped.
 void
-ChatSession::StartTurn(const std::string& userText)
+ChatSession::StartTurn(const std::string& userTextIn)
 {
+	// Board deliveries ride in ahead of the user's text so the person
+	// learns of finished work at the natural moment — when they next
+	// speak — rather than being interrupted mid-thought.
+	std::string userText = userTextIn;
+	if (!fNotes.empty()) {
+		std::string block = "(Board updates since you last spoke:)\n";
+		for (const std::string& n : fNotes) block += "- " + n + "\n";
+		userText = block + "\n" + userTextIn;
+		fNotes.clear();
+	}
+
 	fPendingUserText.clear();
 	fPendingAssistantText.clear();
 	fPendingUserText = userText;
@@ -831,6 +843,13 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 
 
 void
+ChatSession::AddNote(const std::string& note)
+{
+	fNotes.push_back(note);
+}
+
+
+void
 ChatSession::InstallTeamHooks()
 {
 	// The team is everyone in the tree for the asker's project — not only
@@ -934,5 +953,43 @@ ChatSession::InstallTeamHooks()
 
 			if (!ok) return {"error: " + error, true};
 			return {target->Person() + " replies:\n\n" + reply, false};
+		},
+		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
+			// Assign: resolve the person the same way Ask does, but only to
+			// a NAME — nobody is opened and nothing runs. The task goes on
+			// the asker's project board; the window is told to refresh.
+			ChatSession* asker = tl_current;
+			if (asker == nullptr)
+				return {"error: Assign needs a conversation to assign from", true};
+			const std::string want = lower(who);
+			std::string person;
+			for (ChatSession* s : AllLive())
+				if (!s->Person().empty() && lower(s->Person()) == want)
+					{ person = s->Person(); break; }
+			if (person.empty())
+				for (const session::SessionInfo& p : onDisk(asker->ProjectDir()))
+					if (lower(p.person) == want || lower(p.role) == want
+					    || lower(jobOf(p.role)) == want)
+						{ person = p.person; break; }
+			if (person.empty()) {
+				std::string names;
+				for (const tools::TeamMember& m : tools::TeamRoster())
+					names += (names.empty() ? "" : ", ") + m.name;
+				return {"error: no team member matches \"" + who + "\". Team: "
+				        + (names.empty() ? "(none)" : names), true};
+			}
+			if (asker->ProjectDir().empty())
+				return {"error: this window has no project directory, so there "
+				        "is no board to post to", true};
+			const std::string from = asker->Person().empty() ? asker->Label()
+			                                                 : asker->Person();
+			const std::string path = board::Post(asker->ProjectDir(), request,
+			                                     person, from);
+			if (path.empty())
+				return {"error: could not write the task to the board", true};
+			asker->Target().SendMessage(gui::MSG_BOARD_CHANGED);
+			return {"Posted to the board for " + person + ". It runs when the "
+			        "user chooses; you will hear the result the next time you "
+			        "speak. Do not wait for it — carry on.", false};
 		});
 }
