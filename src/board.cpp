@@ -101,6 +101,17 @@ const char* StatusName(Status s)
 	return "todo";
 }
 
+const char* StatusLabel(Status s)
+{
+	switch (s) {
+	case Status::Todo:    return "To do";
+	case Status::Doing:   return "In progress";
+	case Status::Done:    return "Done";
+	case Status::Blocked: return "Blocked";
+	}
+	return "To do";
+}
+
 bool ParseStatus(const std::string& s, Status& out)
 {
 	if (s == "todo")    { out = Status::Todo;    return true; }

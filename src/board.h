@@ -25,6 +25,12 @@ enum class Status { Todo, Doing, Done, Blocked };
 const char* StatusName(Status s);           // "todo" / "doing" / "done" / "blocked"
 bool        ParseStatus(const std::string& s, Status& out);
 
+// The label shown to the user. Deliberately separate from StatusName():
+// that one is written to a BFS attribute and parsed back, so it can never
+// change without orphaning every task already on disk. This one is free
+// to read however it reads best.
+const char* StatusLabel(Status s);          // "To do" / "In progress" / …
+
 struct Task {
 	std::string path;       // absolute path of the .task file
 	std::string title;      // first line of the request, capped

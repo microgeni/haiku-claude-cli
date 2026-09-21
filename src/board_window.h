@@ -89,6 +89,7 @@ private:
 	// The card selected in whichever column has one, or null.
 	const TaskItem* _Selected() const;
 	void _ShowDetail(const TaskItem* item);
+	void _RenderMarkdown(const std::string& text);
 	void _PostForSelection(uint32 what);
 
 	BMessenger  fTarget;          // the ChatWindow that owns the project

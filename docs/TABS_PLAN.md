@@ -1422,7 +1422,37 @@ All three were live in the first draft and none announces itself.
   child's maximum, and the culprit is usually the most innocent view
   present.
 
-### 14.4 Staying in step
+### 14.4 Two names for a status, and a markdown detail pane
+
+A status has a **stored** name and a **displayed** one, and they are not
+the same function. `board::StatusName()` produces `todo` / `doing` /
+`done` / `blocked` — that string goes into a BFS attribute and is parsed
+back by `ParseStatus()`, so changing it would orphan every task already
+on disk. `board::StatusLabel()` produces "To do" / "In progress" /
+"Done" / "Blocked" and is free to be reworded at will. Both the kanban
+headers and the sidebar tree read the label from that one function, so
+renaming a column is a one-line change and the two surfaces cannot
+drift apart.
+
+The detail pane renders the request as **markdown**, through the same
+`md::MdRenderer` the transcript uses. Two things this needed:
+
+- `MdRenderer` never sees fenced code blocks in a chat tab — ChatWindow
+  strips them first — so the board unwraps ``` fences itself and emits
+  their contents as monospace runs. Without that a task containing code
+  would display its fences literally.
+- The renderer emits `kColorText`, a light grey chosen for the
+  transcript's dark background. A default `BTextView` is white, so the
+  pane takes `kColorChatBg` too; otherwise the text is grey on white and
+  effectively invisible. A styled pane must also be `SetStylable(true)`
+  or every run's font and colour is silently dropped.
+
+The task's `title` **is** the first line of its request (`TitleOf()`,
+capped at 80 chars), so printing a title line above the body said the
+same thing twice. The first line is promoted to an `#` heading instead,
+unless the body already opens with a heading of its own.
+
+### 14.5 Staying in step
 
 `_FeedBoardWindow()` is called from `_RefreshSessionList()` — the same
 place the tree is rebuilt — so the two cannot disagree, and the node
@@ -1434,7 +1464,7 @@ the button pointing at a task that no longer exists.
 Lifecycle is §9.7 rule 6: the board hides rather than closes, and
 `ChatWindow::QuitRequested` quits it explicitly.
 
-### 14.5 Test cases worth writing down (adds to §10)
+### 14.6 Test cases worth writing down (adds to §10)
 
 - B1 Dragging a card to another column moves it, and the tree shows the
   same move.

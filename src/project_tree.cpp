@@ -603,19 +603,19 @@ ProjectTreeView::_Rebuild()
 	// heading would be noise in a project that never uses the board.
 	if (!fTasks.empty()) {
 		heading("Board", kLevelBranch);
-		const struct { board::Status st; const char* label; } buckets[] = {
-			{ board::Status::Doing,   "Doing"   },
-			{ board::Status::Todo,    "To do"   },
-			{ board::Status::Blocked, "Blocked" },
-			{ board::Status::Done,    "Done"    },
+		const board::Status buckets[] = {
+			board::Status::Doing,
+			board::Status::Todo,
+			board::Status::Blocked,
+			board::Status::Done,
 		};
-		for (const auto& b : buckets) {
+		for (board::Status bucket : buckets) {
 			bool any = false;
-			for (const board::Task& t : fTasks) if (t.status == b.st) { any = true; break; }
+			for (const board::Task& t : fTasks) if (t.status == bucket) { any = true; break; }
 			if (!any) continue;
-			heading(b.label, kLevelTaskBucket);
+			heading(board::StatusLabel(bucket), kLevelTaskBucket);
 			for (const board::Task& t : fTasks) {
-				if (t.status != b.st) continue;
+				if (t.status != bucket) continue;
 				TaskTreeItem* item = new TaskTreeItem(t, kLevelTask);
 				item->SetRunning(fRunning.count(t.path) > 0);
 				AddItem(item);

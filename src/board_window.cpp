@@ -1,5 +1,7 @@
 #include "board_window.h"
 
+#include <sstream>
+
 #include <Button.h>
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
@@ -10,6 +12,7 @@
 #include "gui_colors.h"
 #include "gui_messages.h"
 #include "gui_scale.h"
+#include "md_renderer.h"
 
 namespace board_ui {
 
@@ -24,15 +27,11 @@ const board::Status kStatuses[4] = {
 	board::Status::Done, board::Status::Blocked,
 };
 
+// Display names live in board::StatusLabel so the column headers and the
+// sidebar tree cannot drift apart.
 const char* ColumnLabel(board::Status s)
 {
-	switch (s) {
-		case board::Status::Todo:    return "To do";
-		case board::Status::Doing:   return "Doing";
-		case board::Status::Done:    return "Done";
-		case board::Status::Blocked: return "Blocked";
-	}
-	return "?";
+	return board::StatusLabel(s);
 }
 
 } // namespace
@@ -222,7 +221,16 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 
 	fDetail = new BTextView("detail");
 	fDetail->MakeEditable(false);
-	fDetail->SetStylable(false);
+	// Styled: the detail pane renders the task's request as markdown, and
+	// a non-stylable view would silently drop every run's font and colour.
+	fDetail->SetStylable(true);
+	// MdRenderer emits kColorText, a light grey chosen for the chat
+	// transcript's dark background. On a default BTextView that is grey on
+	// white and all but unreadable, so the pane takes the transcript's
+	// colours — which is also where the user has seen markdown before.
+	fDetail->SetViewColor(kColorChatBg);
+	fDetail->SetLowColor(kColorChatBg);
+	fDetail->SetFontAndColor(be_plain_font, B_FONT_ALL, &kColorText);
 	fDetail->SetWordWrap(true);
 	fDetail->SetInsets(gui::ScalePx(6), gui::ScalePx(6),
 	                   gui::ScalePx(6), gui::ScalePx(6));
@@ -317,7 +325,7 @@ BoardWindow::_ShowDetail(const TaskItem* item)
 	if (fDetail == nullptr) return;
 
 	if (item == nullptr) {
-		fDetail->SetText("Select a task to see its request and result.");
+		_RenderMarkdown("*Select a task to see its request and result.*");
 		if (fRunButton) fRunButton->SetEnabled(false);
 		return;
 	}
@@ -330,17 +338,63 @@ BoardWindow::_ShowDetail(const TaskItem* item)
 	board::Task full;
 	const bool ok = board::Read(task.path, full);
 
-	std::string text = task.title + "\n\n";
-	text += (ok && !full.request.empty()) ? full.request : "(no request body)";
-	if (ok && !full.result.empty()) {
-		text += "\n\n\xE2\x94\x80\xE2\x94\x80 Done note \xE2\x94\x80\xE2\x94\x80\n";
-		text += full.result;
+	std::string text;
+	if (ok && !full.request.empty()) {
+		// The title IS the request's first line (board::TitleOf), so
+		// printing both would say the same thing twice. Promote that line
+		// to a heading instead — unless the body already opens with one.
+		text = (full.request[0] == '#') ? full.request : "# " + full.request;
+	} else {
+		text = "# " + task.title + "\n\n*(no request body)*";
 	}
-	fDetail->SetText(text.c_str());
+
+	if (ok && !full.result.empty())
+		text += "\n\n---\n\n## Done note\n\n" + full.result;
+
+	_RenderMarkdown(text);
 
 	// A finished task has nothing to run, and a running one must not be
 	// started twice.
 	if (fRunButton) fRunButton->SetEnabled(task.status != board::Status::Done);
+}
+
+
+// Render markdown into the detail pane, replacing what was there.
+//
+// Fenced code blocks are the renderer's one blind spot: in a chat tab
+// ChatWindow strips them before MdRenderer ever sees them, so they are
+// unwrapped here and emitted as monospace runs. Without this a task
+// whose request contains code would show its ``` fences literally.
+void
+BoardWindow::_RenderMarkdown(const std::string& text)
+{
+	fDetail->SetText("");
+
+	md::MdRenderer renderer(fDetail);
+	// A detail pane is read from the top; the renderer's habit of
+	// scrolling to the end belongs to a streaming transcript, not here.
+	renderer.SetAutoScroll(false);
+
+	std::istringstream in(text);
+	std::string line;
+	bool inCode = false;
+	while (std::getline(in, line)) {
+		if (line.rfind("```", 0) == 0) {
+			inCode = !inCode;
+			continue;
+		}
+		if (inCode) {
+			md::Run run;
+			run.monospace = true;
+			run.text      = line + "\n";
+			renderer.AppendRun(run);
+		} else {
+			renderer.Write(line + "\n");
+		}
+	}
+	renderer.Flush();
+
+	fDetail->ScrollToOffset(0);
 }
 
 
