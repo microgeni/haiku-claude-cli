@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_PROJECT_TREE_H
 #define HAIKU_CLAUDE_CLI_PROJECT_TREE_H
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -73,6 +74,12 @@ public:
 	void SetWaiting(bool waiting)     { fWaiting = waiting; }
 	bool IsWaiting() const            { return fWaiting; }
 
+	// Unread messages from this person on the board — the count the
+	// activity feed would show in bold. Draws the row bold with a
+	// trailing count, the way a chat client's contact list does.
+	void SetUnread(int n)             { fUnread = n; }
+	int  Unread() const               { return fUnread; }
+
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
 
 private:
@@ -84,6 +91,7 @@ private:
 	BBitmap*    fPicture  = nullptr;   // owned; nullptr = draw initials
 	bool        fOpen     = false;
 	bool        fWaiting  = false;
+	int         fUnread   = 0;
 };
 
 // A heading: the project root, "Team", "Unassigned", or a date bucket.
@@ -135,6 +143,11 @@ public:
 	// tab with the selection, and a background tab starting to wait is
 	// precisely when the user must not be yanked somewhere else.
 	void SetWaitingSessions(const std::set<std::string>& waitingPaths);
+
+	// Unread messages per person, from the board. Bolds the row and draws
+	// the count, the way a chat client's contact list does. Updates in
+	// place like SetWaitingSessions — no rebuild, no selection change.
+	void SetUnreadByPerson(const std::map<std::string, int>& unread);
 
 	// Paths of every selected conversation (headings are skipped), for
 	// the multi-select Delete. Empty when nothing relevant is selected.

@@ -213,6 +213,11 @@ public:
 	// so the indicator must too.
 	void SetAttention(bool waiting);
 
+	// Unread board messages from this tab's person. Bolds the label and
+	// draws the count, matching the sidebar row for the same person —
+	// one signal, wherever that person appears.
+	void SetUnread(int n);
+
 	BSize MaxSize() override;
 	void  DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	                   bool isFront) override;
@@ -226,6 +231,7 @@ private:
 	rgb_color   fColor;
 	bool        fHasColor = false;
 	bool        fWaiting  = false;
+	int         fUnread   = 0;
 	BBitmap*    fPicture  = nullptr;   // owned; null = initials
 };
 
@@ -286,10 +292,25 @@ ClaudeTab::SetAttention(bool waiting)
 }
 
 
+void
+ClaudeTab::SetUnread(int n)
+{
+	if (n == fUnread) return;          // repainted on every turn; stay cheap
+	const bool hadBadge = (fWaiting || fUnread > 0);
+	fUnread = n;
+	// Only re-measure when the badge appeared or vanished; the count
+	// itself does not change the reserved width.
+	if (hadBadge != (fWaiting || fUnread > 0)) InvalidateLayout();
+	Invalidate();
+}
+
+
 float
 ClaudeTab::_BadgeWidth() const
 {
-	return fWaiting ? kBadgeDiameter + kBadgeGap : 0.0f;
+	// Reserved for either indicator: they share the leading slot, so the
+	// tab is the same width whichever one is showing.
+	return (fWaiting || fUnread > 0) ? kBadgeDiameter + kBadgeGap : 0.0f;
 }
 
 
@@ -308,6 +329,21 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 {
 	// The badge sits at the leading edge, before the face, so it lands in
 	// the same place on every tab and can be scanned down the strip.
+	// Waiting wins the slot when both apply: being stalled on a question
+	// is the more urgent of the two, and the bold label still says there
+	// is something unread.
+	if (!fWaiting && fUnread > 0) {
+		const float d   = kBadgeDiameter;
+		const float top = frame.top + (frame.Height() - d) / 2.0f;
+		const BRect dot(frame.left + kBadgeGap, top,
+		                frame.left + kBadgeGap + d, top + d);
+		owner->PushState();
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(kColorUserLabel);
+		owner->FillEllipse(dot);
+		owner->PopState();
+		frame.left = dot.right + kBadgeGap;
+	}
 	if (fWaiting) {
 		const float d   = kBadgeDiameter;
 		const float top = frame.top + (frame.Height() - d) / 2.0f;
@@ -323,8 +359,20 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 		frame.left = dot.right + kBadgeGap;
 	}
 
+	// Bold while unread, the same rule the sidebar row uses. The base
+	// class draws the label with the owner's current font, so swapping it
+	// here is all that is needed.
+	BFont previous;
+	owner->GetFont(&previous);
+	if (fUnread > 0) {
+		BFont bold(be_bold_font);
+		bold.SetSize(previous.Size());
+		owner->SetFont(&bold);
+	}
+
 	if (fPerson.empty()) {
 		GTabCloseButton::DrawContents(owner, frame, updateRect, isFront);
+		if (fUnread > 0) owner->SetFont(&previous);
 		return;
 	}
 	// Face on the left, inset a couple of pixels from the tab's top and
@@ -344,6 +392,7 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	BRect rest = frame;
 	rest.left = face.right + 4.0f;
 	GTabCloseButton::DrawContents(owner, rest, updateRect, isFront);
+	if (fUnread > 0) owner->SetFont(&previous);
 }
 
 
@@ -702,8 +751,15 @@ ClaudeTabView::AdoptTab(ChatTabView* view)
 
 
 void
-ClaudeTabView::RefreshTabLabels()
+ClaudeTabView::SetUnreadByPerson(const std::map<std::string, int>& unread)
 {
+	fUnreadByPerson = unread;
+	RefreshTabLabels();
+}
+
+
+void
+ClaudeTabView::RefreshTabLabels(){
 	if (Container() == nullptr) return;
 	for (int32 i = 0; i < Container()->CountTabs(); ++i) {
 		GTab* const tab = Container()->TabAt(i);
@@ -726,6 +782,16 @@ ClaudeTabView::RefreshTabLabels()
 			// Setting it inside the person branch below would skip exactly
 			// those tabs, because that branch bails out early.
 			ct->SetAttention(s != nullptr && s->IsAwaitingInput());
+
+			// Unread is a property of the PERSON, counted from the board
+			// in _RefreshSessionList; the tab just mirrors what the
+			// sidebar row for the same person shows.
+			int unread = 0;
+			if (s != nullptr && !s->Person().empty()) {
+				const auto found = fUnreadByPerson.find(s->Person());
+				if (found != fUnreadByPerson.end()) unread = found->second;
+			}
+			ct->SetUnread(unread);
 
 			if (s == nullptr || s->Person().empty()) {
 				ct->SetAvatar(std::string(), std::string(), nullptr);

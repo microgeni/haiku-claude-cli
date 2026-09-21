@@ -125,6 +125,12 @@ public:
 	// through fTabViews makes a mismatch impossible.
 	void RefreshTabLabels();
 
+	// Unread board messages per person, mirrored onto the tabs so a
+	// person's tab and their sidebar row say the same thing. Stored here
+	// rather than read from the window, because RefreshTabLabels is the
+	// strip's own pass and runs from several places.
+	void SetUnreadByPerson(const std::map<std::string, int>& unread);
+
 	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
 	void SelectTabAt(int32 index);
 
@@ -161,6 +167,8 @@ private:
 	void _CloseTab(GTab* tab);
 
 	bool fAlwaysShowTabBar = false;
+
+	std::map<std::string, int> fUnreadByPerson;
 
 	// GTab -> its content view. OnTabRemoved only receives the GTab, and by
 	// then the view has been detached, so the association has to be
@@ -381,6 +389,10 @@ private:
 	ProjectTreeView* fTree        = nullptr;  // team + sessions (Files later)
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
+	// Unread board messages per person, recounted in _RefreshSessionList.
+	// Held on the window because two surfaces draw it: the sidebar rows
+	// and the tab strip.
+	std::map<std::string, int> fUnreadByPerson;
 	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width

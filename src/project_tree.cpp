@@ -16,6 +16,7 @@
 #include <Window.h>
 
 #include "avatar.h"
+#include "gui_colors.h"
 #include "gui_messages.h"
 #include "gui_scale.h"
 
@@ -143,8 +144,10 @@ SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 	}
 
 	// BStringItem handles selection highlight and enabled state with the
-	// owner's current font, so only the weight needs swapping.
-	if (fOpen) {
+	// owner's current font, so only the weight needs swapping. Bold means
+	// either "open in a tab" or "has something unread" — both are "this
+	// row wants your attention", and a row can be both at once.
+	if (fOpen || fUnread > 0) {
 		BFont bold(be_bold_font);
 		owner->SetFont(&bold);
 		BStringItem::DrawItem(owner, textFrame, complete);
@@ -153,19 +156,44 @@ SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 		BStringItem::DrawItem(owner, textFrame, complete);
 	}
 
-	// "Waiting on you" dot, at the trailing edge — the leading edge is the
-	// avatar's. Drawn after the text so it is never painted over, and in
-	// the same amber the tab badge uses so the two read as one signal.
+	// Trailing edge, right to left: the waiting dot first, then the unread
+	// count inside it. The leading edge belongs to the avatar.
+	float trailing = frame.right - gui::ScalePx(6);
+
+	// "Waiting on you" dot — drawn after the text so it is never painted
+	// over, and in the same amber the tab badge uses so the two read as
+	// one signal.
 	if (fWaiting) {
 		static const rgb_color kAttention = { 255, 176, 0, 255 };
 		const float d   = gui::ScalePx(8);
 		const float top = frame.top + (frame.Height() - d) / 2.0f;
-		const BRect dot(frame.right - d - gui::ScalePx(6), top,
-		                frame.right - gui::ScalePx(6), top + d);
+		const BRect dot(trailing - d, top, trailing, top + d);
 		owner->PushState();
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->SetHighColor(kAttention);
 		owner->FillEllipse(dot);
+		owner->PopState();
+		trailing -= d + gui::ScalePx(4);
+	}
+
+	// Unread count. A number rather than a second dot: "how many" is the
+	// question a bold row raises, and the feed can answer it exactly.
+	if (fUnread > 0) {
+		const std::string count = std::to_string(fUnread);
+		owner->PushState();
+		BFont bold(be_bold_font);
+		bold.SetSize(bold.Size() - 1.0f);
+		owner->SetFont(&bold);
+		font_height fh;
+		bold.GetHeight(&fh);
+		const float w = owner->StringWidth(count.c_str());
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(IsSelected()
+			? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
+			: kColorUserLabel);
+		owner->DrawString(count.c_str(),
+			BPoint(trailing - w,
+			       frame.top + (frame.Height() + fh.ascent - fh.descent) / 2.0f));
 		owner->PopState();
 	}
 }
@@ -282,6 +310,25 @@ ProjectTreeView::SetWaitingSessions(const std::set<std::string>& waitingPaths)
 		const bool waiting = waitingPaths.count(item->Path()) > 0;
 		if (waiting == item->IsWaiting()) continue;
 		item->SetWaiting(waiting);
+		const int32 visible = IndexOf(item);
+		if (visible >= 0) InvalidateItem(visible);   // -1 = in a collapsed branch
+	}
+}
+
+
+// Repaint only the rows whose unread count actually changed. Keyed by
+// person rather than by session path: unread is a property of who sent
+// the message, and the board records names, not paths.
+void
+ProjectTreeView::SetUnreadByPerson(const std::map<std::string, int>& unread)
+{
+	for (int32 i = 0; i < FullListCountItems(); ++i) {
+		SessionTreeItem* item = dynamic_cast<SessionTreeItem*>(FullListItemAt(i));
+		if (item == nullptr || item->Person().empty()) continue;
+		const auto found = unread.find(item->Person());
+		const int n = (found == unread.end()) ? 0 : found->second;
+		if (n == item->Unread()) continue;
+		item->SetUnread(n);
 		const int32 visible = IndexOf(item);
 		if (visible >= 0) InvalidateItem(visible);   // -1 = in a collapsed branch
 	}
