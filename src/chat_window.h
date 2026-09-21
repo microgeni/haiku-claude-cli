@@ -183,8 +183,19 @@ public:
 	           int notifyMinSec = 5,
 	           const std::string& workingDir = {},
 	           const std::string& initialPrompt = {},
-	           bool autoSend = false);
+	           bool autoSend = false,
+	           int32 prefsSlot = 0);
 	~ChatWindow() override;
+
+	// Rewrite the preferences file from every live window, optionally
+	// omitting one that is closing. Static because the file describes the
+	// whole layout: no single window can write it correctly alone.
+	static void SaveAllWindowPrefs(ChatWindow* excluding);
+
+	// Set while the application is tearing down, so individual windows do
+	// not rewrite the layout as they close one by one — by the time the
+	// last one went, the file would list no windows at all.
+	static void SetAppQuitting(bool quitting) { sAppQuitting = quitting; }
 
 	void MessageReceived(BMessage* msg) override;
 	void _RefsReceived(BMessage* msg); // drag-drop / file open handler
@@ -265,7 +276,11 @@ private:
 	void _RenameSelectedSession();      // rename the highlighted session (prompt)
 
 	// ── Global GUI preferences (persist across launches) ───────────────────────
-	void _LoadGuiPrefs();               // restore window frame / zoom / model
+	void _LoadGuiPrefs();
+	// This window's record for the preferences file.
+	BMessage _BuildPrefsRecord();
+	void     _CacheRecord(const BMessage& record);
+	bool     _CachedRecord(BMessage& out) const;               // restore window frame / zoom / model
 	void _SaveGuiPrefs();               // write current frame / zoom / model
 
 	// ── Widgets ─────────────────────────────────────────────────────────────
@@ -338,6 +353,22 @@ private:
 	// resurrecting old conversations would be noise.
 	void _RestoreTabs(const BMessage& prefs);
 	bool fAllowTabRestore = false;
+
+	// Which record in the preferences file this window restores from and,
+	// at load time only, identifies with. The app hands out one slot per
+	// restored window at launch; a window opened afterwards takes slot 0
+	// so it inherits sensible defaults rather than starting bare. Saving
+	// does not use it — SaveAllWindowPrefs writes records in the order the
+	// application holds its windows.
+	int32 fPrefsSlot = 0;
+	static bool sAppQuitting;
+
+	// Last record produced for this window, so a save that cannot take
+	// this window's lock in time still has something accurate to write
+	// rather than dropping the window from the layout entirely.
+	mutable std::mutex fRecordMutex;
+	BMessage           fCachedRecord;
+	bool               fHasCachedRecord = false;
 
 	// Window minimum size (computed in _BuildLayout from the fixed row
 	// heights); used to clamp a restored frame so it never starts below

@@ -122,6 +122,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -259,6 +260,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -646,6 +648,14 @@ $(UNIT_BUILDDIR)/clipboard_test: tests/unit/clipboard_test.cpp \
 	    tests/unit/clipboard_test.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/clipboard_test
+
+# GUI preferences file format, including reading the pre-§12.5 flat layout.
+$(UNIT_BUILDDIR)/gui_prefs_test: tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp src/paths.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/gui_prefs_test
 endif
 
 test-unit: $(UNIT_BINS)

@@ -6,9 +6,11 @@
 
 #include "chat_window.h"
 
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include <Application.h>
 #include <Entry.h>
 #include <File.h>
 #include <Message.h>
@@ -16,17 +18,23 @@
 #include <SplitView.h>
 
 #include "config.h"
+#include "gui_prefs.h"
 #include "paths.h"
 
 // Global GUI preferences — a flattened BMessage at paths::GuiPrefsPath().
 // ---------------------------------------------------------------------------
 
+// Apply this window's slice of the preferences file.
+//
+// The slot is assigned by whoever created the window: the app hands out
+// one per restored window at launch, and a window opened later takes slot
+// 0 so it inherits sensible defaults (zoom, model, sidebar) rather than
+// starting bare. A slot with no record leaves every default in place.
 void ChatWindow::_LoadGuiPrefs()
 {
-	BFile file(paths::GuiPrefsPath().c_str(), B_READ_ONLY);
-	if (file.InitCheck() != B_OK) return;
+	const BMessage file = guiprefs::LoadFile();
 	BMessage prefs;
-	if (prefs.Unflatten(&file) != B_OK) return;
+	if (!guiprefs::WindowAt(file, fPrefsSlot, prefs)) return;
 
 	// Window frame — clamp into the current screen so a prefs file from
 	// a larger display doesn't park the window off-screen. This matters
@@ -147,10 +155,11 @@ void ChatWindow::_LoadGuiPrefs()
 	}
 }
 
-void ChatWindow::_SaveGuiPrefs()
+// This window's own record: everything that used to be written at the top
+// level of the preferences file.
+BMessage ChatWindow::_BuildPrefsRecord()
 {
-	paths::MkdirP(paths::ConfigDir());
-	BMessage prefs('GPRF');
+	BMessage prefs;
 	prefs.AddRect("frame", Frame());
 	prefs.AddString("project_dir", fProjectDir.c_str());
 	prefs.AddBool("always_show_tabs",
@@ -172,9 +181,9 @@ void ChatWindow::_SaveGuiPrefs()
 			prefs.AddString("model", front->Session()->Model().c_str());
 		prefs.AddFloat("input_weight", front->InputPaneWeight());
 	} else {
-		BFile old(paths::GuiPrefsPath().c_str(), B_READ_ONLY);
+		const BMessage oldFile = guiprefs::LoadFile();
 		BMessage previous;
-		if (old.InitCheck() == B_OK && previous.Unflatten(&old) == B_OK) {
+		if (guiprefs::WindowAt(oldFile, fPrefsSlot, previous)) {
 			float f = 0.0f;
 			const char* s = nullptr;
 			if (previous.FindFloat("zoom", &f) == B_OK)
@@ -205,10 +214,89 @@ void ChatWindow::_SaveGuiPrefs()
 		prefs.AddBool ("sidebar_shown",  !fSplit->IsItemCollapsed(0));
 	}
 
-	BFile file(paths::GuiPrefsPath().c_str(),
-	           B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-	if (file.InitCheck() == B_OK)
-		prefs.Flatten(&file);
+	return prefs;
+}
+
+
+// Rewrite the preferences file from every live window.
+//
+// The file describes the whole layout, so it cannot be written by one
+// window in isolation: with several open, whichever saved last would
+// erase the others. Each save therefore walks the application's windows
+// and writes them all, in the order the app holds them.
+//
+// `excluding` is the window that is going away, and is omitted — closing
+// one window of several should drop it from the layout. On application
+// quit that is the wrong behaviour (every window is closing, and all of
+// them should come back), which is what sAppQuitting suppresses: the app
+// writes the full layout once before teardown starts, and the individual
+// windows then leave the file alone.
+void ChatWindow::SaveAllWindowPrefs(ChatWindow* excluding)
+{
+	if (sAppQuitting || be_app == nullptr) return;
+
+	BMessage file('GPRF');
+	const bool appLocked = be_app->Lock();
+	for (int32 i = 0; i < be_app->CountWindows(); ++i) {
+		ChatWindow* win = dynamic_cast<ChatWindow*>(be_app->WindowAt(i));
+		if (win == nullptr || win == excluding) continue;
+
+		// Reading another window's state needs that window's lock, since
+		// every BWindow runs its own thread — but taking one window's lock
+		// from another window's thread is how BeAPI deadlocks are made.
+		// Time out rather than block: a window busy enough to hold its own
+		// lock for 50ms is rare, and the cost of losing that race is one
+		// slightly stale record, not a hung quit.
+		//
+		// The window doing the saving is already locked by virtue of
+		// running in its own handler, so it is read directly.
+		const bool mine = win->IsLocked();
+		if (mine || win->LockWithTimeout(50000) == B_OK) {
+			BMessage record = win->_BuildPrefsRecord();
+			win->_CacheRecord(record);
+			guiprefs::AddWindow(file, record);
+			if (!mine) win->Unlock();
+		} else {
+			// Fall back to what that window last wrote. Dropping it would
+			// silently delete a window from the restored layout, which is
+			// far worse than restoring it at a slightly old size.
+			BMessage cached;
+			if (win->_CachedRecord(cached))
+				guiprefs::AddWindow(file, cached);
+		}
+	}
+	if (appLocked) be_app->Unlock();
+
+	// Nothing to write would mean truncating the file to empty, which
+	// would silently discard the layout. Leave the previous one in place.
+	if (guiprefs::WindowCount(file) > 0) guiprefs::WriteFile(file);
+}
+
+
+// The last record this window produced, kept so SaveAllWindowPrefs can
+// still describe a window whose lock it could not take in time. Guarded by
+// its own mutex because it is written from the owning window's thread and
+// read from whichever window is doing the saving.
+void ChatWindow::_CacheRecord(const BMessage& record)
+{
+	std::lock_guard<std::mutex> lock(fRecordMutex);
+	fCachedRecord = record;
+	fHasCachedRecord = true;
+}
+
+
+bool ChatWindow::_CachedRecord(BMessage& out) const
+{
+	std::lock_guard<std::mutex> lock(fRecordMutex);
+	if (!fHasCachedRecord) return false;
+	out = fCachedRecord;
+	return true;
+}
+
+
+void ChatWindow::_SaveGuiPrefs()
+{
+	SaveAllWindowPrefs(nullptr);
 }
 
 

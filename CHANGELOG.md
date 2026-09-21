@@ -40,6 +40,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A multi-window layout is restored on launch.** The preferences file
+  described exactly one window — one frame, one project, one tab list — so
+  with several open, whichever quit last overwrote the rest and a
+  multi-project layout could never come back. It now holds one record per
+  window, and the app reopens one window per record. Existing preference
+  files are read unchanged and rewritten in the new shape on the next
+  save. Launching with a prompt (Genio's "Ask Claude to fix this", or
+  `--prompt`) still opens a single fresh window rather than burying the
+  request under a restored layout.
+
 - **The transcript can be copied.** It was selectable but had no copy path
   at all — `BTextView` does not bind Cmd-C itself, so a selection could be
   made and then not taken anywhere. Edit now has **Copy** (Cmd-C),

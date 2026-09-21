@@ -719,7 +719,8 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
                         int maxTokens, const std::string& systemPrompt,
                         int notifyMinSec, const std::string& workingDir,
-                        const std::string& initialPrompt, bool autoSend)
+                        const std::string& initialPrompt, bool autoSend,
+                        int32 prefsSlot)
 	// NOT B_QUIT_ON_WINDOW_CLOSE: that quits the application whenever any
 	// window closes, which made the "only quit when this is the last chat
 	// window" logic in QuitRequested() dead code. With Cmd-N (and tabs)
@@ -754,6 +755,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	// asks about something specific, that is the whole intent of the launch
 	// and old conversations would bury it.
 	fAllowTabRestore = initialPrompt.empty();
+	fPrefsSlot       = prefsSlot;
 
 	_BuildMenuBar();
 	_BuildLayout(std::move(session));
@@ -1874,10 +1876,17 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 }
 
+bool ChatWindow::sAppQuitting = false;
+
+
 bool ChatWindow::QuitRequested()
 {
-	// Persist window frame / zoom / model before tearing down.
-	_SaveGuiPrefs();
+	// Persist the layout before tearing down, dropping THIS window from
+	// it: closing one window of several should remove it from what comes
+	// back. When the whole application is quitting that is wrong — every
+	// window is closing and all should be restored — so the app writes the
+	// full layout first and sets sAppQuitting, which makes this a no-op.
+	SaveAllWindowPrefs(this);
 
 	// Persist prompt history so future GUI sessions can recall these prompts.
 	// Like the per-tab prefs above, this reads the front tab, which is

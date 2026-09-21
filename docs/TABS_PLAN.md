@@ -911,10 +911,26 @@ the existing round-trip, drag-to-input inserting a path. Not built.
 
 ### 12.5 Open questions
 
-- **Prefs are still one window.** `gui_prefs.msg` holds one frame, one
-  `project_dir`, one `open_tab` list. Multi-window restore needs a list
-  of window records. This supersedes §9.4 and is the largest piece of
-  the projects work left.
+- ~~**Prefs are still one window.**~~ **DONE.** `gui_prefs.msg` now holds
+  a `window` array of records, one per window, each carrying the keys
+  that used to sit at the top level. A legacy flat file is still read as
+  a single record and rewritten in the new shape on the next save.
+
+  Two things this forced that the entry did not anticipate. First, the
+  file describes the whole layout, so no window can write it alone —
+  saving walks the application's windows and writes them all
+  (`ChatWindow::SaveAllWindowPrefs`). Second, that walk has to read other
+  windows' state, and taking one window's lock from another window's
+  thread is how BeAPI deadlocks are made; it uses `LockWithTimeout` and
+  falls back to that window's last cached record, because losing the race
+  should cost a slightly stale frame, never a window vanishing from the
+  layout.
+
+  Quit ordering needed a flag: on application quit every window is
+  closing, and each one's `QuitRequested` omitting itself would leave the
+  file listing nothing. The app writes the full layout once up front and
+  sets `SetAppQuitting`, after which the windows leave the file alone.
+  Closing *one* window of several still drops just that one.
 - **`File ▸ New Session` spawns a window on the same project.** It
   should be *New Window*, opening with no project and prompting; later
   *Open Project…* and a recent-projects list.

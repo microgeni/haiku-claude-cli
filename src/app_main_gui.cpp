@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "chat_window.h"
+#include "gui_prefs.h"
 #include "agents.h"
 #include "api.h"
 #include "commands.h"
@@ -357,24 +358,71 @@ public:
 		fSystemPmt = cfg.system;  // flawfinder: ignore (member read, not the system() call)
 		fNotifyMin = static_cast<int>(cfg.notify_min_duration_sec);
 
-		_SpawnWindow();
+		_RestoreWindows();
+	}
+
+	// Reopen the windows the last session left open — one per record in
+	// the preferences file (docs/TABS_PLAN.md §12.5). A window is a
+	// project, so this is what restores a multi-project layout rather than
+	// whichever project happened to be saved last.
+	//
+	// Launching with a prompt (Genio's "Ask Claude to fix this", or
+	// --prompt) deliberately opens exactly one fresh window instead: the
+	// user asked for a specific thing, and burying it under a restored
+	// layout would be an ambush. That is the same reasoning behind
+	// fAllowTabRestore inside the window.
+	void _RestoreWindows()
+	{
+		if (!fInitialPrompt.empty()) {
+			_SpawnWindow();
+			return;
+		}
+
+		const BMessage prefs = guiprefs::LoadFile();
+		const int32 count    = guiprefs::WindowCount(prefs);
+
+		// No preferences yet, or a file describing nothing: one window, as
+		// on a first run.
+		if (count <= 0) {
+			_SpawnWindow();
+			return;
+		}
+
+		// A sanity ceiling. A corrupt file should not be able to spawn an
+		// unbounded number of windows, each with its own thread.
+		constexpr int32 kMaxRestored = 16;
+		const int32 wanted = count > kMaxRestored ? kMaxRestored : count;
+		for (int32 i = 0; i < wanted; ++i)
+			_SpawnWindow(i);
 	}
 
 	// Create one chat window with the stored spawn parameters and show it.
 	// Each window self-registers as a live remote-control session in its
 	// constructor, so the phone can list/switch between them. Used for the
 	// initial window and every File ▸ New Session.
-	void _SpawnWindow()
+	void _SpawnWindow(int32 prefsSlot = 0)
 	{
 		ChatWindow* win = new ChatWindow(fAuth, fModel, fMaxTokens, fSystemPmt,
 		                                 fNotifyMin, fWorkingDir,
-		                                 fInitialPrompt, fAutoSend);
+		                                 fInitialPrompt, fAutoSend, prefsSlot);
 		win->Show();
 
 		// The initial prompt is one-shot: consume it so a later
 		// File ▸ New Session (which also calls _SpawnWindow) opens blank.
 		fInitialPrompt.clear();
 		fAutoSend = false;
+	}
+
+	// Save the layout while every window is still open, then mark the
+	// application as quitting so each window's own QuitRequested leaves
+	// the file alone. Without the flag the windows would rewrite it one
+	// by one as they closed, each omitting itself, and the last to go
+	// would leave a file listing no windows at all.
+	bool QuitRequested() override
+	{
+		ChatWindow::SaveAllWindowPrefs(nullptr);
+		ChatWindow::SetAppQuitting(true);
+		return BApplication::QuitRequested();
 	}
 
 	void MessageReceived(BMessage* msg) override
