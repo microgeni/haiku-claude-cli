@@ -47,7 +47,6 @@ std::string ProjectAgentsDir();        // ./.claude/agents (cwd-relative)
 // The GUI form: a project window has an explicit root, not a cwd. Empty
 // root reproduces the cwd-relative behaviour, as ProjectMemoryPath does.
 std::string ProjectAgentsDir(const std::string& root);
-std::string WorkflowDir();             // <ConfigDir>/workflow
 
 // Create `path` and any missing parent directories with mode 0700.
 // Returns false only if a mkdir(2) call fails for a reason other
