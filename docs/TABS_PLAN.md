@@ -945,10 +945,12 @@ the tool description rather than a fixed org chart.
 
 ### 13.4 Hazards and what is next
 
-- **Permission prompts in background tabs (§9.1).** A delegated turn
-  blocked on a prompt in a tab you are not looking at reads as a hang.
-  Needs a tab flash or a tree marker: "waiting on you". Small; will
-  bite.
+- **Permission prompts in background tabs (§9.1).** See **§13.4a**,
+  which supersedes this entry. The original wording — "reads as a
+  hang", "small" — is believed wrong on both halves: source reading
+  says the window's message loop *stalls* rather than the turn merely
+  looking stuck, and the fix carries a deferral mechanism plus two
+  latent semaphore bugs with it. Medium, not small.
 - **The agent registry is process-wide (phase 2.5b).** Two project
   windows with different `.claude/agents/` each see whichever loaded
   last. Each refresh reloads for its window, so the front window is
@@ -966,6 +968,177 @@ the tool description rather than a fixed org chart.
   to the requester on their next turn rather than blocking them.
 - Cost visibility per delegated turn in the asker's transcript.
 - A meeting tab (one message, every person in a role answers). Later.
+
+### 13.4a Background permission prompts: "waiting on you"
+
+Supersedes the first bullet of §13.4. Design only — see "Scope" for
+why this is two changes, not one.
+
+#### The re-diagnosis
+
+> ⚠️ **Source reading, pending bench confirmation.** Everything in
+> this subsection rests on the claim below. It has been read out of
+> the source but not yet reproduced on the bench (Oskar). If it is
+> refuted, the two-axis model and the signalling path still stand —
+> but the *urgency* and the Change 1/Change 2 split do not, because a
+> tab flash would then be implementable directly and this collapses
+> back to the "small" item §13.4 originally described. Correct here
+> first if so.
+
+§13.4 says a blocked background prompt "reads as a hang". We now
+believe it is worse than that, and differently shaped:
+
+- `ChatTabView` is a `BView` (`chat_tab_view.h:58`), so
+  `_HandlePermRequest` (`chat_tab_view.cpp:1525`) runs **on the window
+  thread**, and ends in `alert->Go()` (`:1560`).
+- `BAlert::Go()` on a window thread pumps `UpdateIfNeeded()` but
+  dispatches no messages.
+
+So a background-tab prompt does not hang silently — it stalls **the
+entire window's message loop**. The front tab stops streaming, the tab
+strip stops responding, and you cannot switch tabs to get the context
+you need in order to answer. Worse, the alert that appears identifies
+only the tool (`Allow tool: Bash` plus preview): **it does not say
+which tab or which person it belongs to**, so the modal you are
+looking at is unanswerable without the context the modal is blocking
+you from reaching.
+
+The consequence that drives the design: **a tab flash cannot be built
+on top of this.** The thread that would draw the flash is the thread
+that is blocked. Any marker posted as a message is not dispatched
+until the alert is answered — precisely when the marker is no longer
+needed. Making background prompts non-blocking is therefore a
+*prerequisite*, not a refinement. The marker is the easy half.
+
+#### State model: two orthogonal axes
+
+Do **not** overload `IsBusy()`.
+
+- **Lifecycle** — `IsBusy()` (`chat_session.h:189`), untouched. While a
+  prompt is outstanding the worker is parked in `sem_wait`
+  (`gui_sink.cpp:94`/`:113`), so `fWorkerRunning` is *still true*. The
+  guards at `chat_tab_view.cpp:1338`, `:1376`, `:1420` and
+  `chat_window_sessions.cpp:525` go on refusing a second turn with
+  **zero edits**. A tab waiting on a prompt genuinely *is* still busy
+  for their purposes.
+- **Attention** — new, on `ChatSession`:
+
+```cpp
+enum class Awaiting { kNone, kPermission, kChoice };
+std::atomic<Awaiting> fAwaiting { Awaiting::kNone };
+Awaiting AwaitingInput() const { return fAwaiting.load(); }
+```
+
+"Waiting on you" is a **sub-state of busy, not a sibling**. That is
+the framing that makes the change regression-free.
+
+Enum rather than bool because **`AskChoice` shares `fPermSem` with
+`AskPermission`** (declared `gui_sink.h:93`, noted in the comment at
+`:96`; `AskChoice` at `gui_sink.cpp:78`, `AskPermission` at `:98`) and
+has the identical defect via `_HandleChoiceRequest`
+(`chat_tab_view.cpp:1576`) → `modal->Go()` (`:1607`). **Cover both
+doors or the bug simply moves.**
+
+#### Signalling path
+
+No new cross-thread machinery and **no new message code** — the
+hand-off already exists end to end:
+
+1. Worker thread → `GuiSink::AskPermission` posts `MSG_ASK_PERM` to
+   `BMessenger(tabView)`. *(existing)*
+2. Target tab's **window thread** → `_HandlePermRequest`. **New:**
+   stash the pending request on the session, set `fAwaiting`, then
+   branch — front tab presents it now; **background tab returns
+   without calling `Go()`** and posts `MSG_TAB_STATE`. The worker
+   stays parked; nothing else blocks.
+3. `ChatWindow` `MSG_TAB_STATE` (`chat_window.cpp:1656`) →
+   `ClaudeTabView::RefreshTabLabels()` (`:470`), which *already* walks
+   every tab, reads its `ChatSession` and pushes label + avatar into
+   `ClaudeTab`. Add `ct->SetAttention(...)` beside the existing
+   `SetAvatar(...)` (`:496`).
+4. The same trigger invalidates the tree row.
+
+Step 3 is already "read session state, push to tab" — the marker fits
+its existing shape exactly.
+
+#### Surfaces: both
+
+- **Tab badge — required.** Draw in `ClaudeTab::DrawContents`
+  (`chat_window.cpp:267`), which already composes face + label + close
+  button and already reserves width via `MaxSize()` / `_AvatarWidth()`
+  (`:261`, `:249`). One more element in that composition — **no new
+  widget**, so the vendored `GTab` / `GTabView` / `TabsContainer`
+  family (§2.1) carries it unmodified.
+- **Tree badge — also required**, in `SessionTreeItem::DrawItem`
+  (`project_tree.h:70`), which already custom-draws. The tree is the
+  only **complete** surface: the waiting tab may be scrolled out of
+  the strip, live in a different window, or not be open at all.
+- **Static badge, not a flash.** The state persists until answered, so
+  the indicator must too. A flash is a transient the user can miss and
+  needs a timer (`MSG_TICK` belongs to the spinner). Get the steady
+  state right; animate later only if it still feels needed.
+- **Click-to-select** is the intended gesture — it collapses "notice"
+  and "act" into one.
+- **No window-title and no Deskbar signalling.** The title derives
+  from the front tab.
+
+#### Clearing
+
+Single writer, one place: **where the reply is delivered.** Set
+`kNone` and post `MSG_TAB_STATE` immediately adjacent to
+`DeliverPermissionReply()` / `DeliverChoiceReply()` (`gui_sink.h:84`,
+`:89`; call sites `chat_tab_view.cpp:1568`, `:1571`, `:1587`,
+`:1610`). Impossible to leak.
+
+Deferring the prompt **dissolves** the "answer in the background tab
+versus be taken there" question: you must be at the tab to answer,
+because that is where it renders. `OnTabSelected` presents any pending
+request. That is the simplification that makes clearing trivial.
+
+#### Edge cases — two are live bugs today
+
+- **Stop while waiting (live bug).** `ChatSession::Cancel()`
+  (`chat_session.h:200`) sets `fCancel` only — verified: it never
+  posts `fPermSem`. The worker is parked in the semaphore, not in the
+  API call, so Stop does nothing and reads as dead. Stop must deliver
+  a **deny** to release it.
+- **Tab close / window quit while waiting (live bug).**
+  `ChatSession::Join()` (`chat_session.h:204`, also called
+  defensively from `~ChatSession`) joins a worker that is parked
+  forever. Must **deny-then-join**, or close/quit hangs.
+- **Ludicrous mode toggled mid-wait.** Do not retroactively
+  auto-answer an already-pending prompt; the mode is checked on entry
+  (`gui_sink.cpp:102`, `:202`). Leave it alone.
+
+#### Scope: medium, not small
+
+§13.4 called this small. It is **medium** — but *not* for the reasons
+the surrounding hazards suggest:
+
+- **§4 de-globalisation is not blocking.** Attention is per-
+  `ChatSession` from day one; it was never global state.
+- **The process-wide agent registry (§13.4, phase 2.5b) is not
+  blocking.** Attention is about a *session*, not a role. Do not build
+  a process-wide attention registry for this.
+
+The real cost is the deferral mechanism — a parking spot for the
+pending request, a presentation path for a deferred prompt — plus the
+cancel/close fixes.
+
+#### Two changes
+
+- **Change 1 — the fix.** Defer background prompts; attention state on
+  `ChatSession`; badge in tab and tree; release-on-cancel and
+  release-on-close. The **front-tab path is completely unchanged**, and
+  a deferred prompt is presented as today's `BAlert` when you select
+  the tab. Self-contained, touches no prompt UI, and is most of the
+  value.
+- **Change 2 — the polish.** Inline in-tab prompt replacing the alert;
+  click-badge-to-select; optional animation.
+
+If only one ships it must be **Change 1** — and Change 1 is worth
+doing **even if the badge were dropped entirely**, because it is where
+the two latent semaphore bugs get fixed.
 
 ### 13.5 Test cases worth writing down (adds to §10)
 
