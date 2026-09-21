@@ -311,6 +311,9 @@ public:
 		skills::EnsureUsageIndexes();
 		skills::ApplyLifecycle();
 		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir());
+		// The Ask tool: only the GUI has a team (people in tabs), so only
+		// the GUI installs the hooks that make it exist.
+		ChatSession::InstallTeamHooks();
 
 		// Resolve authentication (OAuth tokens, ANTHROPIC_API_KEY, or a
 		// stored API key). If none is found, show the in-app sign-in

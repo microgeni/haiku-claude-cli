@@ -72,6 +72,73 @@ bool ToolAllowed(const std::string& name)
 	return false;
 }
 
+// ── Team hooks ──────────────────────────────────────────────────────────
+
+namespace {
+RosterProvider g_roster;
+AskHandler     g_ask;
+}
+
+void SetTeamHooks(RosterProvider roster, AskHandler ask)
+{
+	g_roster = std::move(roster);
+	g_ask    = std::move(ask);
+}
+
+namespace {
+
+// The Ask tool's definition, with the current roster in its description
+// so the model knows who it can talk to. Null when there is no team.
+json ask_definition()
+{
+	if (!g_roster || !g_ask) return nullptr;
+	const std::vector<TeamMember> roster = g_roster();
+	if (roster.empty()) return nullptr;
+
+	std::string who;
+	for (const TeamMember& m : roster) {
+		if (!who.empty()) who += "; ";
+		who += m.name;
+		if (!m.role.empty()) who += " (" + m.role + ")";
+	}
+	return {
+		{"name", "Ask"},
+		{"description",
+			"Put a request to a colleague on this project's team. They answer "
+			"in their own role, with their own memory of earlier conversations, "
+			"and their reply is returned as this tool's result. Use it to "
+			"delegate work that belongs to another role, or to get a second "
+			"opinion. Address them by name, or by role to reach whoever holds "
+			"it. Team: " + who + "."},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", {
+				{"person", {
+					{"type", "string"},
+					{"description", "Who to ask: a team member's name, or a role."}}},
+				{"request", {
+					{"type", "string"},
+					{"description",
+						"What you want from them, self-contained: they do not "
+						"see this conversation."}}},
+			}},
+			{"required", json::array({"person", "request"})},
+		}},
+	};
+}
+
+ToolResult run_ask(const json& input)
+{
+	if (!g_ask) return {"error: there is no team in this process", true};
+	const std::string person  = input.value("person",  std::string{});
+	const std::string request = input.value("request", std::string{});
+	if (person.empty() || request.empty())
+		return {"error: Ask requires `person` and `request`", true};
+	return g_ask(person, request);
+}
+
+} // namespace
+
 // The sandbox root for this thread. Falls back to the process working
 // directory, which is what the CLI wants (it chdir()s into the project).
 // Never returns a trailing slash, so prefix comparisons in
@@ -1732,6 +1799,11 @@ json Definitions() {
 	for (const auto& t : haiku_definitions()) out.push_back(t);
 #endif
 	for (const auto& t : mcp::ToolDefinitions()) out.push_back(t);
+	// Ask: only when a team exists (GUI with people in the tree).
+	{
+		const json ask = ask_definition();
+		if (!ask.is_null()) out.push_back(ask);
+	}
 
 	// Plan mode: strip every tool that could mutate state so the model can
 	// research and propose a plan but physically cannot act.
@@ -1773,6 +1845,7 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "WebSearch") return run_websearch(input);
 	if (name == "TodoWrite") return run_todowrite(input);
 	if (name == "TodoRead")  return run_todoread(input);
+	if (name == "Ask")       return run_ask(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
 #ifdef __HAIKU__
@@ -1854,6 +1927,13 @@ std::string Preview(const std::string& name, const json& input) {
 	if (name == "Write") return preview_write(input);
 	if (name == "Edit")  return preview_edit(input);
 	if (name == "Skill") return preview_skill(input);
+	if (name == "Ask") {
+		// What the permission prompt shows: who, and the request, so the
+		// user can judge the delegation before a colleague spends tokens.
+		std::string req = input.value("request", std::string{});
+		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
+		return "Ask " + input.value("person", std::string{}) + ":\n" + req;
+	}
 #ifdef __HAIKU__
 	if (name == "WriteAttr") return preview_write_attr(input);
 	if (name == "IndexAttr") return preview_index_attr(input);

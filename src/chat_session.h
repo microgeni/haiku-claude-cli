@@ -86,6 +86,33 @@ public:
 	const std::string& Person() const         { return fPerson; }
 	void  SetPerson(const std::string& p)     { fPerson = p; }
 
+	// ── Team: delegated turns ────────────────────────────────────────────
+	// Run one turn in THIS session on behalf of another team member, on
+	// the calling thread (the asker's worker), with this session's own
+	// persona, model, sandbox and allow-list. Permission prompts appear in
+	// this session's tab; the finished exchange is appended to its history
+	// and rendered there, marked as coming from `from`. Returns false with
+	// `error` set if this session is busy or the request failed.
+	bool RunDelegatedTurn(const std::string& from, const std::string& request,
+	                      std::string* reply, std::string* error);
+
+	// Every live session in the process, for the Ask tool's roster and
+	// lookup. Sessions add themselves on construction and leave on
+	// destruction; the vector is guarded, but a pointer taken from it is
+	// only safe while the session's tab exists — callers run on worker
+	// threads that a tab close cannot outrun, which is the same contract
+	// the remote-control registry relies on.
+	static std::vector<ChatSession*> AllLive();
+	static ChatSession* FindByPersonOrRole(const std::string& who);
+
+	// The session whose turn is running on the calling thread, or null.
+	static ChatSession* CurrentOnThread();
+
+	// Install the Ask tool's roster and handler (tools::SetTeamHooks).
+	// Called once at GUI startup; the CLI never calls it and so never
+	// offers Ask.
+	static void InstallTeamHooks();
+
 	// The app-wide default, pushed in by the window from the GUI prefs.
 	// Not persisted per-session: it is a preference, not conversation state.
 	const std::string& ProjectDir() const     { return fProjectDir; }
@@ -150,7 +177,10 @@ public:
 	// StartTurn builds the outgoing messages array and spawns the worker.
 	// The three entry points differ only in how the array is composed;
 	// they share _Spawn().
-	bool IsBusy() const  { return fWorkerRunning.load(); }
+	// Busy while its own worker runs OR while a colleague's Ask is running
+	// a turn in it (RunDelegatedTurn), so the user cannot start a turn on
+	// top of one.
+	bool IsBusy() const  { return fWorkerRunning.load() || fDelegated.load(); }
 
 	void StartTurn(const std::string& userText);
 	void StartCompact();                       // summarise + replace context
@@ -234,6 +264,15 @@ public:
 private:
 	void _Spawn();   // shared worker launch used by all three StartX()
 
+	// The system prompt base for this session: the role's persona (if the
+	// role resolves) with the session's own prompt appended as the user's
+	// extra instructions, else just the session prompt. Used by both a
+	// normal turn and a delegated one so the two can never drift.
+	std::string _RoleSystemPrompt() const;
+	// The role's tool allow-list; empty (= all) when there is no role or
+	// its definition has gone — the same degradation as the prompt.
+	std::vector<std::string> _AllowedTools() const;
+
 	// ── Settings ─────────────────────────────────────────────────────────
 	config::Auth   fAuth;
 	std::string    fModel;
@@ -261,6 +300,7 @@ private:
 	BMessenger          fTarget;
 	std::thread         fWorker;
 	std::atomic<bool>   fWorkerRunning { false };
+	std::atomic<bool>   fDelegated     { false };   // a colleague's turn runs here
 
 	// This session's TodoWrite/TodoRead checklist. Handed to the worker
 	// through tools::Context so two tabs cannot overwrite each other's

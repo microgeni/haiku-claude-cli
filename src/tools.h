@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_TOOLS_H
 #define HAIKU_CLAUDE_CLI_TOOLS_H
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,22 @@ struct Context {
 // True if `name` is usable under the calling thread's context. Matches
 // case-insensitively so "bash" in a role file means Bash.
 bool ToolAllowed(const std::string& name);
+
+// ── Team hooks ──────────────────────────────────────────────────────────
+// The Ask tool lets one team member put a request to another: the target
+// runs a turn in their own session — their persona, model, sandbox and
+// allow-list — and the reply comes back as this tool's result. Who exists
+// and how a turn is run are GUI concerns (sessions live in tabs), so the
+// core only knows a roster provider and a handler. With none installed —
+// the CLI — the tool is not offered at all.
+struct TeamMember {
+	std::string name;   // the person, e.g. "Anna Lindqvist"
+	std::string role;   // their job, e.g. "developer"
+};
+using RosterProvider = std::function<std::vector<TeamMember>()>;
+using AskHandler     = std::function<ToolResult(const std::string& person,
+                                                const std::string& request)>;
+void SetTeamHooks(RosterProvider roster, AskHandler ask);
 
 // Installs a context for the calling thread for its lifetime, restoring
 // the previous one on destruction (so nested turns / sub-agents nest).

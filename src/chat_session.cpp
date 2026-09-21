@@ -6,22 +6,60 @@
 
 #include "chat_session.h"
 
+#include <algorithm>
+#include <cctype>
 #include <utility>
 
 #include "agents.h"
 #include "api.h"
 #include "config.h"
 #include "gui_messages.h"
+#include "gui_sink.h"
 #include "learn.h"
 #include "session_store.h"
 #include "tee_sink.h"
 #include "telegram.h"
 #include "tools.h"
 
-// Cancellation flag shared with the API layer. Still process-global:
-// de-globalising it into a per-session atomic is phase 2 of the plan
-// (docs/TABS_PLAN.md §4). Safe for now because phase 1 keeps exactly one
-// tab per window.
+namespace {
+
+// Every live session, for the Ask tool (see ChatSession::AllLive).
+std::mutex                g_liveMutex;
+std::vector<ChatSession*> g_live;
+
+// The session whose turn is running on this thread. Set by the worker
+// for a normal turn and by RunDelegatedTurn for a delegated one, so a
+// nested Ask knows who is asking and cannot ask itself.
+thread_local ChatSession* tl_current = nullptr;
+
+// Names of the people on the current delegation chain on this thread —
+// asker, their askee, and so on — for the cycle and depth guards.
+thread_local std::vector<std::string> tl_chain;
+const size_t kMaxAskDepth = 3;
+
+struct ScopedCurrent {
+	ChatSession* prev;
+	explicit ScopedCurrent(ChatSession* s) : prev(tl_current) { tl_current = s; }
+	~ScopedCurrent() { tl_current = prev; }
+};
+
+// The sink for a delegated turn: permission prompts, choices and tool
+// status go to the target's tab as usual, so the user sees what the
+// colleague is doing and can answer for them; the assistant text does
+// NOT stream, because the finished exchange is rendered afterwards via
+// MSG_REMOTE_APPEND and would otherwise appear twice.
+class DelegateSink : public gui::GuiSink {
+public:
+	explicit DelegateSink(BMessenger target) : gui::GuiSink(target) {}
+	void BeginMessage(const std::string&) override {}
+	void AppendText(const std::string&) override {}
+	void EndMessage() override {}
+	void OnText(const std::string&) override {}
+	void OnThinking(const std::string&) override {}
+	void SetStatus(sink::StatusKind) override {}
+};
+
+} // namespace
 
 
 ChatSession::ChatSession(const config::Auth& auth, const std::string& model,
@@ -37,11 +75,18 @@ ChatSession::ChatSession(const config::Auth& auth, const std::string& model,
 	fMessages(nlohmann::json::array()),
 	fWorkerMessages(nlohmann::json::array())
 {
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	g_live.push_back(this);
 }
 
 
 ChatSession::~ChatSession()
 {
+	{
+		std::lock_guard<std::mutex> lock(g_liveMutex);
+		g_live.erase(std::remove(g_live.begin(), g_live.end(), this),
+		             g_live.end());
+	}
 	Unregister();
 
 	// Defensive: the owning view is expected to have called Join() already.
@@ -296,33 +341,14 @@ ChatSession::_Spawn()
 	std::string        systemPrompt;
 	{
 		api::ScopedPlanMode planScope(planMode);
-		// A role's prompt is the persona; the session's own system prompt
-		// is the user's extra instructions on top. Same shape as a
-		// subagent in api.cpp: agent body first, then the specifics. A
-		// role that no longer resolves (definition deleted) degrades to
-		// the plain prompt rather than failing the turn.
-		std::string base = fSystemPrompt;
-		if (!fRole.empty()) {
-			if (const agents::Agent* agent = agents::Find(fRole)) {
-				if (!agent->prompt.empty())
-					base = agent->prompt
-					     + (fSystemPrompt.empty() ? "" : "\n\n" + fSystemPrompt);
-			}
-		}
-		systemPrompt = config::ComposeSystem(base, effectiveDir);
+		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
 	const BMessenger   target       = Target();
 	// Captured by value so the worker's tool sandbox is this session's
 	// working directory even if the user edits the setting mid-turn.
 	const std::string  workingDir   = effectiveDir;
-	// The role's tool allow-list, resolved on the owning thread like the
-	// prompt above: a role that no longer resolves gives an empty list,
-	// which means "all tools" — the same degradation as its prompt.
-	std::vector<std::string> allowedTools;
-	if (!fRole.empty()) {
-		if (const agents::Agent* agent = agents::Find(fRole))
-			allowedTools = agents::ToolAllowList(*agent);
-	}
+	// Resolved on the owning thread like the prompt above.
+	const std::vector<std::string> allowedTools = _AllowedTools();
 
 	fSink = new gui::GuiSink(target);
 	gui::GuiSink* sink = fSink;
@@ -348,6 +374,8 @@ ChatSession::_Spawn()
 		// get their own sandbox root instead of sharing the process cwd
 		// (docs/TABS_PLAN.md §4).
 		tools::ScopedContext toolContext({workingDir, &fTodos, allowedTools});
+		// So a colleague asked from within this turn knows who is asking.
+		ScopedCurrent current(this);
 		// Route every interruption check in api:: to THIS session's flag,
 		// so Stop in one tab cannot cancel a turn in another — and so
 		// starting a turn here cannot clear another tab's pending cancel.
@@ -581,4 +609,209 @@ ChatSession::Unregister()
 	config::LogLine("gui session unregistered id="
 		+ std::to_string(fRegistrySessionId));
 	fRegistrySessionId = 0;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────
+// Role-derived prompt and allow-list
+// ─────────────────────────────────────────────────────────────────────────
+
+std::string
+ChatSession::_RoleSystemPrompt() const
+{
+	// The role's prompt is the persona; the session's own system prompt is
+	// the user's extra instructions on top. Same shape as a subagent in
+	// api.cpp: agent body first, then the specifics. A role that no longer
+	// resolves (definition deleted) degrades to the plain prompt rather
+	// than failing the turn.
+	if (fRole.empty()) return fSystemPrompt;
+	const agents::Agent* agent = agents::Find(fRole);
+	if (agent == nullptr || agent->prompt.empty()) return fSystemPrompt;
+	return agent->prompt + (fSystemPrompt.empty() ? "" : "\n\n" + fSystemPrompt);
+}
+
+
+std::vector<std::string>
+ChatSession::_AllowedTools() const
+{
+	if (fRole.empty()) return {};
+	const agents::Agent* agent = agents::Find(fRole);
+	return agent != nullptr ? agents::ToolAllowList(*agent)
+	                        : std::vector<std::string>{};
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────
+// Team: delegated turns and the Ask tool
+// ─────────────────────────────────────────────────────────────────────────
+
+std::vector<ChatSession*>
+ChatSession::AllLive()
+{
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	return g_live;
+}
+
+
+ChatSession*
+ChatSession::CurrentOnThread()
+{
+	return tl_current;
+}
+
+
+// Match by person name first, then by role — "ask the architect" reaches
+// whoever holds that role (the first one, if several). Case-insensitive,
+// because the model will write "anna lindqvist" as readily as not.
+ChatSession*
+ChatSession::FindByPersonOrRole(const std::string& who)
+{
+	auto lower = [](std::string s) {
+		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	};
+	const std::string want = lower(who);
+	const std::vector<ChatSession*> live = AllLive();
+	for (ChatSession* s : live)
+		if (!s->Person().empty() && lower(s->Person()) == want) return s;
+	for (ChatSession* s : live)
+		if (!s->Person().empty() && !s->Role().empty() && lower(s->Role()) == want)
+			return s;
+	// A role's title ("Developer") is what the tree shows, so accept it too.
+	for (ChatSession* s : live) {
+		if (s->Person().empty() || s->Role().empty()) continue;
+		if (const agents::Agent* a = agents::Find(s->Role()))
+			if (!a->title.empty() && lower(a->title) == want) return s;
+	}
+	return nullptr;
+}
+
+
+bool
+ChatSession::RunDelegatedTurn(const std::string& from,
+                              const std::string& request,
+                              std::string* reply, std::string* error)
+{
+	auto fail = [&](const std::string& why) {
+		if (error) *error = why;
+		return false;
+	};
+	if (IsBusy() || fDelegated.exchange(true))
+		return fail(Label() + " is in the middle of something; try again shortly.");
+
+	// Everything a normal turn resolves on the owning thread is resolved
+	// here on the asker's thread instead; the session's fields are not
+	// being mutated meanwhile because the session is not busy.
+	const config::Auth        auth        = fAuth;
+	const std::string         model       = fModel;
+	const int                 maxTokens   = fMaxTokens;
+	const std::string         effectiveDir = EffectiveWorkingDir();
+	const std::string         systemPrompt = config::ComposeSystem(
+	                                             _RoleSystemPrompt(), effectiveDir);
+	const std::vector<std::string> allowedTools = _AllowedTools();
+
+	// The request, framed so the colleague knows it is not the user
+	// talking and who it is from. Their reply is written as if answering
+	// that colleague.
+	const std::string content =
+		"(Request from " + from + ", a colleague on this project. Answer "
+		"them directly; they do not see this conversation.)\n\n" + request;
+	nlohmann::json messages;
+	{
+		std::lock_guard<std::mutex> lock(fMessagesMutex);
+		messages = fMessages;
+	}
+	const nlohmann::json userMsg = {{"role", "user"}, {"content", content}};
+	messages.push_back(userMsg);
+
+	// Permission prompts and tool status go to THIS session's tab; the
+	// text does not stream (see DelegateSink). fSink is what the tab uses
+	// to deliver the permission reply, so it must point at this sink for
+	// the duration.
+	DelegateSink sink(Target());
+	gui::GuiSink* const prevSink = fSink;
+	fSink = &sink;
+	sink.OnNotice("\xF0\x9F\xA4\x9D " + from + " asks\xE2\x80\xA6");   // 🤝
+
+	api::SendResult result;
+	{
+		tools::ScopedContext toolContext({effectiveDir, &fTodos, allowedTools});
+		ScopedCurrent current(this);
+		// The asker's cancel flag stays installed on this thread: Stop in
+		// the asker's tab stops the colleague's turn too, which is what a
+		// user pressing Stop means.
+		result = api::SendWithTools(auth, model, maxTokens, messages,
+		                            systemPrompt, &sink);
+	}
+
+	fSink = prevSink;
+	fDelegated.store(false);
+
+	if (result.exit_code != 0 || result.assistant_text.empty())
+		return fail(Label() + " could not answer (request failed).");
+
+	AddTokens(result.input_tokens, result.output_tokens);
+
+	// Append and render through the tab, exactly as a Telegram-routed turn
+	// is: the tab owns the transcript view and the save.
+	const nlohmann::json asstMsg = {{"role", "assistant"},
+	                                {"content", result.assistant_text}};
+	BMessage msg(gui::MSG_REMOTE_APPEND);
+	msg.AddString("user",      userMsg.dump().c_str());
+	msg.AddString("assistant", asstMsg.dump().c_str());
+	msg.AddString("from",      from.c_str());
+	Target().SendMessage(&msg);
+
+	if (reply) *reply = result.assistant_text;
+	return true;
+}
+
+
+void
+ChatSession::InstallTeamHooks()
+{
+	tools::SetTeamHooks(
+		[]() {
+			std::vector<tools::TeamMember> roster;
+			for (ChatSession* s : AllLive()) {
+				if (s->Person().empty()) continue;
+				std::string role = s->Role();
+				if (const agents::Agent* a = agents::Find(role))
+					if (!a->title.empty()) role = a->title;
+				roster.push_back({ s->Person(), role });
+			}
+			return roster;
+		},
+		[](const std::string& who, const std::string& request) -> tools::ToolResult {
+			ChatSession* target = FindByPersonOrRole(who);
+			if (target == nullptr) {
+				std::string names;
+				for (ChatSession* s : AllLive())
+					if (!s->Person().empty())
+						names += (names.empty() ? "" : ", ") + s->Person();
+				return {"error: no team member matches \"" + who + "\". "
+				        "People: " + (names.empty() ? "(none)" : names), true};
+			}
+			ChatSession* asker = tl_current;
+			if (target == asker)
+				return {"error: that is you. Ask someone else, or just do it.", true};
+			if (tl_chain.size() >= kMaxAskDepth)
+				return {"error: delegation is already " + std::to_string(kMaxAskDepth)
+				        + " deep; do this yourself.", true};
+			for (const std::string& n : tl_chain)
+				if (n == target->Person())
+					return {"error: " + target->Person() + " is already waiting on "
+					        "this chain of requests (cycle). Answer them instead.", true};
+
+			const std::string from = (asker && !asker->Person().empty())
+				? asker->Person() : (asker ? asker->Label() : "a colleague");
+
+			tl_chain.push_back(target->Person());
+			std::string reply, error;
+			const bool ok = target->RunDelegatedTurn(from, request, &reply, &error);
+			tl_chain.pop_back();
+
+			if (!ok) return {"error: " + error, true};
+			return {target->Person() + " replies:\n\n" + reply, false};
+		});
 }

@@ -449,6 +449,13 @@ ChatTabView::MessageReceived(BMessage* msg)
 		_HandlePermRequest(msg);
 		break;
 
+	case gui::MSG_REMOTE_APPEND:
+		// A finished turn run in this session by someone else — the
+		// Telegram bridge, or a colleague's Ask. Handled here rather than
+		// by the window so it lands in THIS tab, not whichever is in front.
+		AppendRemoteTurn(msg);
+		break;
+
 	case gui::MSG_ASK_CHOICE:
 		_HandleChoiceRequest(msg);
 		break;
@@ -2277,15 +2284,21 @@ ChatTabView::AppendRemoteTurn(const BMessage* msg)
 		}
 		_RequestSessionSave();
 
-		// Render the exchange. A dim 📡 marker on the user label signals the
-		// turn originated from Telegram, not the GUI.
+		// Render the exchange. The user label says where the turn came
+		// from: a dim 📡 for Telegram, or 🤝 and the colleague's name for
+		// an Ask from another team member.
 		_DismissWelcome();
-		AppendWithColor(fOutput, "\n\xF0\x9F\x93\xA1 you \xE2\x96\xB8 ",
-			kColorUserLabel, fZoomFactor);
+		const char* from = nullptr;
+		std::string userLabel = "\n\xF0\x9F\x93\xA1 you \xE2\x96\xB8 ";
+		if (msg->FindString("from", &from) == B_OK && from && from[0])
+			userLabel = std::string("\n\xF0\x9F\xA4\x9D ") + from + " \xE2\x96\xB8 ";
+		AppendWithColor(fOutput, userLabel, kColorUserLabel, fZoomFactor);
 		_AppendText(userText + "\n");
 		AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n",
 			kColorModelLabel, fZoomFactor);
 		if (!asstText.empty()) _AppendText(asstText + "\n");
+		// Turn count and tree row (title, turns) follow.
+		_NotifyWindowStateChanged();
 	} catch (const std::exception& e) {
 		config::LogLine(std::string("remote append parse failed: ") + e.what());
 	}
