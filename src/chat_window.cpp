@@ -1837,6 +1837,12 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_BOARD_CHANGED:
 		_RefreshSessionList();
 		break;
+
+	case gui::MSG_UNREAD_CHANGED:
+		// Just the counts: reading a message changes no board state, and
+		// a full refresh would rebuild the feed being clicked in.
+		_RefreshUnreadCounts();
+		break;
 	case gui::MSG_TASK_SET_STATUS: {
 		const char* path = nullptr;
 		int32 raw = 0;

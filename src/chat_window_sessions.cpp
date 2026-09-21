@@ -134,6 +134,33 @@ void ChatWindow::_FeedBoardWindow()
 }
 
 
+// Recount unread board messages per person and push the result at the
+// two surfaces that draw it.
+//
+// Separate from _RefreshSessionList so that reading a message costs a
+// recount and two in-place repaints, rather than a full rebuild of the
+// tree, the board and the feed the user is clicking in.
+//
+// Counted from the sender's side, the way a chat client's contact list
+// does it: a person is bold because THEY said something unread.
+void ChatWindow::_RefreshUnreadCounts()
+{
+	std::map<std::string, int> unread;
+	for (const board::Task& listed : board::List(fProjectDir)) {
+		board::Task task;
+		if (!board::Read(listed.path, task)) continue;
+		if (!task.readRequest && !task.from.empty())
+			++unread[task.from];
+		// A reply exists only if there is a Done note to read.
+		if (!task.result.empty() && !task.readReply && !task.assignee.empty())
+			++unread[task.assignee];
+	}
+	fUnreadByPerson = std::move(unread);
+	if (fTree != nullptr)    fTree->SetUnreadByPerson(fUnreadByPerson);
+	if (fTabView != nullptr) fTabView->SetUnreadByPerson(fUnreadByPerson);
+}
+
+
 // The team as the board and the feed need it: everyone with a person
 // name, the file their face is stored on, and their role's colour.
 //
@@ -257,20 +284,7 @@ void ChatWindow::_RefreshSessionList()
 	// person is bold because THEY said something you have not read.
 	//
 	// SetTeam rebuilt the rows, so this has to follow it.
-	std::map<std::string, int> unread;
-	for (const board::Task& listed : board::List(fProjectDir)) {
-		board::Task task;
-		if (!board::Read(listed.path, task)) continue;
-		if (!task.readRequest && !task.from.empty())
-			++unread[task.from];
-		// A reply exists only if there is a Done note to read.
-		if (!task.result.empty() && !task.readReply && !task.assignee.empty())
-			++unread[task.assignee];
-	}
-	fUnreadByPerson = std::move(unread);
-	fTree->SetUnreadByPerson(fUnreadByPerson);
-	// The tab strip shows the same counts for the same people.
-	if (fTabView != nullptr) fTabView->SetUnreadByPerson(fUnreadByPerson);
+	_RefreshUnreadCounts();
 	// Tasks are not in the tree: the board is its own window (§14).
 	_FeedBoardWindow();
 	_SyncTreeOpenState();

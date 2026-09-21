@@ -82,6 +82,10 @@ constexpr uint32_t MSG_SHOW_BOARD      = 'BDSH'; // View: toggle the board windo
 constexpr uint32_t MSG_RAISE_CHAT      = 'BDRC'; // board: bring the chat window forward
 constexpr uint32_t MSG_SHOW_ACTIVITY   = 'ACSH'; // View: toggle the activity feed
 constexpr uint32_t MSG_ACTIVITY_SELECT = 'ACSL'; // a feed row was selected
+// A message was read. Deliberately NOT MSG_BOARD_CHANGED: reading does
+// not change the board, and a full refresh would rebuild the very feed
+// the user is clicking in. Recounts unread for the tree and tabs only.
+constexpr uint32_t MSG_UNREAD_CHANGED  = 'UNRD';
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

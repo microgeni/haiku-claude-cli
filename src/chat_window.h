@@ -370,6 +370,8 @@ private:
 	// project with a claude:person name, their session file and their
 	// role colour.
 	std::vector<board_ui::Person> _TeamRoster() const;
+	// Recount unread per person and push it at the tree and the tabs.
+	void _RefreshUnreadCounts();
 
 	void _RearmWatches();
 	// Coalesce a burst of node-monitor messages into one refresh.

@@ -380,6 +380,13 @@ ActivityWindow::_ShowDetail(EventItem* item)
 		// Redraw this row alone. A full SetTasks would be correct and
 		// wasteful: it re-reads every task from disk to repaint one line.
 		fList->InvalidateItem(fList->IndexOf(item));
+		// Tell the window explicitly, rather than leaving it to the node
+		// monitor. Writing the attribute does fire a watch on the board
+		// directory, but that is a 0.4s debounce away and only while the
+		// watches are armed for this project — too indirect for feedback
+		// the user is looking straight at. The sidebar row and the tab
+		// for this person clear as soon as the row is clicked.
+		fTarget.SendMessage(gui::MSG_UNREAD_CHANGED);
 	}
 
 	std::string text;
