@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include <Message.h>
 #include <Messenger.h>
 
 #include <nlohmann/json.hpp>
@@ -188,6 +189,29 @@ public:
 	// top of one.
 	bool IsBusy() const  { return fWorkerRunning.load() || fDelegated.load(); }
 
+	// ── Attention: "waiting on you" ──────────────────────────────────────
+	// Orthogonal to IsBusy(), and deliberately NOT folded into it
+	// (docs/TABS_PLAN.md §13.4a). While a prompt is outstanding the worker
+	// is parked in sem_wait, so fWorkerRunning is still true and every
+	// "refuse a second turn" guard keeps working untouched. This axis says
+	// only *why* the session is stalled: it needs an answer from the user.
+	//
+	// An enum rather than a bool because AskChoice shares the sink's
+	// semaphore with AskPermission and has the identical deferral path —
+	// covering only one of the two doors would just move the bug.
+	enum class Awaiting { kNone, kPermission, kChoice };
+
+	Awaiting AwaitingInput() const { return fAwaiting.load(); }
+	void SetAwaitingInput(Awaiting a) { fAwaiting.store(a); }
+	bool IsAwaitingInput() const { return fAwaiting.load() != Awaiting::kNone; }
+
+	// The deferred prompt, parked here when it arrives for a tab that is
+	// not in front. Presented when that tab is next selected. Only ever
+	// touched on the window thread, so it needs no lock.
+	BMessage& PendingPrompt()             { return fPendingPrompt; }
+	const BMessage& PendingPrompt() const { return fPendingPrompt; }
+	void ClearPendingPrompt()             { fPendingPrompt.MakeEmpty(); }
+
 	void StartTurn(const std::string& userText);
 	void StartCompact();                       // summarise + replace context
 	void StartLearn(const std::string& prompt); // distil a SKILL.md
@@ -308,6 +332,11 @@ private:
 	std::thread         fWorker;
 	std::atomic<bool>   fWorkerRunning { false };
 	std::atomic<bool>   fDelegated     { false };   // a colleague's turn runs here
+
+	// "Waiting on you" — see the Awaiting enum above. Atomic because the
+	// tree and tab strip read it while the worker thread is parked.
+	std::atomic<Awaiting> fAwaiting { Awaiting::kNone };
+	BMessage              fPendingPrompt;   // deferred prompt, window thread only
 
 	// This session's TodoWrite/TodoRead checklist. Handed to the worker
 	// through tools::Context so two tabs cannot overwrite each other's

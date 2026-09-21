@@ -461,6 +461,13 @@ ChatTabView::MessageReceived(BMessage* msg)
 		_HandlePermRequest(msg);
 		break;
 
+	case gui::MSG_PRESENT_PROMPT:
+		// Posted by the window after it made this tab the front one, so
+		// the alert opens once the chrome resync has finished rather than
+		// blocking partway through it.
+		_PresentPendingPrompt();
+		break;
+
 	case gui::MSG_REMOTE_APPEND:
 		// A finished turn run in this session by someone else — the
 		// Telegram bridge, or a colleague's Ask. Handled here rather than
@@ -1522,8 +1529,77 @@ void ChatTabView::ClearOutput()
 }
 
 
+// ── Deferred prompts (docs/TABS_PLAN.md §13.4a) ────────────────────────────
+
+bool
+ChatTabView::_DeferPromptIfBackground(BMessage* msg, ChatSession::Awaiting kind)
+{
+	// IsHidden() is the front-tab test: the tab views are cards in a
+	// BCardLayout, which hides every item except the visible one. Asking
+	// the layout directly would mean holding a ChatWindow*, which this
+	// class deliberately never does.
+	if (!IsHidden()) return false;      // front tab: today's path, unchanged
+	if (msg == nullptr || !fSession)    return false;
+
+	fSession->PendingPrompt() = *msg;   // BMessage copies its data
+	fSession->SetAwaitingInput(kind);
+
+	// Repaints the tab badge and the tree row via the window's existing
+	// MSG_TAB_STATE → RefreshTabLabels path. No new plumbing.
+	_NotifyWindowStateChanged();
+	return true;
+}
+
+
+void
+ChatTabView::_ClearAwaitingInput()
+{
+	if (!fSession) return;
+	if (fSession->AwaitingInput() == ChatSession::Awaiting::kNone) return;
+	fSession->SetAwaitingInput(ChatSession::Awaiting::kNone);
+	fSession->ClearPendingPrompt();
+	_NotifyWindowStateChanged();
+}
+
+
+void
+ChatTabView::_PresentPendingPrompt()
+{
+	if (!fSession) return;
+	// The selection can change again between the post and this dispatch.
+	// Leave the prompt parked; the next selection will present it.
+	if (IsHidden()) return;
+
+	const ChatSession::Awaiting kind = fSession->AwaitingInput();
+	if (kind == ChatSession::Awaiting::kNone) return;
+
+	// Take a copy and clear the parking spot before presenting: the
+	// handlers below block on an alert, and re-entering with the request
+	// still parked would let it be presented twice. The attention state
+	// itself stays set until the reply is delivered, so the badge persists
+	// for as long as the question is unanswered.
+	BMessage request(fSession->PendingPrompt());
+	fSession->ClearPendingPrompt();
+
+	if (kind == ChatSession::Awaiting::kPermission)
+		_HandlePermRequest(&request);
+	else
+		_HandleChoiceRequest(&request);
+}
+
+
 void ChatTabView::_HandlePermRequest(BMessage* msg)
 {
+	// A prompt for a tab that is not in front is parked, not shown. Showing
+	// it here would call BAlert::Go() on the window thread, which pumps
+	// redraws but dispatches no messages — stalling the whole window's
+	// message loop, including the front tab's streaming and the tab strip
+	// you would need in order to work out what the prompt is even about
+	// (docs/TABS_PLAN.md §13.4a). The worker stays parked meanwhile, which
+	// is exactly the state the badge advertises.
+	if (_DeferPromptIfBackground(msg, ChatSession::Awaiting::kPermission))
+		return;
+
 	const char* tool    = nullptr;
 	const char* preview = nullptr;
 	msg->FindString("tool",    &tool);
@@ -1570,11 +1646,19 @@ void ChatTabView::_HandlePermRequest(BMessage* msg)
 		// choice 1 = allow once; choice 0 / Esc = deny.
 		if (fSession->Sink()) fSession->Sink()->DeliverPermissionReply(choice == 1);
 	}
+	_ClearAwaitingInput();
 }
 
 
 void ChatTabView::_HandleChoiceRequest(BMessage* msg)
 {
+	// Same deferral as _HandlePermRequest: AskChoice shares the sink's
+	// semaphore with AskPermission and blocks the window thread in exactly
+	// the same way, so covering only one of the two would move the bug
+	// rather than fix it (docs/TABS_PLAN.md §13.4a).
+	if (_DeferPromptIfBackground(msg, ChatSession::Awaiting::kChoice))
+		return;
+
 	const char* prompt = nullptr;
 	msg->FindString("prompt", &prompt);
 
@@ -1585,6 +1669,7 @@ void ChatTabView::_HandleChoiceRequest(BMessage* msg)
 
 	if (options.empty()) {
 		if (fSession->Sink()) fSession->Sink()->DeliverChoiceReply(-1);
+		_ClearAwaitingInput();
 		return;
 	}
 
@@ -1608,6 +1693,7 @@ void ChatTabView::_HandleChoiceRequest(BMessage* msg)
 	}
 
 	if (fSession->Sink()) fSession->Sink()->DeliverChoiceReply(chosen);
+	_ClearAwaitingInput();
 }
 
 

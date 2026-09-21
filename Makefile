@@ -612,6 +612,20 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/image_util_test \
              $(UNIT_BUILDDIR)/tools_context_test
 
+# GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).
+# Haiku-only: GuiSink uses BMessenger, so this needs libbe. The four
+# api::/tools:: symbols it references are stubbed inside the test, which
+# keeps the API client and tool registry out of the link.
+ON_HAIKU := $(shell uname -s 2>/dev/null | grep -q Haiku && echo yes)
+ifeq ($(ON_HAIKU),yes)
+$(UNIT_BUILDDIR)/gui_sink_test: tests/unit/gui_sink_test.cpp src/gui_sink.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/gui_sink_test.cpp src/gui_sink.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/gui_sink_test
+endif
+
 test-unit: $(UNIT_BINS)
 	@echo "=== unit tests ==="
 	@fail=0; for t in $(UNIT_BINS); do \

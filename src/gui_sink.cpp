@@ -89,6 +89,10 @@ int GuiSink::AskChoice(const std::string& prompt,
 	msg.AddString("prompt", prompt.c_str());
 	for (const auto& opt : options)
 		msg.AddString("options", opt.c_str());
+	// Claim the prompt before posting: the main thread may answer (or
+	// release) before this thread reaches sem_wait, and the exchange in
+	// Deliver*/Release is what keeps that from double-posting.
+	fPending.store(true);
 	fWindow.SendMessage(&msg);
 
 	sem_wait(&fPermSem);
@@ -107,6 +111,7 @@ sink::Permission GuiSink::AskPermission(const std::string& tool,
 	BMessage msg(MSG_ASK_PERM);
 	msg.AddString("tool",    tool.c_str());
 	msg.AddString("preview", preview.c_str());
+	fPending.store(true);
 	fWindow.SendMessage(&msg);
 
 	// Block until ChatWindow::MessageReceived calls DeliverPermissionReply.
@@ -227,13 +232,31 @@ api::Permission GuiSink::AskPermission(const std::string& tool_name,
 
 void GuiSink::DeliverPermissionReply(bool granted)
 {
+	// Claim the prompt FIRST, then store the result. Storing first would
+	// let a call that loses the race still overwrite the answer the winner
+	// already wrote — the worker does not read the result until the
+	// sem_post below, so a late Deliver/Release could silently turn an
+	// allow into a deny. Storing between the exchange and the post is safe
+	// precisely because the worker is still parked.
+	if (!fPending.exchange(false)) return;
 	fPermResult.store(granted);
 	if (fPermSemReady) sem_post(&fPermSem);
 }
 
 void GuiSink::DeliverChoiceReply(int index)
 {
+	if (!fPending.exchange(false)) return;
 	fChoiceResult.store(index);
+	if (fPermSemReady) sem_post(&fPermSem);
+}
+
+void GuiSink::ReleasePending()
+{
+	if (!fPending.exchange(false)) return;
+	// Deny both ways: the parked worker reads whichever result belongs to
+	// the call it made, and we cannot tell which from here.
+	fPermResult.store(false);
+	fChoiceResult.store(-1);
 	if (fPermSemReady) sem_post(&fPermSem);
 }
 

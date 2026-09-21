@@ -16,6 +16,7 @@
 
 #include "avatar.h"
 #include "gui_messages.h"
+#include "gui_scale.h"
 
 namespace {
 
@@ -151,6 +152,22 @@ SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 		owner->SetFont(be_plain_font);
 	} else {
 		BStringItem::DrawItem(owner, textFrame, complete);
+	}
+
+	// "Waiting on you" dot, at the trailing edge — the leading edge is the
+	// avatar's. Drawn after the text so it is never painted over, and in
+	// the same amber the tab badge uses so the two read as one signal.
+	if (fWaiting) {
+		static const rgb_color kAttention = { 255, 176, 0, 255 };
+		const float d   = gui::ScalePx(8);
+		const float top = frame.top + (frame.Height() - d) / 2.0f;
+		const BRect dot(frame.right - d - gui::ScalePx(6), top,
+		                frame.right - gui::ScalePx(6), top + d);
+		owner->PushState();
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(kAttention);
+		owner->FillEllipse(dot);
+		owner->PopState();
 	}
 }
 
@@ -305,6 +322,23 @@ ProjectTreeView::SelectedTasks() const
 	}
 	return paths;
 }
+
+// Repaint only the rows whose waiting state actually changed. No selection
+// side effects, deliberately: see the header.
+void
+ProjectTreeView::SetWaitingSessions(const std::set<std::string>& waitingPaths)
+{
+	for (int32 i = 0; i < FullListCountItems(); ++i) {
+		SessionTreeItem* item = dynamic_cast<SessionTreeItem*>(FullListItemAt(i));
+		if (item == nullptr) continue;
+		const bool waiting = waitingPaths.count(item->Path()) > 0;
+		if (waiting == item->IsWaiting()) continue;
+		item->SetWaiting(waiting);
+		const int32 visible = IndexOf(item);
+		if (visible >= 0) InvalidateItem(visible);   // -1 = in a collapsed branch
+	}
+}
+
 
 void
 ProjectTreeView::SetOpenSessions(const std::set<std::string>& openPaths,

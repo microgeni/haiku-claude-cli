@@ -99,16 +99,24 @@ void ChatWindow::_SyncTreeOpenState()
 {
 	if (fTree == nullptr) return;
 	std::set<std::string> open;
+	std::set<std::string> waiting;
 	if (fTabView != nullptr) {
 		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
 			ChatTabView* tab = fTabView->TabAt(i);
-			if (tab && tab->Session() && !tab->Session()->SessionPath().empty())
+			if (tab && tab->Session() && !tab->Session()->SessionPath().empty()) {
 				open.insert(tab->Session()->SessionPath());
+				// Gathered on the same walk: "waiting on you" is a
+				// property of an open conversation, so it can never be
+				// set on a row whose session is not in a tab.
+				if (tab->Session()->IsAwaitingInput())
+					waiting.insert(tab->Session()->SessionPath());
+			}
 		}
 	}
 	const std::string front = (_Session() != nullptr)
 		? _Session()->SessionPath() : std::string();
 	fTree->SetOpenSessions(open, front);
+	fTree->SetWaitingSessions(waiting);
 }
 
 // ---------------------------------------------------------------------------

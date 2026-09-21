@@ -185,6 +185,14 @@ static constexpr uint32 kRefreshTabStrip = 'RfTS';
 // vendored header's warnings out of every other translation unit.
 // ---------------------------------------------------------------------------
 
+// The "waiting on you" badge: a small amber dot drawn at a tab's leading
+// edge. Amber rather than red — the session is stalled on a question, not
+// in error. Scaled with the rest of the UI so it holds up on HiDPI.
+static const float    kBadgeDiameter = gui::ScalePx(8);
+static const float    kBadgeGap      = gui::ScalePx(4);
+static const rgb_color kAttentionColor = { 255, 176, 0, 255 };
+
+
 class ClaudeTab : public GTabCloseButton {
 public:
 	ClaudeTab(const char* label, const BHandler* handler);
@@ -195,17 +203,25 @@ public:
 	void SetAvatar(const std::string& person, const std::string& sessionPath,
 	               const rgb_color* roleColor);
 
+	// "Waiting on you" — this tab's turn is parked on an unanswered
+	// permission or choice prompt (docs/TABS_PLAN.md §13.4a). A steady
+	// badge, not a flash: the state persists until the prompt is answered,
+	// so the indicator must too.
+	void SetAttention(bool waiting);
+
 	BSize MaxSize() override;
 	void  DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	                   bool isFront) override;
 
 private:
 	float _AvatarWidth() const;
+	float _BadgeWidth() const;
 
 	std::string fPerson;
 	std::string fSessionPath;
 	rgb_color   fColor;
 	bool        fHasColor = false;
+	bool        fWaiting  = false;
 	BBitmap*    fPicture  = nullptr;   // owned; null = initials
 };
 
@@ -254,11 +270,30 @@ ClaudeTab::_AvatarWidth() const
 }
 
 
+void
+ClaudeTab::SetAttention(bool waiting)
+{
+	if (waiting == fWaiting) return;   // repainted on every turn; stay cheap
+	fWaiting = waiting;
+	// The badge takes width, so the strip has to re-measure, not just
+	// repaint: MaxSize() is what the container lays the tabs out from.
+	InvalidateLayout();
+	Invalidate();
+}
+
+
+float
+ClaudeTab::_BadgeWidth() const
+{
+	return fWaiting ? kBadgeDiameter + kBadgeGap : 0.0f;
+}
+
+
 BSize
 ClaudeTab::MaxSize()
 {
 	BSize size = GTabCloseButton::MaxSize();
-	size.width += _AvatarWidth();
+	size.width += _AvatarWidth() + _BadgeWidth();
 	return size;
 }
 
@@ -267,6 +302,23 @@ void
 ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
                         bool isFront)
 {
+	// The badge sits at the leading edge, before the face, so it lands in
+	// the same place on every tab and can be scanned down the strip.
+	if (fWaiting) {
+		const float d   = kBadgeDiameter;
+		const float top = frame.top + (frame.Height() - d) / 2.0f;
+		const BRect dot(frame.left + kBadgeGap, top,
+		                frame.left + kBadgeGap + d, top + d);
+
+		owner->PushState();
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(kAttentionColor);
+		owner->FillEllipse(dot);
+		owner->PopState();
+
+		frame.left = dot.right + kBadgeGap;
+	}
+
 	if (fPerson.empty()) {
 		GTabCloseButton::DrawContents(owner, frame, updateRect, isFront);
 		return;
@@ -485,6 +537,13 @@ ClaudeTabView::RefreshTabLabels()
 		// chosen picture) and the role's colour (for initials).
 		if (ClaudeTab* ct = dynamic_cast<ClaudeTab*>(tab)) {
 			const ChatSession* s = it->second->Session();
+
+			// Attention first, and unconditionally: a plain conversation
+			// with no person still has to be able to say it is waiting.
+			// Setting it inside the person branch below would skip exactly
+			// those tabs, because that branch bails out early.
+			ct->SetAttention(s != nullptr && s->IsAwaitingInput());
+
 			if (s == nullptr || s->Person().empty()) {
 				ct->SetAvatar(std::string(), std::string(), nullptr);
 				continue;
@@ -1947,6 +2006,15 @@ void ChatWindow::_SyncChromeToSession()
 		                     session->NotifyMinSeconds(), session->WorkingDir());
 		fSettings->SetRoleChoices(_RoleNames(), session->Role());
 		fSettings->Unlock();
+	}
+
+	// Last: if the tab now in front has a prompt that was deferred while it
+	// was in the background, hand it over. Posted, not called, so the alert
+	// opens after this resync has finished rather than blocking halfway
+	// through it (docs/TABS_PLAN.md §13.4a).
+	if (ChatTabView* const front = _Tab()) {
+		if (session->IsAwaitingInput() && !session->PendingPrompt().IsEmpty())
+			BMessenger(front).SendMessage(gui::MSG_PRESENT_PROMPT);
 	}
 }
 

@@ -91,6 +91,13 @@ constexpr uint32_t MSG_TAB_TURN_DONE = 'TBTD'; // turn finished; int32 "tools",
                                                // "seconds", bool "learn",
                                                // string "preview"
 
+// ── Window → tab ──────────────────────────────────────────────────────────
+// Present a prompt that was deferred while the tab was in the background
+// (docs/TABS_PLAN.md §13.4a). Posted to the tab rather than called on it so
+// the alert opens *after* the chrome resync that selected the tab has
+// finished, instead of blocking partway through it.
+constexpr uint32_t MSG_PRESENT_PROMPT = 'PRPT';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H

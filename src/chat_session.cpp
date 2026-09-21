@@ -98,6 +98,9 @@ ChatSession::~ChatSession()
 	// Never detach — that would leave the worker racing on a freed sink.
 	if (fWorker.joinable()) {
 		fCancel.store(true, std::memory_order_relaxed);
+		// As Join(): a worker parked on an unanswered prompt cannot see
+		// the cancel flag, so release it first or this join never returns.
+		if (fSink != nullptr) fSink->ReleasePending();
 		fWorker.join();
 	}
 	delete fSink;
@@ -482,6 +485,15 @@ ChatSession::Cancel()
 {
 	if (!fWorkerRunning.load()) return;
 	fCancel.store(true, std::memory_order_relaxed);
+
+	// If the worker is parked on an unanswered prompt it is in sem_wait,
+	// not inside the API call, so it will never observe the flag above.
+	// Stop used to do nothing at all in that state and read as dead. Deny
+	// the prompt to release it; the cancel flag is then seen immediately.
+	if (fSink != nullptr) fSink->ReleasePending();
+	fAwaiting.store(Awaiting::kNone);
+	fPendingPrompt.MakeEmpty();
+
 	// The view's MSG_WORKER_DONE handler restores the idle state.
 }
 
@@ -490,6 +502,11 @@ void
 ChatSession::Join()
 {
 	fWorkerRunning.store(false);
+	// Deny-then-join: joining a worker parked on an unanswered prompt
+	// would block forever, hanging tab close and window quit.
+	if (fSink != nullptr) fSink->ReleasePending();
+	fAwaiting.store(Awaiting::kNone);
+	fPendingPrompt.MakeEmpty();
 	if (fWorker.joinable()) fWorker.join();
 	delete fSink;
 	fSink = nullptr;

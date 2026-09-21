@@ -67,6 +67,13 @@ public:
 	void SetOpen(bool open)           { fOpen = open; }
 	bool IsOpen() const               { return fOpen; }
 
+	// "Waiting on you" — the conversation's turn is parked on an
+	// unanswered prompt (docs/TABS_PLAN.md §13.4a). The tree is the only
+	// complete surface for this: the waiting tab may be scrolled out of
+	// the strip, in another window, or not open at all.
+	void SetWaiting(bool waiting)     { fWaiting = waiting; }
+	bool IsWaiting() const            { return fWaiting; }
+
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
 
 private:
@@ -77,6 +84,7 @@ private:
 	bool        fHasColor = false;
 	BBitmap*    fPicture  = nullptr;   // owned; nullptr = draw initials
 	bool        fOpen     = false;
+	bool        fWaiting  = false;
 };
 
 // A heading: the project root, "Team", "Unassigned", or a date bucket.
@@ -144,6 +152,13 @@ public:
 	// without rebuilding. Cheap enough to call on every tab switch.
 	void SetOpenSessions(const std::set<std::string>& openPaths,
 	                     const std::string& frontPath);
+
+	// Re-mark which conversations are parked on an unanswered prompt
+	// (docs/TABS_PLAN.md §13.4a). Separate from SetOpenSessions because
+	// it must not disturb the selection: SetOpenSessions follows the front
+	// tab with the selection, and a background tab starting to wait is
+	// precisely when the user must not be yanked somewhere else.
+	void SetWaitingSessions(const std::set<std::string>& waitingPaths);
 
 	// Paths of every selected conversation (headings are skipped), for
 	// the multi-select Delete. Empty when nothing relevant is selected.

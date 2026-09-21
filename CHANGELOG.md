@@ -4,6 +4,39 @@ All notable changes to this project are recorded here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A permission prompt in a background tab no longer freezes the window.**
+  `ChatTabView` is a `BView`, so the prompt handler ran on the window
+  thread and ended in `BAlert::Go()`, which pumps redraws but dispatches
+  no messages — stalling the *entire* window's message loop. The front
+  tab stopped streaming and the tab strip stopped responding, and the
+  alert named only the tool, so the context needed to answer it was
+  behind the very thing it was blocking. Prompts arriving for a tab that
+  is not in front are now parked and presented when you select that tab.
+  Both doors are covered: `AskChoice` shares the sink's semaphore with
+  `AskPermission` and had the identical defect.
+
+- **Stop did nothing while a tool permission prompt was unanswered.** The
+  worker parks in `sem_wait`, not inside the API call, so it never
+  observed the cancel flag; Stop set the flag and the turn stayed stuck.
+  Stop now denies the outstanding prompt to release the worker.
+
+- **Closing a tab or quitting while a prompt was unanswered hung the app.**
+  `ChatSession::Join()` (and the destructor) joined a worker parked
+  forever on the same semaphore. Both now deny-then-join.
+
+### Added
+
+- **A "waiting on you" badge**, drawn as a steady amber dot on the tab and
+  on the conversation's row in the project tree. The tree is the complete
+  surface: a waiting conversation may be scrolled out of the tab strip or
+  in another window. The state is a sub-state of busy — `IsBusy()` is
+  deliberately untouched, so every "refuse a second turn" guard keeps
+  working unchanged.
+
 ## [1.16.0] - 2026-08-22
 
 ### Added

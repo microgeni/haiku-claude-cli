@@ -971,19 +971,21 @@ the tool description rather than a fixed org chart.
 
 ### 13.4a Background permission prompts: "waiting on you"
 
-Supersedes the first bullet of §13.4. Design only — see "Scope" for
-why this is two changes, not one.
+Supersedes the first bullet of §13.4. **Change 1 is implemented**; Change 2
+(inline in-tab prompt, click-badge-to-select, animation) is still design
+only. See "Scope" for why this was two changes, not one.
 
 #### The re-diagnosis
 
-> ⚠️ **Source reading, pending bench confirmation.** Everything in
-> this subsection rests on the claim below. It has been read out of
-> the source but not yet reproduced on the bench (Oskar). If it is
-> refuted, the two-axis model and the signalling path still stand —
-> but the *urgency* and the Change 1/Change 2 split do not, because a
-> tab flash would then be implementable directly and this collapses
-> back to the "small" item §13.4 originally described. Correct here
-> first if so.
+> ✅ **Confirmed by source reading.** The claim below was verified against
+> the tree: `ChatTabView` is a `BView` (`chat_tab_view.h`), so
+> `_HandlePermRequest` runs on the window thread and ends in `alert->Go()`,
+> and `BAlert::Go()` on a window thread pumps `UpdateIfNeeded()` in a
+> timed loop without dispatching messages. Both "live bugs" below were
+> also confirmed and are now fixed, with regression tests in
+> `tests/unit/gui_sink_test.cpp`. Bench confirmation of the *user-visible*
+> symptom (front tab stops streaming) is still worth doing, but the
+> mechanism is no longer in doubt.
 
 §13.4 says a blocked background prompt "reads as a hang". We now
 believe it is worse than that, and differently shaped:
@@ -1127,14 +1129,22 @@ cancel/close fixes.
 
 #### Two changes
 
-- **Change 1 — the fix.** Defer background prompts; attention state on
-  `ChatSession`; badge in tab and tree; release-on-cancel and
+- **Change 1 — the fix. DONE.** Defer background prompts; attention state
+  on `ChatSession`; badge in tab and tree; release-on-cancel and
   release-on-close. The **front-tab path is completely unchanged**, and
   a deferred prompt is presented as today's `BAlert` when you select
   the tab. Self-contained, touches no prompt UI, and is most of the
   value.
+
+  One hazard found while building it that is *not* in the design above:
+  `Deliver*Reply()` and `ReleasePending()` must claim the prompt (the
+  atomic exchange) **before** writing the result, not after. Writing
+  first lets a call that loses the race overwrite the winner's answer —
+  a close arriving just after an *Allow* turned it into a *Deny*. Caught
+  by `gui_sink_test.cpp`, "a reply racing a release".
+
 - **Change 2 — the polish.** Inline in-tab prompt replacing the alert;
-  click-badge-to-select; optional animation.
+  click-badge-to-select; optional animation. **Not built.**
 
 If only one ships it must be **Change 1** — and Change 1 is worth
 doing **even if the badge were dropped entirely**, because it is where

@@ -167,6 +167,27 @@ private:
 	void _LaunchWorker(const std::string& userText);
 	void _HandlePermRequest(BMessage* msg);
 	void _HandleChoiceRequest(BMessage* msg);
+
+	// ── Deferred prompts (docs/TABS_PLAN.md §13.4a) ──────────────────────
+	// A permission or choice prompt that arrives for a tab which is not in
+	// front is parked on the session instead of being shown, because
+	// BAlert::Go() on the window thread stalls the entire window's message
+	// loop — the front tab stops streaming and the tab strip stops
+	// responding, so the prompt cannot even be reached to be answered.
+	//
+	// Returns true when the prompt was parked and the caller must return
+	// without presenting it. The worker stays blocked either way; that is
+	// the state the "waiting on you" badge advertises.
+	bool _DeferPromptIfBackground(BMessage* msg, ChatSession::Awaiting kind);
+
+	// Clear the attention state and tell the window to repaint the badge.
+	// Called immediately after every reply is delivered to the sink, which
+	// is the single place the state can end — so it cannot leak.
+	void _ClearAwaitingInput();
+
+	// Present a prompt parked earlier, now that this tab is in front.
+	void _PresentPendingPrompt();
+
 	void _OnWorkerDone();
 	void _SetBusy(bool busy);
 
