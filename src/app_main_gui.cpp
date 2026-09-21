@@ -396,6 +396,21 @@ public:
 			_SpawnWindow(i);
 	}
 
+	// Tell the window just created to collect a tab from `source`. The
+	// message goes to the SOURCE window, which detaches on its own thread
+	// and posts the view to the new one — the same asynchronous handoff
+	// used between two existing windows.
+	void _RequestTabFrom(void* source)
+	{
+		if (CountWindows() == 0) return;
+		BWindow* fresh = WindowAt(CountWindows() - 1);
+		if (fresh == nullptr) return;
+
+		BMessage move(gui::MSG_MOVE_TAB_TO);
+		move.AddPointer("window", fresh);
+		static_cast<BWindow*>(source)->PostMessage(&move);
+	}
+
 	// Create one chat window with the stored spawn parameters and show it.
 	// Each window self-registers as a live remote-control session in its
 	// constructor, so the phone can list/switch between them. Used for the
@@ -441,10 +456,20 @@ public:
 				// Either "open this project in a window" (from Open
 				// Project / Open Recent, which name one) or File ▸ New
 				// Window, which opens an empty one and then asks.
+				// A window opened to receive a tab being moved out of
+				// another one (§7.4a "Move to New Window"). The new
+				// window asks the source for the tab once it exists;
+				// the source cannot hand it over before then.
+				void* adoptFrom = nullptr;
+				const bool moving =
+					msg->FindPointer("adopt_from", &adoptFrom) == B_OK
+					&& adoptFrom != nullptr;
+
 				const char* project = nullptr;
 				if (msg->FindString("project_dir", &project) == B_OK
 				    && project != nullptr && project[0] != '\0') {
 					_SpawnWindow(-1, project);
+					if (moving) _RequestTabFrom(adoptFrom);
 					break;
 				}
 				_SpawnWindow(-1, "");

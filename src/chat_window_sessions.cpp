@@ -390,6 +390,108 @@ agents::RegistryPtr ChatWindow::_Agents() const
 }
 
 
+// How this window names its project in a menu listing windows. The leaf
+// identifies it; a window with no project says so rather than showing a
+// blank item.
+std::string ChatWindow::ProjectLabel() const
+{
+	if (fProjectDir.empty()) return "(no project)";
+	const std::string leaf = paths::Leaf(fProjectDir);
+	return leaf.empty() ? fProjectDir : leaf;
+}
+
+
+// Move the front tab to `target`, or to a brand-new window when null.
+//
+// v1 refuses to move a tab whose turn is still running (docs/TABS_PLAN.md
+// §7.2). A live turn holds a GuiSink carrying a BMessenger to this
+// window, and a BMessenger caches its looper — moving the tab would leave
+// the worker streaming into a window the conversation no longer lives in.
+// Retargeting a live sink is possible but needs a mutex inside GuiSink
+// and real bench time; refusing is honest, and the wait is short.
+void ChatWindow::_MoveFrontTabTo(ChatWindow* target)
+{
+	if (fTabView == nullptr || target == this) return;
+
+	ChatTabView* const front = _Tab();
+	if (front == nullptr) return;
+
+	if (front->Session() != nullptr && front->Session()->IsBusy()) {
+		BAlert* busy = new BAlert("Move Tab",
+		    "This conversation is still working. Wait for it to finish, "
+		    "or press Stop, and then move it.",
+		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		busy->Go();
+		return;
+	}
+
+	// Moving the only tab out of this window would leave it empty, and an
+	// empty window quits — taking the move with it. Ask for a new window
+	// to receive the tab instead of emptying this one.
+	if (fTabView->CountTabs() <= 1 && target == nullptr) {
+		BAlert* only = new BAlert("Move Tab",
+		    "This is the window's only conversation, so moving it to a "
+		    "new window would just swap one window for another.",
+		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		only->Go();
+		return;
+	}
+
+	if (target == nullptr) {
+		// A new window has to exist before it can be handed anything, and
+		// it is created by the app on the app's thread. Ask for one, then
+		// let the reply carry the tab: MSG_NEW_WINDOW with a "move_tab"
+		// pointer tells the new window to come and collect it.
+		BMessage spawn(gui::MSG_NEW_WINDOW);
+		spawn.AddString("project_dir", fProjectDir.c_str());
+		spawn.AddPointer("adopt_from", this);
+		if (be_app != nullptr) be_app->PostMessage(&spawn);
+		return;
+	}
+
+	// The menu named `target` when it opened; it may have closed since.
+	// Posting a tab into a freed looper would take the conversation with
+	// it, so confirm the window is still registered with the app.
+	bool stillOpen = false;
+	if (be_app != nullptr && be_app->Lock()) {
+		for (int32 i = 0; i < be_app->CountWindows(); ++i) {
+			if (be_app->WindowAt(i) == target) { stillOpen = true; break; }
+		}
+		be_app->Unlock();
+	}
+	if (!stillOpen) {
+		BAlert* gone = new BAlert("Move Tab",
+		    "That window has closed.",
+		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		gone->Go();
+		return;
+	}
+
+	// Detach here, on this window's thread, and post the view across. The
+	// target adds it on its own thread; neither side locks the other.
+	const int32 index = _FrontTabIndex();
+	ChatTabView* const view = fTabView->DetachTab(index);
+	if (view == nullptr) return;
+
+	BMessage handoff(gui::MSG_ADOPT_TAB);
+	handoff.AddPointer("view", view);
+	target->PostMessage(&handoff);
+
+	_RefreshSessionList();
+}
+
+
+// Index of the tab currently in front, or -1.
+int32 ChatWindow::_FrontTabIndex() const
+{
+	if (fTabView == nullptr) return -1;
+	ChatTabView* const front = fTabView->FrontTab();
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i)
+		if (fTabView->TabAt(i) == front) return i;
+	return -1;
+}
+
+
 // Ask the application for a window on `projectDir`. Window creation
 // belongs to the app, so this is a request, not a construction — the same
 // reason File ▸ New Window targets be_app.

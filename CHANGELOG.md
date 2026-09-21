@@ -40,6 +40,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **File ▸ Move Tab to Window.** A conversation can be moved to another
+  project's window, or to a new one. Its working directory and project
+  are re-pointed and it is saved, so it re-files itself under the project
+  it moved to and can reach that project's team. A conversation whose
+  turn is still running refuses to move, with an explanation, rather than
+  leaving the worker streaming into the window it just left.
+
 - **File ▸ New Window, Open Project… and Open Recent.** "New Session" was
   misleading — it opened another window on the *same* project, which is
   what New Tab does. It is now **New Window**: an empty window that asks

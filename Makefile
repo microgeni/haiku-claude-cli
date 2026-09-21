@@ -656,6 +656,15 @@ $(UNIT_BUILDDIR)/gui_prefs_test: tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp
 	    tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp src/paths.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/gui_prefs_test
+
+# Moving a BView between two windows — the premise cross-window tab moves
+# rest on, and one with no precedent in Genio or WebPositive2 to copy.
+$(UNIT_BUILDDIR)/tab_move_test: tests/unit/tab_move_test.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/tab_move_test.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/tab_move_test
 endif
 
 test-unit: $(UNIT_BINS)

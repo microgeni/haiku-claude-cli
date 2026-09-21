@@ -95,6 +95,21 @@ public:
 
 	int32 CountTabs() const;
 
+	// ── Moving a tab between windows (docs/TABS_PLAN.md §7.2 / §7.4a) ────
+	// Detach tab `index` and hand back its content view, still alive and
+	// now parentless. The caller owns it until AdoptTab takes it.
+	// Returns null if the index is out of range.
+	//
+	// Runs on the OWNING window's thread; the adopting window's AdoptTab
+	// runs on its own. That split is deliberate — moving a BView between
+	// two loopers must not be done by locking both windows at once
+	// (§7.2), so the handoff is asynchronous and each side touches only
+	// its own view hierarchy.
+	ChatTabView* DetachTab(int32 index);
+
+	// Add a view detached from another window as a tab here.
+	void AdoptTab(ChatTabView* view);
+
 	// The content view of tab `index`, for iterating every tab (e.g. to
 	// join all workers on window close).
 	ChatTabView* TabAt(int32 index) const;
@@ -191,6 +206,9 @@ public:
 	// omitting one that is closing. Static because the file describes the
 	// whole layout: no single window can write it correctly alone.
 	static void SaveAllWindowPrefs(ChatWindow* excluding);
+
+	// How this window names its project, for menus that list windows.
+	std::string ProjectLabel() const;
 
 	// Set while the application is tearing down, so individual windows do
 	// not rewrite the layout as they close one by one — by the time the
@@ -319,6 +337,9 @@ private:
 	// Open (or bring forward) a window for `projectDir`, and record it as
 	// the most recent project.
 	void _OpenProjectInNewWindow(const std::string& projectDir);
+	// Move the front tab to another window, or to a new one when null.
+	void _MoveFrontTabTo(ChatWindow* target);
+	int32 _FrontTabIndex() const;
 	void _RefreshRecentMenu();
 	void _ForgetRecentProject(const std::string& path);
 

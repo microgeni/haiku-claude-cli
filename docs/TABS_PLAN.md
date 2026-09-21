@@ -443,6 +443,29 @@ Works today, no code needed.
 
 ### 7.2 Drag a tab between two open windows
 
+> **Status: the move is built, the drag gesture is not.** §7.4 recommends
+> the explicit commands first ("Deterministic, testable, zero risk. **Do
+> this first.**"), and that is what shipped: **File ▸ Move Tab to
+> Window ▸ …**, listing every other open window plus *New Window*. The
+> mechanics below — detach, asynchronous handoff, re-attach — are all in
+> place and are what the menu drives, so enabling the drag later is a
+> matter of the shared affinity constant and the drop handler, not of
+> rebuilding the move.
+>
+> Two things turned out better than this section assumed. `GuiSink::
+> Retarget()` was **not needed**: the v1 rule "refuse to move a tab while
+> its turn is streaming" means no sink exists at the moment of the move
+> (`ChatSession::Join` deletes it), so there is no stale `BMessenger` to
+> fix. And `ChatTabView::AttachedToWindow` already re-points the
+> session's messenger, so re-attachment does the retargeting by itself.
+>
+> The premise — that a `BView` survives moving between two loopers — had
+> no precedent in Genio or WebPositive2 to copy, so it is now pinned by
+> `tests/unit/tab_move_test.cpp`: the view keeps its state,
+> `AttachedToWindow` runs a second time, and the messenger taken after
+> the move resolves to the *target* window's looper. Parentless in the
+> gap is fine, which is what makes the asynchronous handoff legal.
+
 Feasible, not free.
 
 `tab_affinity` gates drops. WP2 deliberately uses the window pointer as
@@ -944,9 +967,11 @@ the existing round-trip, drag-to-input inserting a path. Not built.
   free now that per-window state moved into records. That needed
   `CarryForwardAppKeys`: the file is rewritten wholesale on every save,
   so without it opening a second window would silently wipe the list.
-- **Cross-window drag (§7.2)** now means moving a conversation to
-  another project: re-point its working directory and let the next save
-  re-file it. Decided; not built.
+- ~~**Cross-window drag (§7.2)**~~ **DONE as an explicit command.**
+  Moving a conversation to another project re-points its working
+  directory and project, hands it that window's role registry, and saves
+  — so the next save re-files it, exactly as decided. The drag *gesture*
+  is still not built; see the note at the top of §7.2.
 - **Split panes within a project window** (Genio-style) — additive,
   later.
 

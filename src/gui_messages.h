@@ -87,6 +87,16 @@ constexpr uint32_t MSG_OPEN_PROJECT        = 'OPRJ';
 constexpr uint32_t MSG_OPEN_PROJECT_PICKED = 'OPRP'; // reply from its file panel
 constexpr uint32_t MSG_OPEN_RECENT         = 'ORCT'; // string "path"
 
+// ── Moving a tab between windows (docs/TABS_PLAN.md §7.2 / §7.4a) ─────────
+// Explicit commands rather than a drag: §7.4 notes that BeAPI gives no
+// "drag ended on nothing" notification, so the menu route is the one that
+// is deterministic and testable. The handoff is asynchronous — the source
+// window detaches on its own thread and posts the view to the target,
+// which adds it on its own. Locking both windows at once would risk a
+// deadlock, which §7.2 rules out explicitly.
+constexpr uint32_t MSG_MOVE_TAB_TO = 'MVTB'; // pointer "window", or none = new
+constexpr uint32_t MSG_ADOPT_TAB   = 'ADTB'; // pointer "view" (a ChatTabView*)
+
 // ── Tab → window notifications (docs/TABS_PLAN.md §3) ──────────────────────
 // A ChatTabView never holds a ChatWindow*: everything window-scoped is
 // requested by posting one of these to Window(). That is what lets a tab be

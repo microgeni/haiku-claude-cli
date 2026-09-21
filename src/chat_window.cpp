@@ -346,6 +346,71 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 
 
 // ---------------------------------------------------------------------------
+// MoveToWindowMenu — File ▸ Move Tab to Window
+// ---------------------------------------------------------------------------
+// Populated when the menu is about to open rather than when it is built:
+// the list is "every other window open right now", and windows come and
+// go without telling this one. AddDynamicItem is the BeAPI hook for
+// exactly that, and avoids a stale menu offering a window that has since
+// closed — which would post a tab into a freed looper.
+
+class MoveToWindowMenu : public BMenu {
+public:
+	MoveToWindowMenu(const char* name, BHandler* target)
+		:
+		BMenu(name),
+		fTarget(target)
+	{
+	}
+
+	bool AddDynamicItem(add_state state) override
+	{
+		if (state != B_INITIAL_ADD) return false;
+
+		while (BMenuItem* item = RemoveItem((int32)0))
+			delete item;
+
+		// "New Window" is always available; the rest are the other open
+		// windows, named by their project.
+		BMenuItem* fresh = new BMenuItem("New Window",
+		    new BMessage(gui::MSG_MOVE_TAB_TO));
+		fresh->SetTarget(fTarget);
+		AddItem(fresh);
+
+		bool anyOther = false;
+		if (be_app != nullptr && be_app->Lock()) {
+			for (int32 i = 0; i < be_app->CountWindows(); ++i) {
+				ChatWindow* win =
+					dynamic_cast<ChatWindow*>(be_app->WindowAt(i));
+				if (win == nullptr || win == fTarget->Looper()) continue;
+
+				// Reading another window's project name needs that
+				// window's lock; time out rather than block, for the
+				// same reason SaveAllWindowPrefs does. A window too busy
+				// to answer is simply left off the list this time.
+				std::string label;
+				if (win->LockWithTimeout(50000) != B_OK) continue;
+				label = win->ProjectLabel();
+				win->Unlock();
+				BMessage* msg = new BMessage(gui::MSG_MOVE_TAB_TO);
+				msg->AddPointer("window", win);
+				BMenuItem* item = new BMenuItem(label.c_str(), msg);
+				item->SetTarget(fTarget);
+				if (!anyOther) AddSeparatorItem();
+				AddItem(item);
+				anyOther = true;
+			}
+			be_app->Unlock();
+		}
+		return false;
+	}
+
+private:
+	BHandler* fTarget;
+};
+
+
+// ---------------------------------------------------------------------------
 // ClaudeTabView
 // ---------------------------------------------------------------------------
 
@@ -565,6 +630,72 @@ int32
 ClaudeTabView::CountTabs() const
 {
 	return Container() != nullptr ? Container()->CountTabs() : 0;
+}
+
+
+// Detach a tab without destroying it — the amputation half of a move.
+//
+// Mirrors GTabView::MoveTabs (gtab/GTabView.cpp) with the re-add omitted:
+// the view comes out of the card layout, the GTab out of the strip, and
+// the tab object is deleted while its CONTENT view survives and is handed
+// back. DestroyTabAndView cannot be reused because it deletes the content
+// view, which is exactly what must live on here.
+ChatTabView*
+ClaudeTabView::DetachTab(int32 index)
+{
+	if (Container() == nullptr || CardView() == nullptr) return nullptr;
+	if (index < 0 || index >= Container()->CountTabs()) return nullptr;
+
+	GTab* const tab = Container()->TabAt(index);
+	if (tab == nullptr) return nullptr;
+
+	BLayoutItem* const layout = CardView()->CardLayout()->ItemAt(index);
+	if (layout == nullptr) return nullptr;
+
+	ChatTabView* const view = dynamic_cast<ChatTabView*>(layout->View());
+	if (view == nullptr) return nullptr;
+
+	// Order matters and matches MoveTabs: the view leaves the hierarchy
+	// before its layout item and its tab do.
+	view->RemoveSelf();
+	layout->RemoveSelf();
+
+	GTab* const removed = Container()->RemoveTab(tab);
+	// Drop the bookkeeping entry before OnTabRemoved runs: that hook joins
+	// the tab's worker and quits the window when the last tab goes, and
+	// neither should happen to a tab that is merely moving.
+	fTabViews.erase(tab);
+	delete removed;
+
+	// The card view has lost its visible item, so promote whatever the
+	// strip now considers selected — otherwise the source window is left
+	// showing nothing at all. DestroyTabAndView does the same.
+	SelectTab(Container()->SelectedTab());
+
+	// The strip and the window chrome now describe one fewer tab.
+	_UpdateTabBarVisibility();
+	if (Window() != nullptr) Window()->PostMessage(gui::MSG_TAB_STATE);
+
+	return view;
+}
+
+
+// The grafting half. The view arrives parentless from another window;
+// adding it re-runs ChatTabView::AttachedToWindow, which re-points the
+// session's messenger at this window — that is what makes the moved
+// conversation stream into its new home.
+void
+ClaudeTabView::AdoptTab(ChatTabView* view)
+{
+	if (view == nullptr) return;
+
+	GTab* const tab = AddTab(view->TabLabel().c_str(), view);
+	if (tab != nullptr) {
+		fTabViews[tab] = view;
+		SelectTab(tab);
+		EnsureSelectedIsDisplayed();
+	}
+	RefreshTabLabels();
 }
 
 
@@ -864,6 +995,13 @@ void ChatWindow::_BuildMenuBar()
 	fRecentMenu = new BMenu("Open Recent");
 	fileMenu->AddItem(new BMenuItem(fRecentMenu));
 	_RefreshRecentMenu();
+
+	// Move the front conversation to another project's window. §7.4 rules
+	// out the Chrome-style drag-out gesture — BeAPI never tells an app
+	// that a drag ended on nothing — so the explicit command is the one
+	// that actually works.
+	fileMenu->AddItem(new BMenuItem(
+		new MoveToWindowMenu("Move Tab to Window", this)));
 	// Cmd-W closes the TAB, not the window. Declaring the shortcut on this
 	// item replaces BWindow's built-in Cmd-W, which posts B_QUIT_REQUESTED
 	// to the window and would take every other tab with it. Closing the
@@ -1341,6 +1479,37 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fSettings->Unlock();
 		}
 		break;
+
+	case gui::MSG_MOVE_TAB_TO: {
+		void* target = nullptr;
+		msg->FindPointer("window", &target);
+		_MoveFrontTabTo(static_cast<ChatWindow*>(target));
+		break;
+	}
+
+	case gui::MSG_ADOPT_TAB: {
+		void* p = nullptr;
+		if (msg->FindPointer("view", &p) != B_OK || p == nullptr) break;
+		ChatTabView* const view = static_cast<ChatTabView*>(p);
+		if (fTabView == nullptr) break;
+
+		fTabView->AdoptTab(view);
+
+		// The conversation now belongs to this project. Re-pointing the
+		// working directory is what makes the move mean something: the
+		// next save re-files it under this project (§12.5), and the roles
+		// it can reach become this window's team.
+		if (ChatSession* session = view->Session()) {
+			session->SetProjectDir(fProjectDir);
+			session->SetWorkingDir(fProjectDir);
+			session->SetAgents(_Agents());
+			session->Save();
+		}
+		_SyncChromeToSession();
+		_RefreshSessionList();
+		Activate(true);
+		break;
+	}
 
 	case gui::MSG_OPEN_PROJECT: {
 		// Same picker as Project Directory, but the reply opens a new
