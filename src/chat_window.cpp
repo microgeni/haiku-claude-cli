@@ -2112,7 +2112,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_TAB_SAVE:
-		_SaveSession();
+		_SaveSession(msg);
 		break;
 
 	case gui::MSG_TAB_TURN_DONE:
@@ -2585,9 +2585,20 @@ void ChatWindow::_NewTab()
 
 	std::unique_ptr<ChatSession> session;
 	if (current != nullptr) {
+		// Model, limits and system prompt come from the front tab; the
+		// working directory does not. A session's working dir is an
+		// explicit override (empty = the project root, see
+		// EffectiveWorkingDir), and copying the front tab's RESOLVED
+		// directory here turned an override on one tab into the default
+		// for every tab opened after it — new people in a Webpositive2
+		// window kept starting in the directory some earlier tab had
+		// been pointed at. The window is the project: a new conversation
+		// works in the project unless told otherwise. Only a window with
+		// no project has nothing better than the front tab's choice.
 		session = std::make_unique<ChatSession>(
 			current->Auth(), current->Model(), current->MaxTokens(),
-			current->SystemPrompt(), current->EffectiveWorkingDir());
+			current->SystemPrompt(),
+			fProjectDir.empty() ? current->EffectiveWorkingDir() : std::string());
 		session->SetNotifyMinSeconds(current->NotifyMinSeconds());
 	} else {
 		const config::Config cfg = config::Load();
@@ -2680,9 +2691,28 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 }
 
 
-void ChatWindow::_SaveSession()
+// Persist one tab's session: the one named in the message, or the front
+// tab when called without one. The pointer is checked against the live
+// tabs rather than trusted — a tab can be closed between posting and
+// delivery, and a save on a dead view is a use-after-free. A tab that
+// has since moved to another window is that window's to save; it is
+// simply not found here.
+void ChatWindow::_SaveSession(const BMessage* msg)
 {
-	_Session()->Save();
+	ChatTabView* target = nullptr;
+	void* p = nullptr;
+	if (msg != nullptr && msg->FindPointer("view", &p) == B_OK && p != nullptr
+	    && fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			if (fTabView->TabAt(i) == p) {
+				target = static_cast<ChatTabView*>(p);
+				break;
+			}
+		}
+		if (target == nullptr) return;
+	}
+	ChatSession* session = target != nullptr ? target->Session() : _Session();
+	if (session != nullptr) session->Save();
 }
 
 

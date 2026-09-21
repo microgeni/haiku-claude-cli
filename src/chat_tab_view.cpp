@@ -245,13 +245,19 @@ ChatTabView::_NotifyWindowStateChanged()
 }
 
 
-// Ask the window to persist this tab's session (and refresh the session
-// browser, which the window owns).
+// Ask the window to persist THIS tab's session (and refresh the session
+// browser, which the window owns). The tab travels in the message: a
+// colleague's delegated turn finishes in a background tab, and a save
+// with no sender would write whichever tab is in front instead — the
+// front tab possibly mid-turn, the colleague never saved at all.
 void
 ChatTabView::_RequestSessionSave()
 {
-	if (BLooper* looper = Looper())
-		looper->PostMessage(gui::MSG_TAB_SAVE);
+	if (BLooper* looper = Looper()) {
+		BMessage msg(gui::MSG_TAB_SAVE);
+		msg.AddPointer("view", this);
+		looper->PostMessage(&msg);
+	}
 }
 
 
@@ -2008,7 +2014,22 @@ bool ChatTabView::LoadSession(const std::string& path)
 	// Refusing here used to leave the tab on a fresh, nameless session, so
 	// the person's first turn saved to a NEW file with no role or name.
 	session::SessionSettings probe;
-	if (!session::LoadSettings(path, probe)) return false;
+	if (!session::LoadSettings(path, probe)) {
+		// Say so, loudly. A tab created for a file that cannot be read
+		// used to sit there as an empty "New chat" with nothing in the
+		// log — indistinguishable from a person with no turns yet — and
+		// the corrupt file went unnoticed until someone probed it.
+		config::LogLine("session: cannot read " + path
+			+ " (BMessage unflatten failed; file damaged or truncated)");
+		BAlert* alert = new BAlert("Session unreadable",
+			("The saved conversation could not be read:\n\n" + path
+			 + "\n\nThe file is damaged or truncated. It has been left "
+			 "in place; the tab stays empty.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+		alert->Go(nullptr);   // asynchronous: don't block the window thread
+		return false;
+	}
 	nlohmann::json loaded = session::Load(path);
 
 	// Cancel any running worker first.

@@ -10,6 +10,7 @@
 #include "session_store.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -24,6 +25,7 @@
 #include <Message.h>
 #include <Node.h>
 #include <NodeInfo.h>
+#include <OS.h>
 #include <Path.h>
 #include <String.h>
 #include <fs_attr.h>
@@ -105,6 +107,27 @@ void WriteInt32Attr(BNode& node, const char* name, int32_t value)
 void WriteInt64Attr(BNode& node, const char* name, int64_t value)
 {
 	node.WriteAttr(name, B_INT64_TYPE, 0, &value, sizeof(value));
+}
+
+// Copy every attribute from one node to another, verbatim. Used when a
+// save lands on a fresh node (temp file + rename) that must keep what the
+// old node carried — created time, project, the avatar set elsewhere —
+// without this file needing to know every attribute anyone stamps on a
+// session. Attributes the caller then rewrites simply overwrite.
+void CopyAttributes(BNode& from, BNode& to)
+{
+	char name[B_ATTR_NAME_LENGTH];
+	from.RewindAttrs();
+	while (from.GetNextAttrName(name) == B_OK) {
+		attr_info info;
+		if (from.GetAttrInfo(name, &info) != B_OK || info.size < 0) continue;
+		std::vector<char> buf(static_cast<size_t>(info.size));
+		if (info.size > 0
+		    && from.ReadAttr(name, info.type, 0, buf.data(), buf.size())
+		       != info.size)
+			continue;
+		to.WriteAttr(name, info.type, 0, buf.data(), buf.size());
+	}
 }
 
 // Read a string BFS attribute from a BNode. Returns "" on failure.
@@ -192,13 +215,6 @@ std::string Save(const std::string& existingPath,
 	// Serialise messages JSON into a BMessage, then flatten to file.
 	const std::string json_str = messages.dump();
 
-	BFile file(filePath.c_str(),
-	           B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
-	if (file.InitCheck() != B_OK) {
-		std::fprintf(stderr, "session: cannot open %s\n", filePath.c_str());
-		return {};
-	}
-
 	BMessage envelope('SESS');
 	envelope.AddString("messages", json_str.c_str());
 	envelope.AddString("model",    model.c_str());
@@ -213,8 +229,43 @@ std::string Save(const std::string& existingPath,
 	envelope.AddString("person",        settings.person.c_str());
 	envelope.AddInt32 ("max_tokens",    static_cast<int32_t>(settings.maxTokens));
 
-	if (envelope.Flatten(&file) != B_OK) {
-		std::fprintf(stderr, "session: flatten failed for %s\n", filePath.c_str());
+	// Write to a sibling temp file and rename it over the target, so the
+	// session file is always a complete flatten. Flattening straight into
+	// the target with B_ERASE_FILE was not: two writers on one path (a
+	// second GUI instance restoring the same tabs) interleaved header,
+	// field table and data from different saves into one file that
+	// Unflatten then rejected — a whole conversation locked out by a
+	// stale length word. rename() is atomic on BFS; readers see the old
+	// file or the new one, never a splice. The temp name carries the
+	// writer's thread id, so two processes — or two threads — cannot
+	// even share the temp file.
+	const std::string tmpPath = filePath + ".tmp-"
+		+ std::to_string(static_cast<long long>(find_thread(nullptr)));
+	{
+		BFile file(tmpPath.c_str(),
+		           B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE);
+		if (file.InitCheck() != B_OK) {
+			std::fprintf(stderr, "session: cannot open %s\n", tmpPath.c_str());
+			return {};
+		}
+		if (envelope.Flatten(&file) != B_OK) {
+			std::fprintf(stderr, "session: flatten failed for %s\n",
+				tmpPath.c_str());
+			BEntry(tmpPath.c_str()).Remove();
+			return {};
+		}
+		file.Sync();
+		// The rename produces a new node: carry over what the old one had
+		// (created time, project, avatar, …) before the fields below are
+		// rewritten on top.
+		BNode old(filePath.c_str());
+		if (old.InitCheck() == B_OK)
+			CopyAttributes(old, file);
+	}
+	if (std::rename(tmpPath.c_str(), filePath.c_str()) != 0) {
+		std::fprintf(stderr, "session: rename %s -> %s failed: %s\n",
+			tmpPath.c_str(), filePath.c_str(), std::strerror(errno));
+		BEntry(tmpPath.c_str()).Remove();
 		return {};
 	}
 

@@ -243,7 +243,7 @@ private:
 	// the front tab's role scoping to what is already loaded.
 	void _RefreshSkillMenu(bool reload = true);    // rebuild Tools > Skills from disk
 	void _UpdateTitle();         // set window title from model + state
-	void _SaveSession();         // session->Save() + refresh session list
+	void _SaveSession(const BMessage* msg = nullptr);  // save the tab named by "view", else front
 	void _ShowDiagnostics();     // open the Help ▸ Diagnostics report window
 
 	// App-wide default working directory (File ▸ Project Directory…).
