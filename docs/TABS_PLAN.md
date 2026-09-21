@@ -694,125 +694,288 @@ All opening questions are resolved.
 | 3 | Last tab closes window, or welcome view? | **Close the window**, matching WebPositive and Terminal. Confirmation only when turns are running, gated by a Settings preference (Haiku convention — no in-alert checkbox) | §9.2, §9.7 |
 | 4 | What does "New Chat" mean? | `Cmd-N` = new window (exists), `Cmd-T` = new tab, retire `_NewChat()` | §9.7 |
 | 5 | Patch `GTabView` or zero-diff hack? | **Patch it**, track the diff in `src/gtab/README.md`, offer upstream | §5.3 |
+| 6 | Window = project, or hybrid inheritance? | **Window = project.** Side by side is two windows. Reverses the first §12 | §12.1 |
+| 7 | Session browser: floating, or docked? | **Docked tree**, Genio-shaped; the gutter that floated it out was a styling defect | §12.4 |
+| 8 | Where does a project default model live? | **`claude:default_model` on the root directory**; seeds the first tab, never overrides inheritance | §12.2, §12.3 |
+| 9 | What is a role? | **An agent definition**, tools allow-list enforced | §13.1 |
+| 10 | What is a person? | **A long-lived session in a role** — its transcript is its memory; no separate role memory | §13.2 |
+| 11 | Delegation: sync or async? | **Sync `Ask` first**, guarded and permission-gated; the async board is next | §13.3, §13.4 |
+| 12 | Faces at creation? | **Initials**; the pool stays in the picker | §13.2 |
 
 Remaining unknowns are empirical rather than design choices — chiefly
 whether cross-window drag (§7.2) behaves under a real async handoff, and
 whether memory pressure (§9.3) ever justifies a cap.
 
-One later decision reopened part of this: §12 replaces the
-"working directory is just another per-session setting" assumption with
-a project model, which changes what a tab *is* bound to. Decisions 1–5
-above still stand.
+Decision 4 has since narrowed: `Cmd-N` still spawns a window, but under
+decision 6 it should open with *no* project and prompt (§12.5). §6.2's
+"keep the model `BMenuField` inside the dialog" did not survive either:
+the per-session picker is a top-level **Model** menu, the token bar
+shows the current model, and the dialog holds the *project default*.
+Decisions 1–5 otherwise stand.
 
 
-## 12. Projects (supersedes the single-workdir model)
+## 12. Projects — a window is a project
 
-Added after phases 1–2 landed. The original plan treated the working
-directory as one more per-session setting. The better model — and the
-one we are building — is that a **project** is a first-class thing and a
-tab is bound to one.
+Rewritten after phases 1–3 shipped and the design was used in anger.
+The first version of this section chose *hybrid inheritance* (a new
+tab inherits the current tab's project; any tab can be re-pointed) and
+rejected *window = project* because it "forbids two projects side by
+side in one window". That objection turned out to rest on an
+assumption: that side by side meant *one* window. Two tiled windows
+are side by side too, and Haiku makes that trivial. Once that is
+allowed, the simpler model wins on every other axis.
 
-### 12.1 The rule: hybrid inheritance
+### 12.1 The rule: one window, one project
 
-A new tab inherits the current tab's project; any tab can be re-pointed
-afterwards.
+A `ChatWindow` **is** a project. Every tab in it belongs to that
+project. A new window is a new project. The title bar reads
+`Claude: <project leaf>`.
 
-Considered and rejected:
+Considered and now rejected:
 
-- **Window = project, tabs = conversations in it** (the VS Code model).
-  Simpler, and the title bar answers "which project am I in", but it
-  forbids the thing that motivated this: two projects open side by side
-  in one window.
-- **Every tab independently chosen at creation.** Maximum flexibility,
-  but it makes the common case (several conversations about one project)
-  needlessly laborious.
+- **Hybrid inheritance** (the previous choice). Gave the window-as-
+  project *feel* by default without enforcing it. In practice the
+  enforcement is the feature: it is what lets the title, the sidebar,
+  the session filter and the team all be per-window without ever
+  asking "which project is this tab on?".
+- **Every tab independently chosen.** Maximum flexibility, laborious
+  for the common case.
 
-The hybrid gives the window-as-project feel by default without enforcing
-it. A window naturally ends up single-project unless you deliberately
-mix.
+What this deletes: all of the old §12.4 — project name in tab labels
+when a window is mixed, the deterministic accent hue per project, the
+colour-vision constraints around it. None of it has a purpose once a
+window cannot be mixed. (The accent-colour channel has since been
+reused for something that *is* per-tab: the person's face, §13.)
 
-Nothing in the engine blocks this: after phase 2 the sandbox root,
-todos, plan mode and cancellation are all per-`ChatSession`, and each
-tab owns one. Two tabs on different projects already execute correctly
-in parallel, including concurrent turns. What is missing is §4.1, plus
-UI.
+The one back door to keep shut: a tab's own working directory
+(`session_dir`, tier 1 of `ResolveWorkingDir`) must stay — launch-scoped
+`-w`, Genio's `--project-dir`, and restored `.session` files depend on
+it — but it must not be *user-settable per tab* in a way that reopens
+mixed windows. Today it is hidden in Settings ▸ This session, which is
+the right amount of hidden.
 
 ### 12.2 What a project is
 
-Minimally a **name** and a **root directory**. Later, optionally: a
-default model, a system prompt, its own skills/agents directories
-(§4.1 makes these follow the root automatically).
+A **root directory**, from which everything else follows:
 
-Persistence: sessions gain a `claude:project` BFS attribute, indexed, so
-the session browser can filter by project with an O(1) query. This is
-the kind of thing BFS is genuinely good at and costs almost nothing.
+- `CLAUDE.md` at the root is the project memory (§4.1, done).
+- `.claude/agents/*.md` at the root is the project's team (§13).
+- `claude:default_model`, a BFS attribute **on the root directory**, is
+  the default model for new conversations in the project. Tier 2 of
+  `config::ResolveModel`. Stored on the directory rather than in prefs
+  so it follows the directory, needs no prefs migration, and stays out
+  of the repository — a model preference is the user's, not the
+  project's.
+- Sessions carry `claude:project` (indexed) = the root path. The
+  sidebar filters on it. Sessions from before the attribute existed
+  have none and show in every window until first saved under one — a
+  self-migrating scheme that needed no one-off step.
 
-### 12.3 Working-directory precedence
+Set via **File ▸ Project Directory…** (which relabels itself with the
+leaf) and, for the default model, **Settings ▸ This project**.
 
-Already implemented, in exactly one place — `config::ResolveWorkingDir`:
+### 12.3 Precedence, in exactly one place each
 
-1. the session's own directory (Settings, a restored `.session`, or
-   launch-scoped `-w` / `CLAUDE_WORKING_DIR` / Genio's `working_dir`)
-2. the app-wide default project directory
-3. empty → process cwd (what the CLI wants; it `chdir()`s at startup)
+Two functions, same discipline, same reason: resolving these in two
+places is how the model gets told one thing while the tools do another.
 
-`ChatSession::EffectiveWorkingDir()` is the single source of truth and
-feeds **both** `config::ComposeSystem` and `tools::Context` from one
-call. Resolving them separately is how the model gets told one directory
-while its tools use another; test S14 pins it.
+`config::ResolveWorkingDir(session_dir, project_dir)`: session's own,
+else project, else empty (→ process cwd, what the CLI wants).
 
-The session *name* deliberately plays no part. Deriving a directory from
-it would mean renaming a conversation moved its sandbox, and a directory
-per conversation is the wrong default when tabs on one project is the
-common case.
+`config::ResolveModel(role_model, project_default, config_model,
+last_used)`: role's `model:`, else project default, else a config model
+that differs from `kDefaultModel` (a pin), else last used, else
+default. A session restored from a `.session` file does not come
+through here at all — its stored model wins outright.
 
-NOTE: the current `File ▸ Project Directory…` is an app-wide *default
-for new tabs*, not "the current project". Once projects are entities the
-label should say so.
+**Seed, don't override.** `ResolveModel` decides where a window's
+*first* conversation starts and where a role-less new tab lands. A tab
+opened beside another inherits that tab's model. Switching one tab to a
+different model and opening another keeps the inheritance; it is the
+behaviour people notice and like.
 
-### 12.4 Telling tabs apart
+### 12.4 The sidebar: a project tree
 
-Two channels, deliberately redundant:
+The session browser is a `ProjectTreeView` (`BOutlineListView`) docked
+left in a `BSplitView`, in the shape of Genio's project tree. It
+replaced the floating `SessionWindow`, which had replaced a docked
+sidebar because of "a leftover splitter gutter and grey strip" — a
+styling defect, not an argument. Collapsing the split item and zeroing
+the splitter while collapsed leaves no gutter.
 
-- **Text (authoritative).** Project name in the tab label when the
-  window holds more than one project; always in the tooltip. The window
-  title shows the project when all tabs agree, which covers the common
-  single-project case with no tab chrome at all.
-- **Colour (fast).** A thin accent stripe or dot — not a full tint,
-  which would fight the active/inactive tab shading and the user's
-  theme. Hue derived deterministically from the project root path, with
-  saturation and lightness taken from the theme, so a project looks the
-  same on every launch with zero configuration and cannot clash. Manual
-  override later if wanted.
+```
+▾ haiku-claude-cli               ← the project
+  ▾ Team                         ← §13
+    ▾ ▌Developer                 ← role; stripe = its colour
+        ◉ Anna Lindqvist · tab strip fix (14)   ← person; bold = open
+  ▾ Unassigned                   ← sessions with no role, by date
+    ▾ Today
+    ▸ Earlier
+  ▸ Files                        ← planned; the root exists for it
+```
 
-Colour must never be the *only* signal (~8% of men have some colour
-vision deficiency), and must not also encode turn status — the spinner
-strip and token bar already do that, and a channel that means two things
-means nothing.
+Rules: double-click a conversation opens it in a tab — an existing tab
+comes forward, a pristine front tab is reused, otherwise a new tab; it
+never overwrites the front conversation. Double-click a role adds a
+person. Headings toggle on click and are never selected. Bold marks
+sessions open in a tab; the selection follows the front tab only when
+the front actually changes, so it cannot stomp a multi-selection built
+for Delete. Cmd-B collapses. Width and visibility persist.
 
-Draw the accent whenever a tab has a project, but only add the project
-name to the label when the window is mixed. An accent that appeared only
-in mixed windows would make every tab reflow the moment one was dragged
-in.
+Outline levels leave level 1 free beside Team for **Files**: the
+project directory, lazily expanded, double-click opening in Genio via
+the existing round-trip, drag-to-input inserting a path. Not built.
 
-**No new vendored patch is needed.** `GTab` already exposes virtual
-`DrawTab`/`DrawBackground`/`DrawContents`/`DrawLabel`, and `GTabView`
-has a virtual `CreateTabView` factory, so `ClaudeTabView` returns a
-`ProjectTab` subclass. Both `CreateTabView` overloads (label and clone)
-must be overridden, or a dragged tab is recreated as a plain `GTab` and
-silently loses its accent.
+### 12.5 Open questions
 
-### 12.5 Sequencing
+- **Prefs are still one window.** `gui_prefs.msg` holds one frame, one
+  `project_dir`, one `open_tab` list. Multi-window restore needs a list
+  of window records. This supersedes §9.4 and is the largest piece of
+  the projects work left.
+- **`File ▸ New Session` spawns a window on the same project.** It
+  should be *New Window*, opening with no project and prompting; later
+  *Open Project…* and a recent-projects list.
+- **Cross-window drag (§7.2)** now means moving a conversation to
+  another project: re-point its working directory and let the next save
+  re-file it. Decided; not built.
+- **Split panes within a project window** (Genio-style) — additive,
+  later.
 
-Projects come *after* tabs, not before:
 
-1. **Phase 3** — `Cmd-T`, with a new tab inheriting the current tab's
-   directory. That is the hybrid's default behaviour and gives
-   "several tabs, one project" on its own.
-2. **Phase 2.5 / §4.1** — project context off the cwd. This is what
-   makes multi-project *correct* rather than merely plausible.
-3. **Projects as entities** — name, picker, `claude:project` attribute,
-   session-browser filtering, tab accents.
+## 13. Team — roles, people, delegation
 
-Each step ships something usable, and none is wasted if the model
-changes again.
+Added after §12. The tree started as "the project's conversations
+grouped by date" and became a team, because that is a better mental
+model for what the conversations are *for*.
+
+### 13.1 A role is an agent
+
+A role is the **job**: architect, developer, QA. It is exactly an agent
+definition (`agents.h`) — the Claude Code subagent file format, so
+nothing new was invented and every role is also reachable through the
+`Task` tool. Loaded from the user library (`<ConfigDir>/agents`) and
+the project (`<root>/.claude/agents`, now resolved from the window's
+root, not the cwd — the same defect §4.1 found for `CLAUDE.md`).
+
+Fields, all in frontmatter: `name` (the id and filename), `title` (the
+job, shown in the tree), `description`, `model`, `color`, `tools`; the
+body is the persona. `title` is the one addition to the format; the CLI
+ignores it. `agents` gained `Save`/`Delete` for the Role dialog; it was
+read-only.
+
+**The tools allow-list is enforced**, and this is what makes a role a
+role rather than a request: `tools::Context::allowedTools` is set per
+turn from the role, `Definitions()` omits everything else so the model
+is never offered a tool it cannot have, and `Run()` refuses a call for
+one if it arrives anyway. A QA person cannot `Edit` by construction.
+(It was not enforced before — not even for subagents.)
+
+### 13.2 A person is a long-lived conversation
+
+A person is a **session held in a role**, with a name and a face. Their
+memory is their transcript: "talk to Anna again" is reopening her. Many
+people per role is many parallel long-lived conversations. This
+dissolved the role-memory question (`ROLE.md` and friends) that the
+first design was heading for — a person *is* the memory.
+
+- Created by double-clicking a role: a tab, a generated name (`namegen`,
+  plain data tables), saved at once so the person exists in the tree
+  and survives relaunch *before* their first turn. That last point
+  produced a real bug: `LoadSession` rejected an empty transcript as
+  unreadable, so opening a person before their first turn silently did
+  nothing and their first turn saved to a new, nameless file.
+- `claude:role` and `claude:person`, indexed attributes plus envelope
+  fields. Unlike `claude:project`, an empty role/person is *written*
+  (attribute removed), so unassigning takes effect on the next save.
+- The role's prompt is applied at request time, prepended to the
+  session's own system prompt (the shape `api.cpp` uses for subagents),
+  behind an identity line — *Your name is Anna Lindqvist. You are the
+  Developer on this project's team. Answer as yourself.* Editing the
+  role file reaches every person in it on their next turn. A role whose
+  file has gone degrades to the plain prompt.
+- Labelled as themselves everywhere: tab label, tab face, tree row
+  (`name · topic (turns)`), transcript reply label.
+
+**Faces.** Initials on a disc in the role colour by default, nothing
+stored. *Choose picture…* offers a pool of procedurally drawn faces (48,
+features hashed from the index, rendered at 4× and scaled) plus images
+in `<ConfigDir>/avatars`, or a file. Stored as a `claude:avatar`
+attribute (`pool:N` / `file:path`, what the tree renders from, crisp at
+any size) and as the session file's own icon (`BNodeInfo`, so Tracker
+shows the face). The pool was tried as the creation default and set
+aside — initials for now.
+
+### 13.3 Delegation: `Ask`
+
+One person can put a request to another. The target runs a turn **in
+their own session** — their persona, model, sandbox, allow-list — and
+the reply comes back as the tool's result. This is what makes the team
+a team: `Task` could spawn an anonymous colleague of a role; `Ask`
+reaches Anna, who remembers.
+
+Mechanism: the core knows a seam, `tools::SetTeamHooks(roster, ask)`;
+only the GUI installs it, so the CLI never offers `Ask`. The handler
+runs `ChatSession::RunDelegatedTurn` **on the asker's worker thread**.
+A `DelegateSink` passes permission prompts, choices and tool status to
+the target's tab (the user answers *for* the colleague and sees what
+they do) but not the text stream — the finished exchange is rendered
+afterwards via `MSG_REMOTE_APPEND`, marked 🤝 with the asker's name.
+`MSG_REMOTE_APPEND` is handled by the *tab* now, so it lands in the
+target's tab rather than the front one (this also corrected the
+Telegram path).
+
+Guards: a busy target refuses (own turn or another delegation —
+`IsBusy()` covers both, so the user cannot start a turn on top); no
+asking yourself; depth ≤ 3; cycle detection along a thread-local chain.
+`Ask` is not read-only, so it goes through the permission prompt, whose
+preview shows who and what before a colleague spends tokens. The
+asker's cancel flag stays installed: Stop in the asker's tab stops the
+colleague too.
+
+**The roster is everyone in the tree for the asker's project**, not
+only open tabs — on-disk people are found via the session store, and a
+colleague who is not live is opened on demand (tab created *behind* the
+current one) and waited for. The first version used live sessions only,
+and a lead planned against whoever happened to be open.
+
+A lead is just a role: persona *plan, delegate with Ask, integrate,
+report*, `tools: Ask, Read, Grep, Glob, TodoWrite, TodoRead` so it
+cannot implement by construction, and told to plan from the roster in
+the tool description rather than a fixed org chart.
+
+### 13.4 Hazards and what is next
+
+- **Permission prompts in background tabs (§9.1).** A delegated turn
+  blocked on a prompt in a tab you are not looking at reads as a hang.
+  Needs a tab flash or a tree marker: "waiting on you". Small; will
+  bite.
+- **The agent registry is process-wide (phase 2.5b).** Two project
+  windows with different `.claude/agents/` each see whichever loaded
+  last. Each refresh reloads for its window, so the front window is
+  usually right — but `Ask` in one window can reach the other's roles.
+  Becomes necessary, not nice, the moment two projects are open.
+- **The board** — level-2 orchestration. What synchronous `Ask` cannot
+  do: work that outlives a turn, runs in parallel, or waits for the
+  user. Tasks as files under `<root>/.claude/board/` with
+  `claude:assignee` / `claude:status` / `claude:from` attributes (a
+  board is project state, so it lives in the repo, unlike a face); a
+  **Board** branch in the tree by status; `Assign` as the non-blocking
+  sibling of `Ask`; a task runs as a delegated turn when the user
+  presses **Run** (user-gated by default; a per-person *autonomous*
+  switch later); the result becomes the task's Done note and is told
+  to the requester on their next turn rather than blocking them.
+- Cost visibility per delegated turn in the asker's transcript.
+- A meeting tab (one message, every person in a role answers). Later.
+
+### 13.5 Test cases worth writing down (adds to §10)
+
+- T1 A person with zero turns can be opened from the tree and restored
+  on launch, and their first turn saves to *their* file.
+- T2 A role with `tools: Read` cannot `Edit`; the tool is absent from
+  the request and refused if called.
+- T3 `Ask` to a colleague whose tab is closed opens the tab behind the
+  current one and completes.
+- T4 `Ask` refuses: self, depth 4, a cycle, a busy target.
+- T5 The 🤝 exchange lands in the target's tab when it is not in front.
+- T6 Deleting a role moves its people to Unassigned with name, face and
+  transcript intact.
