@@ -42,6 +42,8 @@
 #include "md_renderer.h"
 #include "tool_bar.h"
 
+namespace session { struct SessionInfo; }
+
 class BFilePanel;
 class BSplitView;
 class ProjectTreeView;
@@ -219,6 +221,11 @@ private:
 	void _RefreshSessionList();         // rebuild the tree from session::List()
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
 	void _NewSessionInRole(const std::string& role); // tree: new person in a role
+	// Is `name` already a person in this project (other than the session at
+	// `exceptPath`)? Fills *holder with that session if so. Names route
+	// Ask/Assign (FindByPersonOrRole), so they must be unique per project.
+	bool _PersonNameTaken(const std::string& name, const std::string& exceptPath,
+	                      session::SessionInfo* holder = nullptr) const;
 	void _OpenSessionInTab(const std::string& path, bool bringToFront); // reuse/new tab
 	// Board (chat_window_sessions.cpp): tasks are files under
 	// <project>/.claude/board; running one is a delegated turn in the

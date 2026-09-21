@@ -10,6 +10,7 @@
 #include "chat_window.h"
 
 #include <atomic>
+#include <cctype>
 #include <set>
 #include <thread>
 #include <string>
@@ -114,6 +115,55 @@ void ChatWindow::_SyncTreeOpenState()
 // People
 // ---------------------------------------------------------------------------
 
+// A person's name is how Ask/Assign reach them (FindByPersonOrRole matches
+// case-insensitively, first hit wins), so two people in one project must
+// never share one. This is the single check both creation and rename go
+// through. "This project" is the same set the tree shows: sessions filed
+// under this root, plus legacy ones filed under none.
+bool ChatWindow::_PersonNameTaken(const std::string& name,
+                                  const std::string& exceptPath,
+                                  session::SessionInfo* holder) const
+{
+	auto lower = [](std::string s) {
+		for (char& c : s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	};
+	const std::string want = lower(name);
+	if (want.empty()) return false;
+
+	// Open tabs first: a person made a moment ago has a name but no file
+	// yet (nothing is saved until their first turn), and open sessions are
+	// what FindByPersonOrRole tries first anyway.
+	for (ChatSession* s : ChatSession::AllLive()) {
+		if (s->Person().empty()) continue;
+		if (!exceptPath.empty() && s->SessionPath() == exceptPath) continue;
+		if (!fProjectDir.empty() && !s->ProjectDir().empty()
+		    && s->ProjectDir() != fProjectDir)
+			continue;
+		if (lower(s->Person()) == want) {
+			if (holder) {
+				*holder = session::SessionInfo();
+				holder->path = s->SessionPath();
+				holder->person = s->Person();
+				holder->role = s->Role();
+			}
+			return true;
+		}
+	}
+	for (const session::SessionInfo& s : session::List()) {
+		if (s.person.empty() || s.path == exceptPath) continue;
+		if (!fProjectDir.empty() && !s.project.empty()
+		    && s.project != fProjectDir)
+			continue;
+		if (lower(s.person) == want) {
+			if (holder) *holder = s;
+			return true;
+		}
+	}
+	return false;
+}
+
 // Double-click on a role in the tree (or its "New person"). A person is a
 // long-lived conversation held in a role, with a name: open a new tab the
 // usual way — inheriting the front tab's settings — bind it to the role,
@@ -124,11 +174,28 @@ void ChatWindow::_SyncTreeOpenState()
 // statement than "same as the tab I was looking at".
 void ChatWindow::_NewSessionInRole(const std::string& role)
 {
+	// Draw until the name is free in this project. The pool is ~1700
+	// names, so a handful of draws is plenty until a project has hundreds
+	// of people; past that, number the name rather than spin.
+	std::string name;
+	for (int attempt = 0; attempt < 32; ++attempt) {
+		name = namegen::Generate();
+		if (!_PersonNameTaken(name, std::string())) break;
+		name.clear();
+	}
+	if (name.empty()) {
+		const std::string base = namegen::Generate();
+		for (int n = 2; ; ++n) {
+			name = base + " " + std::to_string(n);
+			if (!_PersonNameTaken(name, std::string())) break;
+		}
+	}
+
 	_NewTab();
 	ChatSession* session = _Session();
 	if (session == nullptr) return;
 	session->SetRole(role);
-	session->SetPerson(namegen::Generate());
+	session->SetPerson(name);
 
 	if (const agents::Agent* agent = agents::Find(role)) {
 		if (!agent->model.empty()) {
@@ -175,6 +242,25 @@ void ChatWindow::_RenamePerson()
 	while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
 		name.pop_back();
 	if (name.empty() || name == current) return;
+
+	// Refuse, don't warn: a duplicate would silently reroute Ask/Assign to
+	// whichever of the two happens to be found first. Renaming a person's
+	// own name (a case change, say) is fine — the check skips their file.
+	session::SessionInfo holder;
+	if (_PersonNameTaken(name, path, &holder)) {
+		std::string who = "\"" + holder.person + "\"";
+		if (!holder.role.empty()) {
+			const agents::Agent* a = agents::Find(holder.role);
+			who += " (" + ((a && !a->title.empty()) ? a->title : holder.role) + ")";
+		}
+		BAlert* a = new BAlert("Rename Person",
+			("There is already a " + who + " on this team. "
+			 "Names route requests to people, so each must be unique — "
+			 "pick another.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
+	}
 
 	if (session::SetPerson(path, name)) {
 		if (openTab != nullptr && openTab->Session() != nullptr) {
