@@ -189,6 +189,15 @@ RegistryPtr Load(const std::string& userDir, const std::string& projectDir) {
 	{
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_byProject[projectDir] = snapshot;
+		// Also the process default. Load() has always meant "these are
+		// the agents now", and a version that cached a snapshot while
+		// leaving Find() empty was a trap: every caller that did not
+		// know to install it saw nothing, with no error. The GUI does
+		// not depend on this — each window holds its own snapshot and
+		// each turn installs its session's — so the default is purely
+		// the fallback for threads that install nothing, which is the
+		// CLI throughout.
+		g_default = snapshot;
 	}
 	return snapshot;
 }

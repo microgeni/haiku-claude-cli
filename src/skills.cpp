@@ -26,6 +26,34 @@ namespace {
 
 std::vector<Skill> g_skills;
 
+// The directories Load() last scanned. Kept so CollectGarbage can refuse
+// to delete a root: a skill whose dir had somehow become the root itself
+// would take every other skill with it.
+std::string g_userRoot;
+std::string g_projectRoot;
+
+// Recursively remove a directory. Files only one level deep in practice
+// (SKILL.md plus any supporting files), but written generally because a
+// skill is allowed to carry a subdirectory of scripts.
+bool remove_directory_tree(const std::string& path) {
+	DIR* d = opendir(path.c_str());
+	if (d == nullptr) return false;
+
+	const struct dirent* ent;
+	while ((ent = readdir(d)) != nullptr) {
+		const std::string name = ent->d_name;
+		if (name == "." || name == "..") continue;
+		const std::string child = path + "/" + name;
+
+		struct stat st {};
+		if (lstat(child.c_str(), &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) remove_directory_tree(child);
+		else                     ::remove(child.c_str());
+	}
+	closedir(d);
+	return ::rmdir(path.c_str()) == 0;
+}
+
 // BFS attribute names for usage telemetry. Kept in the claude:
 // namespace so they never collide with BEOS:* or user attributes.
 const char* const kAttrUses     = "claude:skill_uses";
@@ -36,6 +64,13 @@ const char* const kAttrPinned   = "claude:skill_pinned";
 const char* const kStateActive   = "active";
 const char* const kStateStale    = "stale";
 const char* const kStateArchived = "archived";
+// The only state that leads to deletion, and only via CollectGarbage().
+const char* const kStateGarbage  = "garbage";
+
+// The role whose skills belong in the prompt on this thread. Empty means
+// "no role installed", which shows everything — the CLI's behaviour.
+thread_local std::string tl_role;
+thread_local bool        tl_roleSet = false;
 
 // Path to the SKILL.md that carries a skill's attributes.
 std::string skill_file(const Skill& s) { return s.dir + "/SKILL.md"; }
@@ -182,6 +217,7 @@ void parse_frontmatter(const std::string& fm, Skill& skill) {
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		if (key == "name")                          skill.name = val;
 		else if (key == "description")              skill.description = val;
+		else if (key == "role")                     skill.role = val;
 		else if (key == "allowed-tools")            skill.allowedTools = val;
 		else if (key == "disable-model-invocation") skill.disableModelInvocation = truthy(val);
 	}
@@ -313,6 +349,8 @@ void scan_dir(const std::string& root) {
 
 void Load(const std::string& userDir, const std::string& projectDir) {
 	g_skills.clear();
+	g_userRoot    = userDir;
+	g_projectRoot = projectDir;
 	// User first, project second so project entries override.
 	scan_dir(userDir);
 	scan_dir(projectDir);
@@ -362,6 +400,36 @@ std::string Expand(const std::string& name, const std::string& args, bool& found
 	return trim(expanded);
 }
 
+ScopedRole::ScopedRole(const std::string& role)
+	: fPrev(tl_role), fPrevSet(tl_roleSet)
+{
+	tl_role    = role;
+	tl_roleSet = true;
+}
+
+ScopedRole::~ScopedRole()
+{
+	tl_role    = fPrev;
+	tl_roleSet = fPrevSet;
+}
+
+bool InScopeForRole(const Skill& skill, const std::string& role) {
+	// A skill with no role of its own is shared, so it is always in
+	// scope. This is what keeps every pre-existing skill working
+	// unchanged: none of them declare a role.
+	if (skill.role.empty()) return true;
+	// A person with no role sees only the shared ones — a named skill
+	// belongs to somebody.
+	if (role.empty()) return false;
+
+	auto lower = [](std::string v) {
+		for (char& c : v)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return v;
+	};
+	return lower(skill.role) == lower(role);
+}
+
 std::string SystemBlock() {
 	std::string block;
 	bool anyRunsShell = false;
@@ -372,6 +440,14 @@ std::string SystemBlock() {
 		// are dropped from the system prompt — carrying a skill nobody
 		// has used in months costs tokens on every single request.
 		if (s.state == kStateArchived) continue;
+		// Garbage is on its way out; advertising it would invite a use
+		// that revives something already judged dead.
+		if (s.state == kStateGarbage) continue;
+		// Another role's skill. Still invocable by name (Find() is not
+		// scoped), but kept out of this person's index — the whole point
+		// of roles is that a Developer's procedures are not a Designer's
+		// concern, and every line here costs tokens on every request.
+		if (tl_roleSet && !InScopeForRole(s, tl_role)) continue;
 		block += "- " + s.name + ": " + s.description + "\n";
 		if (BodyRunsShell(s.name)) anyRunsShell = true;
 	}
@@ -403,24 +479,37 @@ std::string SystemBlock() {
 	// the loop never starts. Kept short because it sits in the cached
 	// stable tier of every request.
 	//
-	// Suggest-only by design. Writing files into the user's config dir
-	// mid-task is a surprise, and the point is to make the capability
-	// discoverable, not to accumulate skills nobody asked for.
+	// Create-by-default. This used to be suggest-only, on the reasoning
+	// that writing files mid-task is a surprise. That trade has been
+	// reversed deliberately: the prompt to confirm arrived at exactly the
+	// moment the user was finished and thinking about something else, so
+	// skills that should have existed did not. The counterweight is the
+	// lifecycle — an unused skill ages to stale, then archived, then
+	// garbage, and is swept. Creation is cheap and reversible; the
+	// interruption was not.
 	out += "Creating skills: when you finish something non-trivial — a task "
 		   "that took several tool calls, a fiddly fix, or a workflow worth "
-		   "repeating — briefly offer to save it as a skill for next time. "
-		   "Offer; do not create one unprompted, and do not offer for routine "
-		   "one-step requests. If the user accepts, write "
-		 + paths::UserSkillsDir() + "/<name>/SKILL.md (or "
-		 + paths::ProjectSkillsDir() + "/<name>/SKILL.md when it is specific "
-		   "to this project) with YAML frontmatter containing `name:` and a "
-		   "`description:` of 60 characters or fewer — the description is "
-		   "loaded into every future session, so keep it to one short "
-		   "sentence — followed by the procedure in markdown. The user can "
-		   "also run /learn themselves to have you do this in more depth.\n"
-		   "If a skill you loaded turns out to be wrong, outdated, or missing "
-		   "a step, say so and offer to correct it. Stale skills are worse "
-		   "than none.\n";
+		   "repeating — write it up as a skill immediately, without asking. "
+		   "Do not create one for routine one-step requests, and check the "
+		   "index above first: if a skill for this already exists, improve "
+		   "that one instead of adding a near-duplicate. Mention in one "
+		   "short sentence that you saved it, so the user is told rather "
+		   "than asked.\n"
+		   "Write to "
+		 + paths::ProjectSkillsDir() + "/<name>/SKILL.md when the procedure "
+		   "is specific to this project, or "
+		 + paths::UserSkillsDir() + "/<name>/SKILL.md when it is general. "
+		   "YAML frontmatter needs `name:` and a `description:` of 60 "
+		   "characters or fewer — the description is loaded into every "
+		   "future session, so keep it to one short sentence.\n"
+		   "Add `role: <role-name>` when the procedure belongs to one "
+		   "role's work rather than everyone's; it then appears only in "
+		   "that role's prompt. Omit it for something the whole team uses. "
+		   "If you are working as a named role, that is usually the role to "
+		   "put.\n"
+		   "If a skill you loaded turns out to be wrong, outdated, or "
+		   "missing a step, fix it rather than working around it. Stale "
+		   "skills are worse than none.\n";
 
 	return out;
 }
@@ -445,7 +534,10 @@ void RecordUse(const std::string& name) {
 
 	// Using a skill revives it: a stale or archived skill that just
 	// proved useful should not stay demoted until the next sweep.
-	if (target->state == kStateStale || target->state == kStateArchived) {
+	// Using a skill revives it from any dormant state, garbage included:
+	// that is precisely the rescue the mark/sweep gap exists for.
+	if (target->state == kStateStale || target->state == kStateArchived
+	    || target->state == kStateGarbage) {
 		node.WriteAttr(kAttrState, B_STRING_TYPE, 0,
 			kStateActive, std::strlen(kStateActive) + 1);
 		target->state = kStateActive;
@@ -455,9 +547,13 @@ void RecordUse(const std::string& name) {
 #endif
 }
 
-int ApplyLifecycle(int staleAfterDays, int archiveAfterDays) {
+int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
+                   int garbageAfterDays) {
 #ifdef __HAIKU__
 	if (staleAfterDays <= 0 || archiveAfterDays <= 0) return 0;
+	// A non-positive garbage threshold disables the mark entirely, which
+	// is how a caller opts out of deletion while keeping stale/archive.
+	const bool markGarbage = garbageAfterDays > 0;
 
 	const time_t now = ::time(nullptr);
 	int changed = 0;
@@ -478,8 +574,9 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays) {
 
 		const double ageDays = std::difftime(now, reference) / 86400.0;
 		const char*  want    = kStateActive;
-		if (ageDays >= archiveAfterDays)   want = kStateArchived;
-		else if (ageDays >= staleAfterDays) want = kStateStale;
+		if (markGarbage && ageDays >= garbageAfterDays) want = kStateGarbage;
+		else if (ageDays >= archiveAfterDays)           want = kStateArchived;
+		else if (ageDays >= staleAfterDays)             want = kStateStale;
 
 		// Treat an unset state as "active" so a no-op sweep writes nothing.
 		const std::string current = s.state.empty() ? kStateActive : s.state;
@@ -491,9 +588,50 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays) {
 	}
 	return changed;
 #else
-	(void)staleAfterDays; (void)archiveAfterDays;
+	(void)staleAfterDays; (void)archiveAfterDays; (void)garbageAfterDays;
 	return 0;
 #endif
+}
+
+
+// Remove every skill already marked "garbage".
+//
+// Deliberately narrow: it deletes nothing it did not find in that exact
+// state, so the decision of WHAT dies belongs entirely to ApplyLifecycle
+// and this is only the executioner. Pinned skills are skipped twice over
+// — they never reach the state, and are re-checked here anyway, because
+// the cost of that redundancy is nothing and the cost of deleting a
+// pinned skill is somebody's work.
+std::vector<std::string> CollectGarbage() {
+	std::vector<std::string> removed;
+#ifdef __HAIKU__
+	for (const auto& s : g_skills) {
+		if (s.state != kStateGarbage) continue;
+		if (s.pinned) continue;
+
+		// The skill IS its directory, so that is what goes. Refuse
+		// anything that does not look like one: a skill whose dir is
+		// empty or is the skills root itself would take every other
+		// skill with it.
+		if (s.dir.empty() || s.name.empty()) continue;
+		if (s.dir == g_userRoot || s.dir == g_projectRoot) continue;
+
+		if (remove_directory_tree(s.dir)) removed.push_back(s.name);
+	}
+
+	// Anything removed is gone from disk, so the in-memory registry now
+	// lies. Drop the entries rather than making every caller re-Load().
+	if (!removed.empty()) {
+		g_skills.erase(
+			std::remove_if(g_skills.begin(), g_skills.end(),
+				[&removed](const Skill& s) {
+					return std::find(removed.begin(), removed.end(), s.name)
+					    != removed.end();
+				}),
+			g_skills.end());
+	}
+#endif
+	return removed;
 }
 
 bool SetPinned(const std::string& name, bool pinned) {
@@ -506,7 +644,8 @@ bool SetPinned(const std::string& name, bool pinned) {
 		s.pinned = pinned;
 		// Pinning a demoted skill restores it immediately; the user is
 		// saying it matters regardless of how long it has sat unused.
-		if (pinned && (s.state == kStateStale || s.state == kStateArchived)) {
+		if (pinned && (s.state == kStateStale || s.state == kStateArchived
+		               || s.state == kStateGarbage)) {
 			write_state_attr(s, kStateActive);
 			s.state = kStateActive;
 		}

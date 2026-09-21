@@ -23,6 +23,7 @@
 #include "learn.h"
 #include "paths.h"
 #include "session_store.h"
+#include "skills.h"
 #include "tee_sink.h"
 #include "telegram.h"
 #include "tools.h"
@@ -405,6 +406,10 @@ ChatSession::_Spawn()
 		// SystemBlock(). Without it they would fall back to the process
 		// default and could see another project's team.
 		agents::ScopedRegistry agentScope(Agents());
+		// Scope the skills index to this person's role, so a Developer's
+		// procedures do not clutter a Designer's prompt. Shared skills (no
+		// role of their own) stay visible to everyone.
+		skills::ScopedRole skillScope(fRole);
 		// Plan mode gates which tools are even advertised to the model, so
 		// it must be this session's value on the worker too.
 		api::ScopedPlanMode planScope(planMode);

@@ -300,6 +300,12 @@ public:
 		commands::Load(paths::ConfigDir() + "/commands");
 		skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
 		skills::EnsureUsageIndexes();
+		// Sweep BEFORE marking, never after: a skill marked garbage by this
+		// run is then only removed by a LATER one. That gap is the window in
+		// which using the skill revives it, and it means nothing can be
+		// created, marked and deleted without the user ever seeing it.
+		for (const std::string& gone : skills::CollectGarbage())
+			config::LogLine("skills: collected garbage skill '" + gone + "'");
 		skills::ApplyLifecycle();
 		// The process default covers threads that never install their own
 		// registry. Each ChatWindow installs its project's on its own

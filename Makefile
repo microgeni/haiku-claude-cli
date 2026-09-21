@@ -665,6 +665,16 @@ $(UNIT_BUILDDIR)/tab_move_test: tests/unit/tab_move_test.cpp \
 	    tests/unit/tab_move_test.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/tab_move_test
+
+# Role-scoped skills and the garbage lifecycle. Uses real files and real
+# BFS attributes: the lifecycle IS the attributes, so a mock would test
+# nothing that matters.
+$(UNIT_BUILDDIR)/skills_role_test: tests/unit/skills_role_test.cpp \
+        src/skills.cpp src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/skills_role_test.cpp src/skills.cpp src/paths.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/skills_role_test
 endif
 
 test-unit: $(UNIT_BINS)

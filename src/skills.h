@@ -43,6 +43,12 @@ struct Skill {
 	std::string allowedTools;         // raw allowed-tools string, if any
 	bool        disableModelInvocation = false;
 
+	// The role this skill belongs to, from the `role:` frontmatter key.
+	// Empty means shared: every person sees it. A named role means only
+	// people in that role get it in their prompt — the same scoping roles
+	// already apply to tools (ChatSession::_AllowedTools).
+	std::string role;
+
 	// Usage telemetry, read from BFS attributes on SKILL.md (Haiku
 	// only; zero/default elsewhere). See the Usage section below.
 	int32_t     uses     = 0;         // claude:skill_uses
@@ -106,15 +112,23 @@ std::string SystemBlock();
 // Attributes written (all Haiku-only; no-ops elsewhere):
 //   claude:skill_uses     int32   total invocations
 //   claude:skill_lastused int64   unix seconds of the last invocation
-//   claude:skill_state    string  "active" | "stale" | "archived"
+//   claude:skill_state    string  "active" | "stale" | "archived" | "garbage"
 //   claude:skill_pinned   bool    true = exempt from auto-transitions
 //
 // Lifecycle mirrors the states above: a skill unused for longer than
-// the stale threshold becomes "stale"; one unused past the archive
-// threshold becomes "archived". Nothing is ever auto-deleted, and
-// pinned skills never transition. Archived skills stay on disk and
-// stay invocable by name — they are only dropped from the system
-// prompt, which is the thing that costs tokens on every request.
+// the stale threshold becomes "stale"; past the archive threshold,
+// "archived"; past the garbage threshold, "garbage". Pinned skills
+// never transition. Archived skills stay on disk and stay invocable by
+// name — they are only dropped from the system prompt, which is the
+// thing that costs tokens on every request.
+//
+// "garbage" is the one state that leads to deletion, and it is a MARK,
+// not the deletion itself: CollectGarbage() is a separate sweep. The
+// two run in the order sweep-then-mark, so a skill marked garbage in
+// one run is only removed by a LATER one. That gap is deliberate — it
+// is the window in which using the skill once revives it, and it means
+// no skill is ever created, marked and deleted without the user having
+// had a chance to see it.
 
 // Record one invocation of `name`: bump the counter, stamp the
 // timestamp, and clear any stale/archived state (using a skill
@@ -126,7 +140,38 @@ void RecordUse(const std::string& name);
 // their SKILL.md modification time, so a freshly written skill is not
 // immediately marked stale. Pinned skills are skipped. Returns the
 // number of skills whose state changed.
-int ApplyLifecycle(int staleAfterDays = 30, int archiveAfterDays = 90);
+int ApplyLifecycle(int staleAfterDays = 30, int archiveAfterDays = 90,
+                   int garbageAfterDays = 180);
+
+// Delete every skill currently marked "garbage", directory and all.
+// Pinned skills are never touched, and neither is anything in another
+// state — this sweeps only what a previous ApplyLifecycle marked.
+//
+// Returns the names removed, so the caller can log them: a skill
+// disappearing with no record would be indistinguishable from a bug.
+std::vector<std::string> CollectGarbage();
+
+// The role whose skills should appear in the system prompt on THIS
+// thread. Installed for the length of a turn, like api::ScopedCancelFlag
+// and agents::ScopedRegistry — which is how SystemBlock() can be
+// role-aware without every caller having to thread a role through.
+// With none installed, every skill is in scope (the CLI's behaviour,
+// unchanged).
+class ScopedRole {
+public:
+	explicit ScopedRole(const std::string& role);
+	~ScopedRole();
+	ScopedRole(const ScopedRole&)            = delete;
+	ScopedRole& operator=(const ScopedRole&) = delete;
+
+private:
+	std::string fPrev;
+	bool        fPrevSet = false;
+};
+
+// True when `skill` is in scope for `role` — i.e. the skill is shared
+// (no role of its own) or belongs to that role. Case-insensitive.
+bool InScopeForRole(const Skill& skill, const std::string& role);
 
 // Pin / unpin a skill (exempt it from automatic transitions).
 // Returns false when no such skill exists.

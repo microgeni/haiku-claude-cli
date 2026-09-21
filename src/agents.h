@@ -116,8 +116,9 @@ private:
 	RegistryPtr fPrev;
 };
 
-// The fallback for threads with nothing installed. The CLI sets this once
-// at startup and never thinks about registries again.
+// The fallback for threads with nothing installed. Load() already sets
+// it, so this is only needed to install a snapshot that did not come from
+// a scan.
 void SetProcessDefault(RegistryPtr registry);
 
 // Write an agent definition to <dir>/<name>.md (frontmatter + prompt

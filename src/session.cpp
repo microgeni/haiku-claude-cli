@@ -256,6 +256,12 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// then age skills that have gone unused. Both are cheap no-ops
 	// after the first run.
 	skills::EnsureUsageIndexes();
+	// Sweep BEFORE marking, never after: a skill marked garbage by this
+	// run is then only removed by a LATER one. That gap is the window in
+	// which using the skill revives it, and it means nothing can be
+	// created, marked and deleted without the user ever seeing it.
+	for (const std::string& gone : skills::CollectGarbage())
+		config::LogLine("skills: collected garbage skill '" + gone + "'");
 	skills::ApplyLifecycle();
 	agents::SetProcessDefault(
 		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir()));

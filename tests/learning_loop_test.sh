@@ -98,13 +98,23 @@ int main(int argc, char** argv) {
 	// means active — a no-op sweep deliberately writes nothing — so
 	// normalise it here to keep the assertion about behaviour, not
 	// about whether an attribute happens to exist.
-	skills::ApplyLifecycle(30, 90);
+	// Garbage mark disabled (0) so this exercises stale/archived only;
+	// the garbage transition is asserted by LL4b below.
+	skills::ApplyLifecycle(30, 90, 0);
 	const auto* oldS = skills::Find("old-skill");
 	const auto* freshS = skills::Find("fresh-skill");
 	auto norm = [](const std::string& s) {
 		return s.empty() ? std::string("active") : s;
 	};
 	std::cout << "OLD_STATE=" << (oldS ? norm(oldS->state) : "MISSING") << "\n";
+	{
+		// Same skills, now with the garbage threshold live.
+		skills::ApplyLifecycle(30, 90, 180);
+		const auto* oldG   = skills::Find("old-skill");
+		const auto* freshG = skills::Find("fresh-skill");
+		std::cout << "OLD_STATE_GC="   << (oldG ? norm(oldG->state) : "MISSING") << "\n";
+		std::cout << "FRESH_STATE_GC=" << (freshG ? norm(freshG->state) : "MISSING") << "\n";
+	}
 	std::cout << "FRESH_STATE=" << (freshS ? norm(freshS->state) : "MISSING") << "\n";
 
 	// Archived skills must not appear in the system prompt.
@@ -157,6 +167,13 @@ if [ "$IS_HAIKU" = "1" ]; then
 	step "LL4: unused skill archives, recently-used stays active"
 	[ "$(get OLD_STATE)" = "archived" ] && [ "$(get FRESH_STATE)" = "active" ] \
 		&& pass || fail "states wrong: old=$(get OLD_STATE) fresh=$(get FRESH_STATE)"
+
+	# The garbage state is the one that leads to deletion, so its
+	# threshold is asserted separately from stale/archived rather than
+	# folded into them.
+	step "LL4b: past the garbage threshold a skill is marked garbage"
+	[ "$(get OLD_STATE_GC)" = "garbage" ] && [ "$(get FRESH_STATE_GC)" = "active" ] \
+		&& pass || fail "garbage mark wrong: old=$(get OLD_STATE_GC) fresh=$(get FRESH_STATE_GC)"
 
 	step "LL5: archived skills leave the system prompt, active ones stay"
 	[ "$(get SYS_OMITS_ARCHIVED)" = "1" ] && [ "$(get SYS_HAS_FRESH)" = "1" ] \
@@ -451,9 +468,18 @@ int main(int argc, char** argv) {
 	std::cout << "BARE_HAS_GUIDANCE="
 		<< (bare.find("Creating skills:") != std::string::npos) << "\n";
 
-	// Suggest-only: the model must be told to offer, not to act alone.
-	std::cout << "IS_SUGGEST_ONLY="
-		<< (bare.find("do not create one unprompted") != std::string::npos) << "\n";
+	// Create-by-default: the model is told to write the skill rather
+	// than to ask first. The prompt-to-confirm arrived exactly when the
+	// user had moved on, so skills that should have existed did not.
+	std::cout << "IS_CREATE_BY_DEFAULT="
+		<< (bare.find("without asking") != std::string::npos) << "\n";
+	// The guardrails that make automatic creation safe: do not duplicate
+	// an existing skill, and tell the user what was saved.
+	std::cout << "HAS_DEDUPE_RULE="
+		<< (bare.find("near-duplicate") != std::string::npos) << "\n";
+	// Role scoping must be explained, or every skill lands shared.
+	std::cout << "HAS_ROLE_RULE="
+		<< (bare.find("role:") != std::string::npos) << "\n";
 	// Maintenance half of the loop.
 	std::cout << "HAS_MAINTENANCE="
 		<< (bare.find("wrong, outdated") != std::string::npos) << "\n";
@@ -490,8 +516,9 @@ step "LL36: guidance is present on a bare install (loop can bootstrap)"
 [ "$(gget BARE_NO_INDEX)" = "1" ] && [ "$(gget BARE_HAS_GUIDANCE)" = "1" ] \
 	&& pass || fail "a fresh install never learns that skills can be created"
 
-step "LL37: guidance is suggest-only and covers maintenance + the 60-char rule"
-[ "$(gget IS_SUGGEST_ONLY)" = "1" ] && [ "$(gget HAS_MAINTENANCE)" = "1" ] \
+step "LL37: guidance creates by default, with dedupe, roles, maintenance and the 60-char rule"
+[ "$(gget IS_CREATE_BY_DEFAULT)" = "1" ] && [ "$(gget HAS_DEDUPE_RULE)" = "1" ] \
+	&& [ "$(gget HAS_ROLE_RULE)" = "1" ] && [ "$(gget HAS_MAINTENANCE)" = "1" ] \
 	&& [ "$(gget HAS_60_RULE)" = "1" ] \
 	&& pass || fail "guidance is missing a constraint"
 
