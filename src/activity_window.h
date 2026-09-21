@@ -42,6 +42,7 @@ struct FeedEvent {
 	std::string body;        // request, or Done note
 	time_t      when    = 0;
 	bool        isReply = false;
+	bool        read    = false;   // claude:read_request / claude:read_reply
 };
 
 // One row. Draws the sender's face, "From → To", the time, and the
@@ -55,6 +56,10 @@ public:
 	void Update(BView* owner, const BFont* font) override;
 
 	const FeedEvent& Event() const { return fEvent; }
+
+	// Mark read in the item itself. The caller writes the attribute; this
+	// is the redraw half, so a click does not need a full rebuild.
+	void MarkRead() { fEvent.read = true; }
 
 private:
 	FeedEvent fEvent;
@@ -82,13 +87,17 @@ public:
 	bool QuitRequested() override;
 
 private:
-	void _ShowDetail(const EventItem* item);
+	void _ShowDetail(EventItem* item);
+	// Title carries the unread count, the way a chat client's does.
+	void _UpdateTitle();
 	const board_ui::Person* _PersonNamed(const std::string& name) const;
 
 	BMessenger  fTarget;
 	BListView*  fList   = nullptr;
 	BTextView*  fDetail = nullptr;
 	std::vector<board_ui::Person> fRoster;
+	std::string fProjectName;
+	int         fUnread = 0;
 };
 
 } // namespace activity_ui

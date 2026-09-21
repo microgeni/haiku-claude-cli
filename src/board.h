@@ -46,6 +46,10 @@ struct Task {
 	// bumps that, so it cannot order a history. 0 = not done (or done
 	// before this attribute existed; fall back to `modified`).
 	time_t      completed = 0;
+	// Read state, per message: a task carries two (the request and the
+	// reply) and they are read at different times. Absent = unread.
+	bool        readRequest = false;
+	bool        readReply   = false;
 };
 
 // <root>/.claude/board — created on first Post.
@@ -65,6 +69,10 @@ bool Read(const std::string& path, Task& out);
 // Transitions. Done takes the assignee's reply as the Done note.
 bool SetStatus(const std::string& path, Status status);
 bool SetDone(const std::string& path, const std::string& result);
+
+// Mark one of a task's two messages read or unread. `reply` picks which:
+// false = the request, true = the Done note.
+bool SetRead(const std::string& path, bool reply, bool read);
 bool Reassign(const std::string& path, const std::string& assignee);
 bool Delete(const std::string& path);
 

@@ -116,9 +116,10 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	const float face = gui::ScalePx(kFaceSize);
 
 	// The sender's face on the left, so the eye can follow one column
-	// down the feed to find a person.
-	BRect faceRect(frame.left + pad, frame.top + pad,
-	               frame.left + pad + face, frame.top + pad + face);
+	// down the feed to find a person. Inset past the unread gutter.
+	const float gutter = gui::ScalePx(11.0f);
+	BRect faceRect(frame.left + gutter, frame.top + pad,
+	               frame.left + gutter + face, frame.top + pad + face);
 	if (fFace != nullptr) {
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->DrawBitmap(fFace, fFace->Bounds(), faceRect,
@@ -134,6 +135,20 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	const rgb_color textColor = selected
 		? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
 		: ui_color(B_LIST_ITEM_TEXT_COLOR);
+	const bool unread = !fEvent.read;
+
+	// An unread marker in the left margin, the way a mail or chat client
+	// does it. Weight alone is hard to judge on a single row with nothing
+	// beside it to compare against; a dot is unambiguous.
+	if (unread) {
+		const float dot = gui::ScalePx(6.0f);
+		BRect mark(frame.left + gui::ScalePx(2.0f),
+		           frame.top + (frame.Height() - dot) / 2.0f,
+		           frame.left + gui::ScalePx(2.0f) + dot,
+		           frame.top + (frame.Height() + dot) / 2.0f);
+		owner->SetHighColor(kColorUserLabel);
+		owner->FillEllipse(mark);
+	}
 
 	// Header: who → who, then the time hard right.
 	const std::string when = WhenText(fEvent.when);
@@ -150,11 +165,12 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	}
 
 	// An arrow, not the word "to": the direction is the whole point of
-	// the line and it has to survive being read at a glance.
+	// the line and it has to survive being read at a glance. Bold while
+	// unread, plain once read — the chat-client convention.
 	const std::string who = NameOr(fEvent.from, "you")
 		+ " \xE2\x86\x92 " + NameOr(fEvent.to, "anyone");
-	BFont bold(be_bold_font);
-	owner->SetFont(&bold);
+	BFont headerFont(unread ? be_bold_font : be_plain_font);
+	owner->SetFont(&headerFont);
 	owner->SetHighColor(textColor);
 	BString header(who.c_str());
 	owner->TruncateString(&header, B_TRUNCATE_END,
@@ -168,10 +184,13 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	std::string preview = FirstLine(fEvent.body);
 	if (fEvent.isReply && !fEvent.title.empty())
 		preview = fEvent.title + ": " + preview;
-	rgb_color dim = textColor;
-	dim.alpha = 170;
+	rgb_color previewColor = fEvent.isReply ? kColorModelLabel : textColor;
+	// Opacity carries read state on the second line, where bold would
+	// make the row shout. The reply tint stays either way, so a reply
+	// still reads as a reply.
+	previewColor.alpha = unread ? 255 : 150;
 	owner->SetDrawingMode(B_OP_ALPHA);
-	owner->SetHighColor(fEvent.isReply ? kColorModelLabel : dim);
+	owner->SetHighColor(previewColor);
 	BString previewStr(preview.c_str());
 	owner->TruncateString(&previewStr, B_TRUNCATE_END,
 		frame.right - textLeft - pad);
@@ -230,7 +249,18 @@ ActivityWindow::ActivityWindow(BRect frame, const BMessenger& target)
 void
 ActivityWindow::SetProjectName(const std::string& name)
 {
-	SetTitle(name.empty() ? "Activity" : ("Activity: " + name).c_str());
+	fProjectName = name;
+	_UpdateTitle();
+}
+
+
+void
+ActivityWindow::_UpdateTitle()
+{
+	std::string title = fProjectName.empty() ? "Activity"
+	                                         : "Activity: " + fProjectName;
+	if (fUnread > 0) title += "  (" + std::to_string(fUnread) + ")";
+	SetTitle(title.c_str());
 }
 
 
@@ -285,6 +315,7 @@ ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
 		request.title    = task.title;
 		request.body     = task.request;
 		request.when     = task.created;
+		request.read     = task.readRequest;
 		events.push_back(request);
 
 		if (task.result.empty()) continue;
@@ -300,6 +331,7 @@ ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
 		// that attribute existed.
 		reply.when     = task.completed ? task.completed : task.modified;
 		reply.isReply  = true;
+		reply.read     = task.readReply;
 		events.push_back(reply);
 	}
 
@@ -309,11 +341,14 @@ ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
 		});
 
 	int32 restore = -1;
+	fUnread = 0;
 	for (const activity_ui::FeedEvent& e : events) {
 		fList->AddItem(new EventItem(e, _PersonNamed(e.from)));
+		if (!e.read) ++fUnread;
 		if (e.taskPath == selectedPath && e.isReply == selectedWasReply)
 			restore = fList->CountItems() - 1;
 	}
+	_UpdateTitle();
 
 	if (restore >= 0) {
 		fList->Select(restore);
@@ -331,9 +366,21 @@ ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
 
 
 void
-ActivityWindow::_ShowDetail(const EventItem* item)
+ActivityWindow::_ShowDetail(EventItem* item)
 {
 	if (fDetail == nullptr) return;
+
+	// Selecting a message IS reading it: the pane below shows the whole
+	// body, so there is nothing further to do to have read it.
+	if (item != nullptr && !item->Event().read) {
+		board::SetRead(item->Event().taskPath, item->Event().isReply, true);
+		item->MarkRead();
+		if (fUnread > 0) --fUnread;
+		_UpdateTitle();
+		// Redraw this row alone. A full SetTasks would be correct and
+		// wasteful: it re-reads every task from disk to repaint one line.
+		fList->InvalidateItem(fList->IndexOf(item));
+	}
 
 	std::string text;
 	if (item == nullptr) {

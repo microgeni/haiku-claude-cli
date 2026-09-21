@@ -39,6 +39,12 @@ const char* kAttrModified = "claude:modified";
 // touched", not "when was the reply written" — the second is what an
 // activity history has to sort on.
 const char* kAttrCompleted = "claude:completed";
+// Read state, per message rather than per task: a task carries two —
+// the request and the reply — and they are read at different times.
+// Absent = unread, so nothing has to be written for the common case and
+// a task arrives unread by construction.
+const char* kAttrReadRequest = "claude:read_request";
+const char* kAttrReadReply   = "claude:read_reply";
 const char* kMime         = "text/x-claude-task";
 const char* kDoneSep      = "\n\n---- done ----\n";
 
@@ -67,6 +73,18 @@ time_t ReadTime(BNode& n, const char* name)
 	int64_t v = 0;
 	n.ReadAttr(name, B_INT64_TYPE, 0, &v, sizeof(v));
 	return static_cast<time_t>(v);
+}
+void WriteFlag(BNode& n, const char* name, bool v)
+{
+	if (!v) { n.RemoveAttr(name); return; }
+	const bool t = true;
+	n.WriteAttr(name, B_BOOL_TYPE, 0, &t, sizeof(t));
+}
+bool ReadFlag(BNode& n, const char* name)
+{
+	bool v = false;
+	n.ReadAttr(name, B_BOOL_TYPE, 0, &v, sizeof(v));
+	return v;
 }
 #endif
 
@@ -249,6 +267,8 @@ std::vector<Task> List(const std::string& projectRoot)
 		t.created  = ReadTime(node, kAttrCreated);
 		t.modified = ReadTime(node, kAttrModified);
 		t.completed = ReadTime(node, kAttrCompleted);
+		t.readRequest = ReadFlag(node, kAttrReadRequest);
+		t.readReply   = ReadFlag(node, kAttrReadReply);
 		out.push_back(std::move(t));
 	}
 	std::sort(out.begin(), out.end(), [](const Task& a, const Task& b) {
@@ -274,6 +294,8 @@ bool Read(const std::string& path, Task& out)
 	out.created  = ReadTime(node, kAttrCreated);
 	out.modified = ReadTime(node, kAttrModified);
 	out.completed = ReadTime(node, kAttrCompleted);
+	out.readRequest = ReadFlag(node, kAttrReadRequest);
+	out.readReply   = ReadFlag(node, kAttrReadReply);
 	const std::string body = Slurp(path);
 	const size_t sep = body.find(kDoneSep);
 	if (sep == std::string::npos) {
@@ -327,6 +349,22 @@ bool SetDone(const std::string& path, const std::string& result)
 			WriteTime(node, kAttrCompleted, std::time(nullptr));
 	}
 	return SetStatus(path, Status::Done);
+#endif
+}
+
+bool SetRead(const std::string& path, bool reply, bool read)
+{
+#ifndef __HAIKU__
+	(void)path; (void)reply; (void)read;
+	return false;
+#else
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return false;
+	// Deliberately does NOT touch `modified`: reading a message is not a
+	// change to the task, and bumping it would reorder the board (which
+	// sorts on it) every time the user clicked a row.
+	WriteFlag(node, reply ? kAttrReadReply : kAttrReadRequest, read);
+	return true;
 #endif
 }
 
