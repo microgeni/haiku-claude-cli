@@ -82,6 +82,11 @@ public:
 	// Label shown on the GTab; derived from the session topic.
 	std::string TabLabel() const;
 
+	// The transcript label for the model's side of the conversation:
+	// "claude ▸ " for a plain chat, the person's name for a team member —
+	// you are talking to Anna, and the transcript should say so.
+	std::string _AssistantLabel() const;
+
 	// True while a turn is streaming — the window consults this before
 	// closing a tab or the window (docs/TABS_PLAN.md §9.2).
 	bool IsBusy() const;

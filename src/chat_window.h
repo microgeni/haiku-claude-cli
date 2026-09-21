@@ -79,6 +79,9 @@ class ClaudeTabView : public GTabView {
 public:
 	ClaudeTabView(const char* name, BWindow* owner);
 
+	// Every tab is a ClaudeTab, so it can wear a face.
+	GTab* CreateTabView(const char* label) override;
+
 	// The tab whose card is currently showing, or null before the first
 	// tab exists. Derived from the BCardView rather than cached: a stale
 	// front-tab pointer would silently address the wrong conversation.

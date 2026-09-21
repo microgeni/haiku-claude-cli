@@ -38,6 +38,10 @@ int      PoolSize();
 void     DrawPoolFace(BView* view, BRect rect, int index);
 BBitmap* RenderPoolFace(int index, float size);   // caller owns
 
+// Parse a role colour: "#rrggbb", or one of the colour names Claude Code
+// accepts in agent frontmatter. False for anything else (= no colour).
+bool ParseColor(const std::string& spec, rgb_color& out);
+
 // Scale any bitmap to `size` px square (bilinear, RGBA). Caller owns.
 BBitmap* ScaleTo(const BBitmap* src, float size);
 

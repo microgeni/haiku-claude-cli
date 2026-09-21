@@ -176,11 +176,23 @@ ChatTabView::IsBusy() const
 // simply "New chat" (browser convention). The topic arrives with the
 // first turn, and _SyncChromeToSession relabels the tab then.
 std::string
+ChatTabView::_AssistantLabel() const
+{
+	if (fSession != nullptr && !fSession->Person().empty())
+		return fSession->Person() + " \xE2\x96\xB8 \n";   // ▸
+	return "claude \xE2\x96\xB8 \n";
+}
+
+std::string
 ChatTabView::TabLabel() const
 {
 	if (fSession == nullptr) return std::string("New chat");
 
-	std::string topic = fSession->Topic();
+	// A person's tab is labelled by who they are, not what was last
+	// discussed — the name is what tells two developers apart, and the
+	// topic still shows in the tree row.
+	std::string topic = fSession->Person().empty() ? fSession->Topic()
+	                                               : fSession->Person();
 	if (topic.empty()) return std::string("New chat");
 
 	// Keep tabs narrow: the topic is capped at 60 characters when it is
@@ -1268,7 +1280,7 @@ void ChatTabView::SendTurn()
 	// Emit user label + text into the output.
 	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);   // ▸
 	_AppendText(userText + "\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	// Sending is an explicit "show me this exchange" action: snap to the
 	// bottom and disable the jump button so streaming follows the reply.
@@ -1326,7 +1338,7 @@ void ChatTabView::LaunchCompact()
 
 	// Visible markers in the scrollback so the user sees what happened.
 	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	fSession->PendingUserText().clear();
 	fSession->PendingAssistantText().clear();
@@ -1382,7 +1394,7 @@ void ChatTabView::RunSkill(const std::string& name)
 	_DismissWelcome();
 	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
 	_AppendText("/" + name + "\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	_LaunchWorker(expanded);
 }
@@ -1432,7 +1444,7 @@ void ChatTabView::LaunchLearn()
 	_AppendText(request.empty()
 		? std::string("Learn a skill from this conversation\n")
 		: std::string("Learn a skill: " + request + "\n"));
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	fSession->PendingUserText().clear();
 	fSession->PendingAssistantText().clear();
@@ -1807,7 +1819,7 @@ bool ChatTabView::LoadSession(const std::string& path)
 			_AppendText(content + "\n");
 			fSession->SetTurnCount(fSession->TurnCount() + 1);
 		} else if (role == "assistant") {
-			AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+			AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 			if (fMdRenderer) {
 				fMdRenderer->Write(content);
 				fMdRenderer->Flush();
@@ -1842,7 +1854,7 @@ void ChatTabView::ShowMarkdownDemo()
 	// Emit a user "question" label so the demo looks like a real turn.
 	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 ", kColorUserLabel, fZoomFactor);
 	_AppendText("Show me a markdown rendering demo\n");
-	AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n", kColorModelLabel, fZoomFactor);
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	// ── Rich markdown sample ─────────────────────────────────────────────────
 	// Every feature supported by md::MdRenderer is exercised here so the
@@ -2294,7 +2306,7 @@ ChatTabView::AppendRemoteTurn(const BMessage* msg)
 			userLabel = std::string("\n\xF0\x9F\xA4\x9D ") + from + " \xE2\x96\xB8 ";
 		AppendWithColor(fOutput, userLabel, kColorUserLabel, fZoomFactor);
 		_AppendText(userText + "\n");
-		AppendWithColor(fOutput, "claude \xE2\x96\xB8 \n",
+		AppendWithColor(fOutput, _AssistantLabel(),
 			kColorModelLabel, fZoomFactor);
 		if (!asstText.empty()) _AppendText(asstText + "\n");
 		// Turn count and tree row (title, turns) follow.

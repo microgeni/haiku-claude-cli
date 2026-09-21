@@ -3,7 +3,9 @@
 #include "avatar.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <dirent.h>
+#include <map>
 #include <memory>
 
 #include <Bitmap.h>
@@ -109,6 +111,38 @@ Features FeaturesFor(int index)
 }
 
 } // namespace
+
+
+// ---------------------------------------------------------------------------
+// Colours
+// ---------------------------------------------------------------------------
+
+bool ParseColor(const std::string& spec, rgb_color& out)
+{
+	if (spec.size() == 7 && spec[0] == '#') {
+		char* end = nullptr;
+		const long v = std::strtol(spec.c_str() + 1, &end, 16);
+		if (end == nullptr || *end != '\0') return false;
+		out = { static_cast<uint8>((v >> 16) & 0xFF),
+		        static_cast<uint8>((v >>  8) & 0xFF),
+		        static_cast<uint8>( v        & 0xFF), 255 };
+		return true;
+	}
+	static const std::map<std::string, rgb_color> named = {
+		{ "red",    { 220,  70,  70, 255 } },
+		{ "blue",   {  80, 130, 230, 255 } },
+		{ "green",  {  70, 180, 100, 255 } },
+		{ "yellow", { 230, 190,  50, 255 } },
+		{ "purple", { 150,  90, 210, 255 } },
+		{ "orange", { 240, 140,  50, 255 } },
+		{ "pink",   { 230, 100, 170, 255 } },
+		{ "cyan",   {  60, 180, 200, 255 } },
+	};
+	const auto it = named.find(spec);
+	if (it == named.end()) return false;
+	out = it->second;
+	return true;
+}
 
 
 // ---------------------------------------------------------------------------

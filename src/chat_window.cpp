@@ -93,6 +93,7 @@
 #include "transcript_export.h"
 #include "gui_widgets.h"
 #include "gui_scale.h"
+#include "avatar.h"
 #include "project_tree.h"
 #include "gui_colors.h"
 #include "diagnostics.h"
@@ -171,6 +172,133 @@ const char* kKnownModels[] = {
 
 // Posted by ClaudeTabView to itself; see _UpdateTabBarVisibility.
 static constexpr uint32 kRefreshTabStrip = 'RfTS';
+
+
+// ---------------------------------------------------------------------------
+// ClaudeTab — one tab in the strip. A GTabCloseButton that can also carry a
+// person's face: when the conversation behind it is a team member, the tab
+// leads with their avatar (picture, else initials in the role colour), the
+// same face the tree shows, so the two are recognisably the same person.
+// File-local: only CreateTabView makes one and only RefreshTabLabels
+// talks to it, and keeping gtab/GTab.h out of chat_window.h keeps that
+// vendored header's warnings out of every other translation unit.
+// ---------------------------------------------------------------------------
+
+class ClaudeTab : public GTabCloseButton {
+public:
+	ClaudeTab(const char* label, const BHandler* handler);
+	~ClaudeTab() override;
+
+	// Set (or, with an empty person, clear) the face. `sessionPath` lets
+	// a chosen picture be loaded; the colour is the role's, if any.
+	void SetAvatar(const std::string& person, const std::string& sessionPath,
+	               const rgb_color* roleColor);
+
+	BSize MaxSize() override;
+	void  DrawContents(BView* owner, BRect frame, const BRect& updateRect,
+	                   bool isFront) override;
+
+private:
+	float _AvatarWidth() const;
+
+	std::string fPerson;
+	std::string fSessionPath;
+	rgb_color   fColor;
+	bool        fHasColor = false;
+	BBitmap*    fPicture  = nullptr;   // owned; null = initials
+};
+
+ClaudeTab::ClaudeTab(const char* label, const BHandler* handler)
+	:
+	GTabCloseButton(label, handler)
+{
+}
+
+
+ClaudeTab::~ClaudeTab()
+{
+	delete fPicture;
+}
+
+
+void
+ClaudeTab::SetAvatar(const std::string& person, const std::string& sessionPath,
+                     const rgb_color* roleColor)
+{
+	const bool pathChanged = sessionPath != fSessionPath;
+	fPerson      = person;
+	fSessionPath = sessionPath;
+	fHasColor    = roleColor != nullptr;
+	if (fHasColor) fColor = *roleColor;
+	else           fColor = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
+
+	// A picture is re-read only when the file changes; the strip refreshes
+	// after every turn and the disk read would otherwise add up.
+	if (pathChanged || fPerson.empty()) {
+		delete fPicture;
+		fPicture = nullptr;
+	}
+	if (!fPerson.empty() && fPicture == nullptr && !fSessionPath.empty())
+		fPicture = avatar::LoadPicture(fSessionPath, 32.0f);
+	Invalidate();
+}
+
+
+float
+ClaudeTab::_AvatarWidth() const
+{
+	// Face plus its gap, or nothing: a plain conversation's tab is
+	// unchanged.
+	return fPerson.empty() ? 0.0f : Bounds().Height() - 4.0f + 4.0f;
+}
+
+
+BSize
+ClaudeTab::MaxSize()
+{
+	BSize size = GTabCloseButton::MaxSize();
+	size.width += _AvatarWidth();
+	return size;
+}
+
+
+void
+ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
+                        bool isFront)
+{
+	if (fPerson.empty()) {
+		GTabCloseButton::DrawContents(owner, frame, updateRect, isFront);
+		return;
+	}
+	// Face on the left, inset a couple of pixels from the tab's top and
+	// bottom, then the label and close button in what remains.
+	const float side = frame.Height() - 6.0f;
+	const BRect face(frame.left + 6.0f, frame.top + 3.0f,
+	                 frame.left + 6.0f + side, frame.top + 3.0f + side);
+	if (fPicture != nullptr) {
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->DrawBitmap(fPicture, fPicture->Bounds(), face,
+		                  B_FILTER_BITMAP_BILINEAR);
+	} else {
+		avatar::DrawInitials(owner, face, fPerson, fColor);
+	}
+	owner->SetDrawingMode(B_OP_COPY);
+
+	BRect rest = frame;
+	rest.left = face.right + 4.0f;
+	GTabCloseButton::DrawContents(owner, rest, updateRect, isFront);
+}
+
+
+// ---------------------------------------------------------------------------
+// ClaudeTabView
+// ---------------------------------------------------------------------------
+
+GTab*
+ClaudeTabView::CreateTabView(const char* label)
+{
+	return new ClaudeTab(label, this);
+}
 
 
 ClaudeTabView::ClaudeTabView(const char* name, BWindow* owner)
@@ -351,6 +479,22 @@ ClaudeTabView::RefreshTabLabels()
 		const std::string label = it->second->TabLabel();
 		if (label != std::string(tab->Label().String()))
 			tab->SetLabel(label.c_str());
+
+		// The face travels with the label: person, their file (for a
+		// chosen picture) and the role's colour (for initials).
+		if (ClaudeTab* ct = dynamic_cast<ClaudeTab*>(tab)) {
+			const ChatSession* s = it->second->Session();
+			if (s == nullptr || s->Person().empty()) {
+				ct->SetAvatar(std::string(), std::string(), nullptr);
+				continue;
+			}
+			rgb_color color;
+			bool hasColor = false;
+			if (const agents::Agent* a = agents::Find(s->Role()))
+				hasColor = avatar::ParseColor(a->color, color);
+			ct->SetAvatar(s->Person(), s->SessionPath(),
+			              hasColor ? &color : nullptr);
+		}
 	}
 }
 

@@ -619,15 +619,32 @@ ChatSession::Unregister()
 std::string
 ChatSession::_RoleSystemPrompt() const
 {
-	// The role's prompt is the persona; the session's own system prompt is
-	// the user's extra instructions on top. Same shape as a subagent in
-	// api.cpp: agent body first, then the specifics. A role that no longer
-	// resolves (definition deleted) degrades to the plain prompt rather
-	// than failing the turn.
-	if (fRole.empty()) return fSystemPrompt;
-	const agents::Agent* agent = agents::Find(fRole);
-	if (agent == nullptr || agent->prompt.empty()) return fSystemPrompt;
-	return agent->prompt + (fSystemPrompt.empty() ? "" : "\n\n" + fSystemPrompt);
+	// Identity first: a person must know their own name, because the
+	// transcript labels them by it and colleagues address them by it
+	// through Ask. Then the role's prompt as the persona, then the
+	// session's own system prompt as the user's extra instructions on
+	// top — the same shape as a subagent in api.cpp. A role that no
+	// longer resolves (definition deleted) degrades to the plain prompt
+	// rather than failing the turn.
+	std::string out;
+	if (!fPerson.empty()) {
+		out = "Your name is " + fPerson + ".";
+		std::string job = fRole;
+		if (const agents::Agent* a = fRole.empty() ? nullptr : agents::Find(fRole))
+			if (!a->title.empty()) job = a->title;
+		if (!job.empty())
+			out += " You are the " + job + " on this project's team.";
+		out += " Colleagues and the user address you by name; answer as "
+		       "yourself, not as an assistant.";
+	}
+	if (!fRole.empty()) {
+		if (const agents::Agent* agent = agents::Find(fRole))
+			if (!agent->prompt.empty())
+				out += (out.empty() ? "" : "\n\n") + agent->prompt;
+	}
+	if (!fSystemPrompt.empty())
+		out += (out.empty() ? "" : "\n\n") + fSystemPrompt;
+	return out;
 }
 
 
