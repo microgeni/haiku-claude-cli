@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 #include <utility>
+
+#include <OS.h>
 
 #include "agents.h"
 #include "api.h"
@@ -787,29 +790,87 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 void
 ChatSession::InstallTeamHooks()
 {
+	// The team is everyone in the tree for the asker's project — not only
+	// the people whose tabs happen to be open. On-disk people are found
+	// through the session store; a colleague who is not live is opened on
+	// demand (MSG_OPEN_PERSON to the asker's window) and waited for.
+	auto onDisk = [](const std::string& projectDir) {
+		std::vector<session::SessionInfo> people;
+		for (const session::SessionInfo& s : session::List()) {
+			if (s.person.empty()) continue;
+			if (!projectDir.empty() && !s.project.empty() && s.project != projectDir)
+				continue;
+			people.push_back(s);
+		}
+		return people;
+	};
+	auto lower = [](std::string s) {
+		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	};
+	auto jobOf = [](const std::string& role) {
+		if (const agents::Agent* a = role.empty() ? nullptr : agents::Find(role))
+			if (!a->title.empty()) return a->title;
+		return role;
+	};
+
 	tools::SetTeamHooks(
-		[]() {
+		[=]() {
 			std::vector<tools::TeamMember> roster;
+			std::set<std::string> seen;   // by session path
 			for (ChatSession* s : AllLive()) {
 				if (s->Person().empty()) continue;
-				std::string role = s->Role();
-				if (const agents::Agent* a = agents::Find(role))
-					if (!a->title.empty()) role = a->title;
-				roster.push_back({ s->Person(), role });
+				seen.insert(s->SessionPath());
+				roster.push_back({ s->Person(), jobOf(s->Role()) });
+			}
+			const ChatSession* asker = tl_current;
+			for (const session::SessionInfo& p
+			     : onDisk(asker ? asker->ProjectDir() : std::string())) {
+				if (seen.count(p.path)) continue;
+				roster.push_back({ p.person, jobOf(p.role) });
 			}
 			return roster;
 		},
-		[](const std::string& who, const std::string& request) -> tools::ToolResult {
+		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
+			ChatSession* asker = tl_current;
 			ChatSession* target = FindByPersonOrRole(who);
+
+			if (target == nullptr && asker != nullptr) {
+				// Not open: find them on disk by name, role id or title,
+				// ask the window to open their tab, and wait for the
+				// session to come live. The window's looper is free (we
+				// are on a worker thread), so this is a short wait.
+				const std::string want = lower(who);
+				std::string path;
+				for (const session::SessionInfo& p : onDisk(asker->ProjectDir())) {
+					if (lower(p.person) == want || lower(p.role) == want
+					    || lower(jobOf(p.role)) == want) {
+						path = p.path;
+						break;
+					}
+				}
+				if (!path.empty()) {
+					BMessage open(gui::MSG_OPEN_PERSON);
+					open.AddString("path", path.c_str());
+					asker->Target().SendMessage(&open);
+					for (int i = 0; i < 80 && target == nullptr; ++i) {   // ≤ 8 s
+						snooze(100000);
+						for (ChatSession* s : AllLive())
+							if (s->SessionPath() == path) { target = s; break; }
+					}
+				}
+			}
+
 			if (target == nullptr) {
 				std::string names;
-				for (ChatSession* s : AllLive())
-					if (!s->Person().empty())
-						names += (names.empty() ? "" : ", ") + s->Person();
+				for (const tools::TeamMember& m : tools::TeamRoster())
+					names += (names.empty() ? "" : ", ") + m.name
+					      + (m.role.empty() ? "" : " (" + m.role + ")");
 				return {"error: no team member matches \"" + who + "\". "
-				        "People: " + (names.empty() ? "(none)" : names), true};
+				        "Team: " + (names.empty() ? "(none)" : names)
+				        + ". If the role you need has nobody in it, say so "
+				        "and stop — do not improvise.", true};
 			}
-			ChatSession* asker = tl_current;
 			if (target == asker)
 				return {"error: that is you. Ask someone else, or just do it.", true};
 			if (tl_chain.size() >= kMaxAskDepth)

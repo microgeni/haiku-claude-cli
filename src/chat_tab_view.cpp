@@ -468,6 +468,12 @@ ChatTabView::MessageReceived(BMessage* msg)
 		AppendRemoteTurn(msg);
 		break;
 
+	case gui::MSG_OPEN_PERSON:
+		// Ask wants a colleague's tab opened. Tabs are the window's to
+		// make; forward, keeping the path.
+		if (Window() != nullptr) Window()->PostMessage(msg);
+		break;
+
 	case gui::MSG_ASK_CHOICE:
 		_HandleChoiceRequest(msg);
 		break;

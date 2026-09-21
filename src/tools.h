@@ -78,6 +78,8 @@ using RosterProvider = std::function<std::vector<TeamMember>()>;
 using AskHandler     = std::function<ToolResult(const std::string& person,
                                                 const std::string& request)>;
 void SetTeamHooks(RosterProvider roster, AskHandler ask);
+// The current roster, or empty when no team hooks are installed.
+std::vector<TeamMember> TeamRoster();
 
 // Installs a context for the calling thread for its lifetime, restoring
 // the previous one on destruction (so nested turns / sub-agents nest).

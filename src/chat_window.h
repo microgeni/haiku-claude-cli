@@ -218,6 +218,7 @@ private:
 	void _RefreshSessionList();         // rebuild the tree from session::List()
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
 	void _NewSessionInRole(const std::string& role); // tree: new person in a role
+	void _OpenSessionInTab(const std::string& path, bool bringToFront); // reuse/new tab
 	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
 	std::vector<std::string> _ModelIds() const;      // the Model menu's ids, for pickers
 	void _NewRole();                                 // Role dialog, blank

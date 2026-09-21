@@ -357,16 +357,22 @@ void ChatWindow::_LoadSelectedSession()
 	// Opening is a single-session action. With several rows selected
 	// (multi-select for Delete), don't guess — require exactly one.
 	if (!fTree->SelectedSession(path, title)) return;
+	_OpenSessionInTab(path, /*bringToFront=*/true);
+}
 
-	// Open lands in a tab; it never overwrites the conversation in front.
-	// In order: a tab already showing this session just comes forward; a
-	// pristine front tab (nothing typed, nothing saved) is reused rather
-	// than left as an orphan; otherwise a new tab is opened for it.
+// Open a saved session in a tab. Never overwrites the conversation in
+// front: a tab already showing it is reused; a pristine front tab
+// (nothing typed, nothing saved) is taken over rather than left as an
+// orphan; otherwise a new tab is opened. With bringToFront false — a
+// colleague opened by Ask — the tab is created behind the current one so
+// the user is not yanked away from the conversation they are watching.
+void ChatWindow::_OpenSessionInTab(const std::string& path, bool bringToFront)
+{
 	if (fTabView != nullptr) {
 		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
 			ChatTabView* tab = fTabView->TabAt(i);
 			if (tab && tab->Session() && tab->Session()->SessionPath() == path) {
-				fTabView->SelectTabAt(i);
+				if (bringToFront) fTabView->SelectTabAt(i);
 				return;
 			}
 		}
@@ -375,14 +381,26 @@ void ChatWindow::_LoadSelectedSession()
 	const bool frontIsPristine = front != nullptr && front->Session() != nullptr
 		&& front->Session()->SessionPath().empty()
 		&& front->Session()->Messages().empty();
+
+	// Where to return to if this must not steal the front.
+	int32 previous = -1;
+	if (!bringToFront && fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i)
+			if (fTabView->TabAt(i) == front) { previous = i; break; }
+	}
+
+	ChatTabView* target = front;
 	if (!frontIsPristine) {
 		_NewTab();
-		front = _Tab();
+		target = _Tab();
 	}
 	// LoadSession replays the conversation into the tab's transcript and
 	// sets the session path; the tab posts MSG_TAB_STATE so this window
 	// resyncs its title, settings dialog and model checkmark.
-	if (front != nullptr) front->LoadSession(path);
+	if (target != nullptr) target->LoadSession(path);
+
+	if (!bringToFront && previous >= 0 && fTabView != nullptr)
+		fTabView->SelectTabAt(previous);
 }
 
 void ChatWindow::_DeleteSelectedSession()

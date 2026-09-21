@@ -62,6 +62,7 @@ constexpr uint32_t MSG_PERSON_PICTURE_PICKED = 'PPKD'; // reply from its file pa
 constexpr uint32_t MSG_PERSON_CLEAR_PICTURE = 'PCLR'; // sidebar: back to initials
 constexpr uint32_t MSG_PERSON_PICTURE_FILE = 'PPFL'; // picker: open a file panel; string "session"
 constexpr uint32_t MSG_AVATAR_PICKED   = 'AVPK'; // picker -> window: "session" + pool/file/clear
+constexpr uint32_t MSG_OPEN_PERSON     = 'OPRS'; // Ask: open a person's tab in the background; string "path"
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

@@ -1353,6 +1353,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_AvatarPicked(msg);
 		break;
 
+	case gui::MSG_OPEN_PERSON: {
+		const char* path = nullptr;
+		if (msg->FindString("path", &path) == B_OK && path && path[0])
+			_OpenSessionInTab(path, /*bringToFront=*/false);
+		break;
+	}
+
 	case gui::MSG_PERSON_PICTURE_PICKED:
 		_PersonPicturePicked(msg);
 		break;

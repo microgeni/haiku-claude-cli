@@ -85,6 +85,11 @@ void SetTeamHooks(RosterProvider roster, AskHandler ask)
 	g_ask    = std::move(ask);
 }
 
+std::vector<TeamMember> TeamRoster()
+{
+	return g_roster ? g_roster() : std::vector<TeamMember>{};
+}
+
 namespace {
 
 // The Ask tool's definition, with the current roster in its description
