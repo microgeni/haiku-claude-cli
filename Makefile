@@ -691,22 +691,96 @@ test: test-unit $(BIN)
 	bash ci_scripts/test.sh
 	@echo "=== all tests passed ==="
 
+# clang-tidy — the fallback analyser.
+#
+# The Haiku cppcheck package is broken at source (its bin/cppcheck links
+# against libcli.so / libcppcheck-core.so, which no package ships), so
+# `make lint` has been silently skipping on every machine that has it.
+# clang-tidy is packaged, works, and covers the same ground — notably
+# clang-analyzer-*, the path-sensitive checks that find null dereferences
+# and use-after-free, which is the part worth gating on.
+#
+# The check list is deliberately narrow: defect-shaped checks only, the
+# same philosophy as the cppcheck invocation's "fast, low-noise". The
+# broad bugprone-*/performance-* categories were measured against this
+# tree and produced 181 findings, of which 116 were
+# bugprone-reserved-identifier firing on the project's own _MethodName
+# convention (Haiku style, not changing) and most of the rest were style
+# debt — enum base types, by-value parameters. A gate nobody can pass is
+# a gate nobody runs.
+#
+# What is kept is what finds bugs: clang-analyzer-* is the
+# path-sensitive engine (null dereference, use-after-free, leaks) and it
+# has already earned its place here by catching a real inconsistency in
+# chat_tab_view.cpp. optin.performance.Padding is excluded as layout
+# advice rather than a defect.
+TIDY_CHECKS := -*,clang-analyzer-*,-clang-analyzer-optin.*,\
+bugprone-use-after-move,\
+bugprone-dangling-handle,\
+bugprone-unhandled-self-assignment,\
+bugprone-infinite-loop,\
+bugprone-integer-division,\
+bugprone-suspicious-memory-comparison,\
+bugprone-string-constructor,\
+bugprone-macro-parentheses,\
+bugprone-signed-char-misuse,\
+bugprone-multiple-statement-macro
+
+# Everything a TU might need to parse: the union of the CLI and GUI
+# include sets, so one invocation covers both without per-file rules.
+TIDY_CFLAGS := -std=c++17 -I$(SRCDIR) -I$(SRCDIR)/gtab \
+               $(CURL_CFLAGS) $(JSON_CFLAGS) $(OPENSSL_CFLAGS) \
+               $(LIBEDIT_CFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES)
+
+.PHONY: lint-tidy
+lint-tidy:
+	@echo "=== clang-tidy: static analysis ==="
+	@command -v clang-tidy >/dev/null 2>&1 || { \
+	    echo "clang-tidy not found — install llvm to run lint"; exit 1; }
+	@rm -f $(BUILDDIR)/tidy.log
+	@mkdir -p $(BUILDDIR)
+	@ls $(SRCDIR)/*.cpp | xargs -P $$(nproc) -I{} \
+	    clang-tidy --quiet --checks='$(TIDY_CHECKS)' \
+	        --header-filter='$(SRCDIR)/.*' {} -- $(TIDY_CFLAGS) \
+	        >> $(BUILDDIR)/tidy.log 2>/dev/null || true
+	@# Report only findings in our own sources. Haiku's own headers
+	@# (LayoutBuilder.h in particular) produce analyser noise we can
+	@# neither fix nor suppress from here.
+	@grep "warning:" $(BUILDDIR)/tidy.log \
+	    | grep "$(SRCDIR)/" | sort -u > $(BUILDDIR)/tidy.warnings || true
+	@if [ -s $(BUILDDIR)/tidy.warnings ]; then \
+	    echo; cat $(BUILDDIR)/tidy.warnings; echo; \
+	    echo "clang-tidy: $$(wc -l < $(BUILDDIR)/tidy.warnings) finding(s)."; \
+	    exit 1; \
+	fi
+	@echo "clang-tidy passed."
+
 lint:
-	@echo "=== cppcheck: static analysis ==="
-	@command -v cppcheck >/dev/null 2>&1 || { \
-	    echo "cppcheck not found — install cppcheck to run lint"; exit 1; }
-	cppcheck --enable=warning,performance,portability \
-	    --error-exitcode=1 \
-	    --suppress=missingIncludeSystem \
-	    --suppress=unusedFunction \
-	    --suppress=knownConditionTrueFalse \
-	    --suppress=variableScope \
-	    --suppress=useStlAlgorithm \
-	    --suppress=unmatchedSuppression \
-	    --suppress=normalCheckLevelMaxBranches \
-	    --quiet \
-	    $(SRCDIR)/
-	@echo "cppcheck passed."
+	@# One shell for the whole decision: each recipe line is its own
+	@# shell, so an `exit` in a guard line does NOT stop the lines after
+	@# it — the first version of this fell straight through into cppcheck.
+	@#
+	@# cppcheck being installed is not enough either: the Haiku package is
+	@# currently unrunnable (missing libcli.so), so it is probed by actually
+	@# running it, and we fall back to clang-tidy rather than skipping
+	@# static analysis altogether, which is what used to happen.
+	@if command -v cppcheck >/dev/null 2>&1 && cppcheck --version >/dev/null 2>&1; then \
+	    echo "=== cppcheck: static analysis ==="; \
+	    cppcheck --enable=warning,performance,portability \
+	        --error-exitcode=1 \
+	        --suppress=missingIncludeSystem \
+	        --suppress=unusedFunction \
+	        --suppress=knownConditionTrueFalse \
+	        --suppress=variableScope \
+	        --suppress=useStlAlgorithm \
+	        --suppress=unmatchedSuppression \
+	        --suppress=normalCheckLevelMaxBranches \
+	        --quiet \
+	        $(SRCDIR)/ && echo "cppcheck passed."; \
+	else \
+	    echo "cppcheck unusable (known HaikuPorts packaging bug) — using clang-tidy"; \
+	    $(MAKE) --no-print-directory lint-tidy; \
+	fi
 
 # flawfinder — security audit for dangerous function patterns (CWE).
 # Minimum level 3 surfaces real concerns only:

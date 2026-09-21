@@ -1229,7 +1229,12 @@ void ChatTabView::_FlushCodeBlock()
 	// it can find it again. Recorded before the language label so the
 	// label counts as part of the block for hit-testing — it reads as part
 	// of it on screen — while the clipboard still gets only the source.
-	const int32 blockStart = fOutput != nullptr ? fOutput->TextLength() : 0;
+	// fOutput is an invariant of a constructed tab (built in _BuildLayout,
+	// dereferenced unguarded throughout this file), so it is read plainly
+	// here. A defensive null check would not protect anything and would
+	// tell the static analyser the pointer is nullable — which made it
+	// flag two pieces of correct code elsewhere in the file.
+	const int32 blockStart = fOutput->TextLength();
 
 	if (fMdRenderer) {
 		// ── Language label (italic, dim) ─────────────────────────────────
@@ -1297,14 +1302,12 @@ void ChatTabView::_FlushCodeBlock()
 		// The block now occupies [blockStart, here). Store the raw source
 		// rather than the rendered text: the latter carries the language
 		// label and would paste back with the highlighting's line breaks.
-		if (fOutput != nullptr) {
-			CodeBlock cb;
-			cb.start = blockStart;
-			cb.end   = fOutput->TextLength();
-			cb.text  = fCodeBuffer;
-			cb.lang  = fCodeLang;
-			if (cb.end > cb.start) fCodeBlocks.push_back(std::move(cb));
-		}
+		CodeBlock cb;
+		cb.start = blockStart;
+		cb.end   = fOutput->TextLength();
+		cb.text  = fCodeBuffer;
+		cb.lang  = fCodeLang;
+		if (cb.end > cb.start) fCodeBlocks.push_back(std::move(cb));
 
 		if (stick) fMdRenderer->ScrollToEnd();
 	} else {
