@@ -40,6 +40,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Board attributes are actually queryable.** `board::EnsureIndexes()`
+  created its BFS indexes on the *boot* volume unconditionally, while
+  tasks live under the project root — routinely a different disk.
+  `fs_create_index()` succeeds either way, so a query against the volume
+  holding the files matched nothing and reported no error. Indexes are now
+  created on the volume that holds the project.
+
+- **`board::Assigned(person)`** — every task assigned to someone, across
+  every mounted volume that supports queries, regardless of which project
+  filed it. This is the one board lookup a directory walk cannot do: the
+  caller does not know which projects exist or where they are mounted.
+  Per-project listing still uses `List()`, which walks one small directory
+  and needs no index.
+
 - **The project tree follows the filesystem.** The session store, both role
   directories and the board are now watched with Haiku's node monitor, so a
   role edited in an editor, a conversation written by the CLI in the same

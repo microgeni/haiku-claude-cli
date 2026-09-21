@@ -696,6 +696,20 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 		Container()->OnDropTab(nullptr, &drag);
 		return;
 	}
+	// Bench-only: type into tab N and send.
+	if (msg->what == 'BSND') {
+		if (ChatTabView* t = TabAt(msg->GetInt32("tab", 0))) {
+			t->SetInputText(msg->GetString("text", ""));
+			t->SendTurn();
+		}
+		return;
+	}
+	// Bench-only: export tab N's transcript to "path".
+	if (msg->what == 'BXPT') {
+		if (ChatTabView* t = TabAt(msg->GetInt32("tab", 0)))
+			t->ExportTranscript(msg->GetString("path", "/tmp/hcc-x.md"));
+		return;
+	}
 #endif
 	GTabView::MessageReceived(msg);
 }

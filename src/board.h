@@ -59,7 +59,29 @@ bool Delete(const std::string& path);
 
 // Make the attribute indexes so the tree can query the board in O(1).
 // Idempotent; called by Post.
-void EnsureIndexes();
+// Create the BFS indexes the board's attributes need, on the volume that
+// holds `projectRoot`.
+//
+// The volume matters and used to be wrong: this indexed the *boot* volume
+// unconditionally, while tasks live under the project root, which is
+// routinely on another disk. An index on the wrong volume is not an error
+// — fs_create_index succeeds, and queries against the volume that actually
+// holds the files then match nothing, silently. Nothing queried the board
+// until now, so the mistake had no visible effect.
+void EnsureIndexes(const std::string& projectRoot);
+
+// Every task assigned to `person`, across every mounted volume that
+// supports queries — their inbox, regardless of which project the task
+// was filed under.
+//
+// This is what the attributes are *for*, and the one board lookup a
+// directory walk cannot do: the caller does not know which projects
+// exist, let alone where they are mounted. Per-project listing stays with
+// List(), which walks one small directory and needs no index.
+//
+// Returns an empty vector where queries are unavailable or the index is
+// missing; it degrades to "no results", never to an error.
+std::vector<Task> Assigned(const std::string& person);
 
 } // namespace board
 

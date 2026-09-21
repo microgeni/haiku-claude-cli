@@ -15,6 +15,7 @@
 #include <Node.h>
 #include <NodeInfo.h>
 #include <Path.h>
+#include <Query.h>
 #include <Volume.h>
 #include <VolumeRoster.h>
 #include <fs_attr.h>
@@ -127,7 +128,7 @@ std::string Post(const std::string& projectRoot, const std::string& request,
 	const std::string dir = Dir(projectRoot);
 	if (dir.empty() || request.empty()) return {};
 	paths::MkdirP(dir);
-	EnsureIndexes();
+	EnsureIndexes(projectRoot);
 
 	// Filename: timestamp plus a slug of the title, like sessions. A
 	// collision within one second gets a numeric suffix.
@@ -283,18 +284,76 @@ bool Delete(const std::string& path)
 	return std::remove(path.c_str()) == 0;
 }
 
-void EnsureIndexes()
+void EnsureIndexes(const std::string& projectRoot)
 {
 #ifdef __HAIKU__
-	BVolumeRoster roster;
-	BVolume vol;
-	roster.GetBootVolume(&vol);
+	// The volume that holds the tasks, not the boot volume: a project on
+	// a second disk indexed the wrong device, so every query against the
+	// device actually holding the files matched nothing.
+	const std::string dir = Dir(projectRoot);
+	if (dir.empty()) return;
+
+	// The board directory may not exist yet; fall back to the project
+	// root, which does. Either resolves to the same volume.
+	BEntry entry(dir.c_str());
+	if (!entry.Exists()) entry.SetTo(projectRoot.c_str());
+	if (!entry.Exists()) return;
+
+	entry_ref ref;
+	if (entry.GetRef(&ref) != B_OK) return;
+
+	BVolume vol(ref.device);
+	if (vol.InitCheck() != B_OK || !vol.KnowsQuery()) return;
+
 	fs_create_index(vol.Device(), kAttrAssignee, B_STRING_TYPE, 0);
 	fs_create_index(vol.Device(), kAttrFrom,     B_STRING_TYPE, 0);
 	fs_create_index(vol.Device(), kAttrStatus,   B_STRING_TYPE, 0);
-	// claude:title / created / modified are already indexed by
-	// session_store::EnsureIndexes; creating again is a harmless no-op.
+	fs_create_index(vol.Device(), kAttrTitle,    B_STRING_TYPE, 0);
+	// Already-present indexes return EEXIST, which is the normal case and
+	// deliberately ignored.
+#else
+	(void)projectRoot;
 #endif
+}
+
+
+std::vector<Task> Assigned(const std::string& person)
+{
+	std::vector<Task> out;
+#ifndef __HAIKU__
+	(void)person;
+#else
+	if (person.empty()) return out;
+
+	BVolumeRoster roster;
+	BVolume vol;
+	roster.Rewind();
+	while (roster.GetNextVolume(&vol) == B_OK) {
+		// Non-BFS volumes (and anything mounted read-only without an
+		// index) simply contribute nothing.
+		if (vol.InitCheck() != B_OK || !vol.KnowsQuery()) continue;
+
+		BQuery query;
+		if (query.SetVolume(&vol) != B_OK) continue;
+		query.PushAttr(kAttrAssignee);
+		query.PushString(person.c_str(), true);   // case-insensitive
+		query.PushOp(B_EQ);
+		if (query.Fetch() != B_OK) continue;      // no index on this volume
+
+		BEntry entry;
+		while (query.GetNextEntry(&entry) == B_OK) {
+			BPath p;
+			if (entry.GetPath(&p) != B_OK) continue;
+			Task t;
+			if (Read(p.Path(), t)) out.push_back(std::move(t));
+		}
+	}
+
+	std::sort(out.begin(), out.end(), [](const Task& a, const Task& b) {
+		return a.modified > b.modified;
+	});
+#endif
+	return out;
 }
 
 } // namespace board

@@ -71,5 +71,9 @@ step "GUI application resources (rdef → rc → xres)"
 sh tests/gui_resources_test.sh
 echo "PASS"
 
+step "board BFS query / per-volume index"
+sh tests/board_query_test.sh
+echo "PASS"
+
 echo
 echo "=== all tests passed ==="
