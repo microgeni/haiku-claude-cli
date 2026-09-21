@@ -651,6 +651,89 @@ non-destructive — the conversation survives on disk and in the session
 list. `Cmd-T` is simply a better version of the same gesture once tabs
 exist.
 
+#### Lifecycle invariants (the last-tab crash)
+
+> **Status.** These are the *intended* invariants. The change
+> implementing them is **in progress, not committed** — `_CloseTab` and
+> the `kTVCloseTab` intercept exist in the working tree; the
+> `Shutdown()` relocation of rule 3 and the backstop log line of rule 4
+> are still to be folded in. Treat rule 3 as a statement of intent, not
+> of current code.
+
+**The principle, which is what makes the rules memorable rather than
+arbitrary:** several pieces of genuinely *window-scoped* state — `zoom`,
+`model`, `input_weight`, prompt history — are **stored on the front
+tab**. So "destroy the tab, then ask the window to save itself" is
+**inverted by construction**. Window-scoped state must be persisted
+while the window is still whole.
+
+The crash that proved it: closing the last tab ran
+`ChatWindow::_SaveGuiPrefs()` from `QuitRequested()` after the card had
+already been destroyed. `_Tab()` is `fTabView ? fTabView->FrontTab() :
+nullptr`, `FrontTab()` derives from `BCardLayout::VisibleItem()`, and
+that is null once the last card goes; `prefs.AddFloat("zoom",
+_Tab()->ZoomFactor())` then dereferenced null. `DestroyTabAndView`
+removes the card *first*, and only then does `OnTabRemoved` post
+`B_QUIT_REQUESTED`. Pre-existing since `41a36f3` (tabs phase 3).
+
+**The observed consequence was wider than the crash.** On the same path
+`input_weight` was guarded but silently dropped, and
+`SavePromptHistory` was guarded but skipped — so users were **losing
+layout and prompt history even when it did not crash**. The null deref
+was the loud symptom of a quiet data-loss bug.
+
+The five rules:
+
+1. **Window-scoped prefs are saved while the window is whole.**
+   `_SaveGuiPrefs` and `SavePromptHistory` run *before* any tab is shut
+   down or destroyed. Never hoist the `Shutdown()` loop above them in
+   `QuitRequested`. (Doing so reintroduces the crash directly.)
+
+2. **Closing the last tab quits the window with the tab still in
+   place.** User-initiated closes go through `ClaudeTabView::_CloseTab`
+   — `Cmd-W`, `CloseFrontTab`/`CloseTabAt`, and the tab's own close
+   button via the `kTVCloseTab` intercept in `MessageReceived`. At one
+   tab it posts `B_QUIT_REQUESTED` and leaves the tab alive, so
+   **Cmd-W-at-one-tab and Cmd-Q are one path**, saving the same things
+   in the same order. WebPositive is the precedent.
+
+3. **`OnTabRemoved` means "removed from this strip", not
+   "destroyed".** `GTabView::MoveTabs` (`GTabView.cpp:345`, reached
+   from `TabsContainer::OnDropTab:242` — **tab drag-reorder, live
+   today**) calls `OnTabRemoved` and then re-adds the same view.
+   Session teardown therefore belongs at the destroy site (`_CloseTab`,
+   immediately before `DestroyTabAndView`), **never in the removal
+   hook**. With `Shutdown()` in `OnTabRemoved`, dragging a tab to
+   reorder it silently cancels that tab's turn and destroys its sink
+   while the view sails on looking healthy. `OnTabAdded` re-registers
+   on the `MoveTabs` path, so the tab map stays consistent.
+
+4. **The zero-tabs quit in `OnTabRemoved` is a backstop, not the normal
+   path** — and it *is* reachable, via `MoveTabs`, so it is not dead
+   code that can be reasoned away. `_SaveGuiPrefs` must tolerate a null
+   front tab, **carrying previous values forward rather than writing
+   defaults** (stale beats lost for a file rewritten wholesale). The
+   backstop should **log when it fires**: it is the only signal that an
+   unexpected removal path exists.
+
+5. **Quit denies any pending permission prompt.**
+   `ChatTabView::Shutdown()` is deny-then-join (§13.4a) and is safe
+   from *any* caller; a worker parked in `fPermSem` must never be
+   joined without being released first, or the join hangs forever.
+
+**We do not fix this by reordering `DestroyTabAndView`.** That is
+vendored GTab code (§2.1); forking it further to serve one
+application's pref-saving is the wrong trade. The fix belongs on our
+side of the boundary.
+
+**Locked-in behaviour worth stating rather than discovering:** quitting
+with a tab awaiting a permission prompt **silently denies** it. That is
+correct — quit is explicit user intent — but it is a decision, not an
+accident.
+
+Related: §9.2 (close = cancel + join before the view dies) and §13.4a
+(deferred background prompts, `Awaiting` state, deny-then-join).
+
 
 ## 10. Test cases worth writing down
 
@@ -990,6 +1073,11 @@ the tool description rather than a fixed org chart.
 Supersedes the first bullet of §13.4. **Change 1 is implemented**; Change 2
 (inline in-tab prompt, click-badge-to-select, animation) is still design
 only. See "Scope" for why this was two changes, not one.
+
+The deny-then-join contract established here is relied on by the tab and
+window lifecycle rules in **§9.7** (rule 5): `Shutdown()` is safe from any
+caller, which is what lets the last-tab close and `Cmd-Q` share one quit
+path.
 
 #### The re-diagnosis
 
