@@ -73,14 +73,55 @@ std::string Slurp(const std::string& path)
 	return ss.str();
 }
 
-// First line of the request, capped, for a tree row.
+// A title, not a description: the first line of the request, cut down to
+// something that reads as a label on a card.
+//
+// The raw first line is routinely a whole paragraph — agents post entire
+// prompts as requests and users type sentences — so an 80-character cap
+// still yielded a description. Stopping at the first real sentence end,
+// then at a word boundary, gives a label instead of a truncated essay.
+//
+// Applied on read as well as at Post time, so boards written before the
+// cap shrank still show short titles; it is a no-op on one already short.
+constexpr size_t kTitleMax = 56;
+
 std::string TitleOf(const std::string& request)
 {
 	std::string t = request.substr(0, request.find('\n'));
+
+	// A leading markdown heading marker is markup, not part of the title:
+	// "# Fix the parser" is already titled.
+	size_t hashes = 0;
+	while (hashes < t.size() && t[hashes] == '#') ++hashes;
+	if (hashes > 0 && hashes < t.size() && t[hashes] == ' ')
+		t.erase(0, hashes + 1);
+
 	while (!t.empty() && (t.back() == ' ' || t.back() == '\r')) t.pop_back();
-	if (t.size() > 80) {
-		t.resize(77);
+
+	// Cut at the first sentence end, when there is one early enough to be
+	// a title on its own. The punctuation must be followed by a space or
+	// the line end, which is what keeps "v1.2" and "e.g." from cutting
+	// the line down to a fragment.
+	for (size_t i = 0; i < t.size() && i < kTitleMax; ++i) {
+		if (t[i] != '.' && t[i] != '!' && t[i] != '?') continue;
+		if (i + 1 < t.size() && t[i + 1] != ' ') continue;
+		if (i < 12) continue;
+		t.resize(i);        // Keep the sentence, drop its full stop.
+		break;
+	}
+
+	if (t.size() > kTitleMax) {
+		t.resize(kTitleMax);
+		// Back up to a word boundary so the cut does not land mid-word,
+		// but only if that leaves a useful amount of the line.
+		const size_t space = t.find_last_of(' ');
+		if (space != std::string::npos && space >= kTitleMax / 2)
+			t.resize(space);
+		// Then off any UTF-8 continuation byte, so a cut can never split
+		// a multibyte character and leave invalid text behind.
 		while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0) == 0x80)
+			t.pop_back();
+		while (!t.empty() && (t.back() == ' ' || t.back() == ',' || t.back() == ';'))
 			t.pop_back();
 		t += "\xE2\x80\xA6";
 	}
@@ -196,7 +237,7 @@ std::vector<Task> List(const std::string& projectRoot)
 		if (node.InitCheck() != B_OK) continue;
 		Task t;
 		t.path     = path;
-		t.title    = ReadStr(node, kAttrTitle);
+		t.title    = TitleOf(ReadStr(node, kAttrTitle));
 		t.assignee = ReadStr(node, kAttrAssignee);
 		t.from     = ReadStr(node, kAttrFrom);
 		ParseStatus(ReadStr(node, kAttrStatus), t.status);
@@ -220,7 +261,7 @@ bool Read(const std::string& path, Task& out)
 	BNode node(path.c_str());
 	if (node.InitCheck() != B_OK) return false;
 	out.path     = path;
-	out.title    = ReadStr(node, kAttrTitle);
+	out.title    = TitleOf(ReadStr(node, kAttrTitle));
 	out.assignee = ReadStr(node, kAttrAssignee);
 	out.from     = ReadStr(node, kAttrFrom);
 	ParseStatus(ReadStr(node, kAttrStatus), out.status);
