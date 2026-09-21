@@ -98,6 +98,14 @@ constexpr uint32_t MSG_TAB_TURN_DONE = 'TBTD'; // turn finished; int32 "tools",
 // finished, instead of blocking partway through it.
 constexpr uint32_t MSG_PRESENT_PROMPT = 'PRPT';
 
+// ── Live filesystem refresh (node monitor) ────────────────────────────────
+// Posted to a window by its own debounce timer after the session store,
+// the role directories or the board changed on disk. Not posted directly
+// from the B_NODE_MONITOR handler: a single save can produce a burst of
+// node-monitor messages, and rebuilding the tree once per message would
+// make an external edit visibly stutter the UI.
+constexpr uint32_t MSG_TREE_REFRESH = 'TRFR';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H

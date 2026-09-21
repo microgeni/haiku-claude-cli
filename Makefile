@@ -121,6 +121,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -257,6 +258,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -624,6 +626,16 @@ $(UNIT_BUILDDIR)/gui_sink_test: tests/unit/gui_sink_test.cpp src/gui_sink.cpp \
 	    tests/unit/gui_sink_test.cpp src/gui_sink.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/gui_sink_test
+
+# Node monitoring. Exercises the real kernel node monitor against real
+# files in /tmp — a mock would not prove the watch flags are right, which
+# is the only part that is easy to get wrong.
+$(UNIT_BUILDDIR)/dir_watch_test: tests/unit/dir_watch_test.cpp src/dir_watch.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/dir_watch_test.cpp src/dir_watch.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/dir_watch_test
 endif
 
 test-unit: $(UNIT_BINS)

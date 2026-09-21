@@ -40,6 +40,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The project tree follows the filesystem.** The session store, both role
+  directories and the board are now watched with Haiku's node monitor, so a
+  role edited in an editor, a conversation written by the CLI in the same
+  project, or a task restatused by another window shows up without waiting
+  for something unrelated to trigger a rebuild. Bursts are coalesced into a
+  single refresh, so a save does not stutter the UI.
+
 - **A "waiting on you" badge**, drawn as a steady amber dot on the tab and
   on the conversation's row in the project tree. The tree is the complete
   surface: a waiting conversation may be scrolled out of the tab strip or

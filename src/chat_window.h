@@ -19,6 +19,7 @@
 #include <MenuBar.h>
 #include <MenuField.h>
 #include <MenuItem.h>
+#include <MessageRunner.h>
 #include <Messenger.h>
 #include <Layout.h>
 #include <LayoutUtils.h>
@@ -34,6 +35,7 @@
 #include <nlohmann/json.hpp>
 
 #include "agents.h"
+#include "dir_watch.h"
 #include "chat_session.h"
 #include "chat_tab_view.h"
 #include "gtab/GTabView.h"
@@ -112,7 +114,7 @@ public:
 	// Bring the last tab to the front (Cmd-9, browser convention).
 	void SelectLastTab();
 
-	// Close the front tab, joining its worker first (OnTabRemoved). When it
+	// Close the front tab, joining its worker first (_CloseTab). When it
 	// is the last tab the WINDOW closes instead, with the tab left in
 	// place — see _CloseTab. Wraps the protected DestroyTabAndView.
 	void CloseFrontTab();
@@ -285,6 +287,21 @@ private:
 	// _RefreshSessionList(); never null after that, so _Agents() seeds it
 	// on first use for anything that runs earlier.
 	agents::RegistryPtr fAgents;
+
+	// ── Live filesystem refresh ──────────────────────────────────────────
+	// Watches the session store, both role directories and the board, so
+	// the tree follows changes made outside this window: a role edited in
+	// an editor, a conversation written by the CLI, a task restatused by
+	// another window. Re-armed by _RefreshSessionList(), since rebuilding
+	// the tree is also when the set of files to watch can have changed.
+	std::unique_ptr<watch::Watcher> fWatcher;
+	// One-shot debounce timer; non-null only while a refresh is pending.
+	std::unique_ptr<BMessageRunner> fRefreshRunner;
+
+	// Arm (or re-arm) the watches for the current project.
+	void _RearmWatches();
+	// Coalesce a burst of node-monitor messages into one refresh.
+	void _ScheduleTreeRefresh();
 	// Default model for new sessions in this project (ResolveModel tier 1).
 	// Read from the claude:default_model attribute on fProjectDir whenever
 	// the project directory changes; empty means "no project default".

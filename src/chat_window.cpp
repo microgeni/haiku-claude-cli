@@ -388,19 +388,19 @@ ClaudeTabView::OnTabAdded(GTab* tab, BView* view)
 }
 
 
-// A closing tab's worker MUST be joined before GTabView deletes the view:
-// DestroyTabAndView calls this hook and then `delete fromView`, and the
-// session dies with the view. A turn still in flight would be streaming into
-// a freed handler.
+// "Removed from this strip" is NOT "about to be destroyed", so this hook
+// must not shut the session down. GTabView::MoveTabs — plain drag-reorder —
+// calls RemoveTab + OnTabRemoved and then re-adds the very same view under
+// a fresh GTab (OnTabAdded re-registers it). Joining the worker here used
+// to cancel whatever turn that tab had in flight and delete its sink, while
+// the view sailed into its new slot looking healthy. The only caller that
+// really destroys the view is _CloseTab, which shuts the session down
+// itself before DestroyTabAndView; this hook just drops the stale map
+// entry and repairs selection and scroll.
 void
 ClaudeTabView::OnTabRemoved(GTab* tab)
 {
-	auto it = fTabViews.find(tab);
-	if (it != fTabViews.end()) {
-		if (it->second != nullptr)
-			it->second->Shutdown();
-		fTabViews.erase(it);
-	}
+	fTabViews.erase(tab);
 	_UpdateTabBarVisibility();
 
 	// Never leave the card view with nothing showing. GTabView::SelectTab
@@ -421,15 +421,23 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 		EnsureSelectedIsDisplayed();
 
 	// Backstop: a user-initiated close never gets here at one tab (_CloseTab
-	// turns it into a window quit with the tab intact), but should any
-	// other removal ever empty the view, the window still goes with it
-	// rather than lingering as an empty pane (docs/TABS_PLAN.md §9.7).
+	// turns it into a window quit with the tab intact), but removals that
+	// bypass _CloseTab do exist — MoveTabs empties the container for an
+	// instant when the sole tab is dragged onto the Filler or the card view
+	// — so should the view ever end up empty, the window still goes with
+	// it rather than lingering as an empty pane (docs/TABS_PLAN.md §9.7).
 	// Posted rather than called — we are inside GTabView's teardown of this
 	// very tab, and quitting the looper underneath it would pull the rug
 	// out. Note that on this path the front tab is already gone, so the
-	// per-tab prefs cannot be saved; _SaveGuiPrefs skips them.
-	if (CountTabs() == 0 && Window() != nullptr)
+	// per-tab prefs cannot be saved; _SaveGuiPrefs carries the previous
+	// values forward. Logged because nobody exercises this branch on
+	// purpose: a line here is the only sign that an unexpected removal
+	// path is in play.
+	if (CountTabs() == 0 && Window() != nullptr) {
+		std::fprintf(stderr, "tabs: last tab removed outside _CloseTab; "
+			"quitting window as backstop\n");
 		Window()->PostMessage(B_QUIT_REQUESTED);
+	}
 }
 
 
@@ -491,7 +499,13 @@ ClaudeTabView::CloseFrontTab()
 // worker is joined by QuitRequested's Shutdown loop just as on Cmd-Q.
 //
 // OnTabRemoved still posts the quit when the count reaches zero, as a
-// backstop for any removal that bypasses this (there is none today).
+// backstop for removals that bypass this — MoveTabs is one (see there).
+//
+// The worker MUST be joined before GTabView deletes the view:
+// DestroyTabAndView ends in `delete fromView`, and the session dies with
+// the view, so a turn still in flight would be streaming into a freed
+// handler. It is done here, at the one site that genuinely destroys, and
+// not in OnTabRemoved, which MoveTabs also calls for a mere reorder.
 void
 ClaudeTabView::_CloseTab(GTab* tab)
 {
@@ -501,7 +515,10 @@ ClaudeTabView::_CloseTab(GTab* tab)
 			Window()->PostMessage(B_QUIT_REQUESTED);
 		return;
 	}
-	DestroyTabAndView(tab);   // OnTabRemoved joins the worker first
+	auto it = fTabViews.find(tab);
+	if (it != fTabViews.end() && it->second != nullptr)
+		it->second->Shutdown();
+	DestroyTabAndView(tab);
 }
 
 
@@ -669,6 +686,17 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 		CloseTabAt(index);
 		return;
 	}
+#ifdef HCC_BENCH
+	// Bench-only: replay what Filler::OnDropMessage does after
+	// _ValidDragAndDrop passes, for tab "from" dropped on empty strip.
+	if (msg->what == 'DRPF') {
+		BMessage drag('DRAG');
+		drag.AddPointer("tab", Container()->TabAt(msg->GetInt32("from", 0)));
+		drag.AddPointer("tab_container", Container());
+		Container()->OnDropTab(nullptr, &drag);
+		return;
+	}
+#endif
 	GTabView::MessageReceived(msg);
 }
 
@@ -1755,8 +1783,22 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	// ── Tab → window notifications (docs/TABS_PLAN.md §3) ───────────────────
-	case gui::MSG_TAB_STATE:
-		// The front tab's session changed underneath us (model, topic,
+	case B_NODE_MONITOR:
+		// Something under the session store, the role directories or the
+		// board changed on disk. Coalesce — one save can produce several
+		// of these.
+		_ScheduleTreeRefresh();
+		break;
+
+	case gui::MSG_TREE_REFRESH:
+		// The debounce timer fired. Drop it first: _RefreshSessionList()
+		// re-arms the watches, and a runner still alive here would block
+		// the next burst from scheduling anything.
+		fRefreshRunner.reset();
+		_RefreshSessionList();
+		break;
+
+	case gui::MSG_TAB_STATE:		// The front tab's session changed underneath us (model, topic,
 		// loaded file, turn finished). Resync everything window-scoped that
 		// is derived from it.
 		_SyncChromeToSession();

@@ -64,6 +64,12 @@ void ChatWindow::_ToggleSessionList()
 // existed. Opening one here and letting it auto-save files it under this
 // project, so the legacy set migrates itself as it is used. A window with
 // no project set has nothing to filter by and shows everything.
+// How long to wait after the first filesystem change before rebuilding the
+// tree. Long enough to swallow the burst a single save produces, short
+// enough that an external edit feels immediate.
+static constexpr bigtime_t kTreeRefreshDelay = 400000;   // 0.4s
+
+
 void ChatWindow::_RefreshSessionList()
 {
 	if (fTree == nullptr) return;
@@ -101,6 +107,10 @@ void ChatWindow::_RefreshSessionList()
 	fTree->SetTeam(roles, shown);
 	fTree->SetBoard(board::List(fProjectDir), fRunningTasks);
 	_SyncTreeOpenState();
+
+	// Rebuilding the tree is also when the set of files worth watching can
+	// have changed, so the watches are re-armed from the same place.
+	_RearmWatches();
 }
 
 // Re-mark which conversations are open in a tab and which is in front.
@@ -374,6 +384,49 @@ agents::RegistryPtr ChatWindow::_Agents() const
 			agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
 	}
 	return fAgents;
+}
+
+
+// Arm the node-monitor watches for this window's project.
+//
+// Called from _RefreshSessionList(), which is both where the tree is
+// rebuilt and where the set of files worth watching can have changed (a
+// new role file, a deleted task). Re-arming is a wholesale replacement,
+// so it is safe to call as often as the tree is built.
+void ChatWindow::_RearmWatches()
+{
+	if (!fWatcher)
+		fWatcher = std::make_unique<watch::Watcher>(BMessenger(this));
+
+	// Session store: directory level only. It can hold thousands of
+	// conversations, and a session's own edits already refresh the tree
+	// through the turn path. What matters here is one appearing or
+	// disappearing — which is what a CLI run in the same project does.
+	const std::vector<std::string> dirsOnly = { paths::SessionsDir() };
+
+	// Roles and board tasks are few, and their *contents* are what the
+	// tree shows — a rewritten prompt or a changed claude:status leaves
+	// the directory listing identical — so these are watched per file.
+	std::vector<std::string> withFiles = { paths::UserAgentsDir() };
+	if (!fProjectDir.empty()) {
+		withFiles.push_back(paths::ProjectAgentsDir(fProjectDir));
+		withFiles.push_back(board::Dir(fProjectDir));
+	}
+
+	fWatcher->Watch(dirsOnly, withFiles);
+}
+
+
+// Coalesce a burst of node-monitor messages into a single rebuild. A save
+// typically produces several (entry created, stat changed, attributes
+// written); rebuilding per message would stutter the UI for no gain.
+void ChatWindow::_ScheduleTreeRefresh()
+{
+	if (fRefreshRunner) return;   // already pending; let it fire
+
+	BMessage refresh(gui::MSG_TREE_REFRESH);
+	fRefreshRunner = std::make_unique<BMessageRunner>(
+	    BMessenger(this), &refresh, kTreeRefreshDelay, 1);
 }
 
 
