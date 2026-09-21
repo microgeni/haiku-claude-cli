@@ -41,6 +41,7 @@ public:
 
 	const board::Task& Task() const { return fTask; }
 	const std::string& Path() const { return fTask.path; }
+	bool Running() const { return fRunning; }
 
 private:
 	board::Task fTask;
@@ -56,6 +57,9 @@ public:
 
 	bool InitiateDrag(BPoint where, int32 index, bool wasSelected) override;
 	void MessageReceived(BMessage* msg) override;
+	// Right-click opens the card menu; every other button falls through
+	// to BListView, which is where the drag is started.
+	void MouseDown(BPoint where) override;
 
 private:
 	// Whether this column already shows the given task, which makes a

@@ -1393,6 +1393,19 @@ branch:
   `_FeedBoardWindow()` still hangs off `_RefreshSessionList()`. The
   refresh path outlived the branch that motivated it.
 
+Right-clicking a card opens **Run / Mark done / Reopen / Delete** — the
+menu the tree used to carry. It intercepts **only the secondary
+button**: `BListView` starts the drag from inside its own `MouseDown`
+tracking loop, so an override that swallowed a primary click would stop
+cards being dragged between columns. Every other button falls straight
+through to the base class.
+
+`ChatWindow` refuses all of Run, Mark done and Delete for a task with a
+turn in flight, so the menu disables them rather than offering an action
+that would quietly do nothing. The menu is asynchronous and therefore
+sets `SetAsyncAutoDestruct(true)`; without it every right-click leaks a
+`BPopUpMenu`.
+
 Status is the only thing a drag writes, via `MSG_TASK_SET_STATUS`. A
 task with a turn in flight is **not the user's to move** — its status
 is about to be written by the run that owns it — so `ChatWindow` drops
@@ -1492,6 +1505,9 @@ Lifecycle is §9.7 rule 6: the board hides rather than closes, and
 - B5 A refresh keeps the selected card; deleting it resets the detail
   pane and disables Run.
 - B6 Double-clicking a Done card does not run it.
+- B6a Right-click offers Run/Mark done/Delete, disabled while the task
+  is running, and Reopen instead of Run on a Done card. Dragging still
+  works after the menu has been used.
 - B7 Cmd-Q with the board open quits the application. With the board
   open *and* hidden, likewise.
 - B8 The board opens at its intended size and can be resized wider and

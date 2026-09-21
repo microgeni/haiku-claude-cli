@@ -6,6 +6,8 @@
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
 #include <LayoutBuilder.h>
+#include <MenuItem.h>
+#include <PopUpMenu.h>
 #include <ScrollView.h>
 #include <StringView.h>
 
@@ -152,6 +154,71 @@ ColumnView::MessageReceived(BMessage* msg)
 		return;
 	}
 	BListView::MessageReceived(msg);
+}
+
+
+void
+ColumnView::MouseDown(BPoint where)
+{
+	uint32 buttons = 0;
+	if (Window() != nullptr) {
+		if (BMessage* msg = Window()->CurrentMessage())
+			msg->FindInt32("buttons", reinterpret_cast<int32*>(&buttons));
+	}
+
+	// Only the secondary button is intercepted. Everything else must
+	// reach the base class — BListView starts the drag from inside its
+	// own MouseDown tracking loop, so swallowing a primary click here
+	// would stop cards being dragged between columns.
+	if ((buttons & B_SECONDARY_MOUSE_BUTTON) == 0) {
+		BListView::MouseDown(where);
+		return;
+	}
+
+	const int32 index = IndexOf(where);
+	TaskItem* item =
+		dynamic_cast<TaskItem*>((index >= 0) ? ItemAt(index) : nullptr);
+	if (item == nullptr) return;
+
+	// Right-clicking a card makes it the selection, so the menu acts on
+	// what was hit — the rule the tree used, and Tracker's.
+	Select(index);
+
+	// The items are unparameterised: they go to the BoardWindow, which
+	// attaches the selected card's path in _PostForSelection. One place
+	// decides what "the selection" means.
+	//
+	// A task with a turn in flight is refused by ChatWindow for all
+	// three of these, so the menu says so rather than offering an action
+	// that would quietly do nothing.
+	BPopUpMenu* menu = new BPopUpMenu("taskctx", false, false);
+	const board::Status status = item->Task().status;
+	const bool running = item->Running();
+	if (status != board::Status::Done) {
+		BMenuItem* run = new BMenuItem("Run", new BMessage(gui::MSG_TASK_RUN));
+		run->SetEnabled(!running);
+		menu->AddItem(run);
+		BMenuItem* done = new BMenuItem("Mark done",
+			new BMessage(gui::MSG_TASK_DONE));
+		done->SetEnabled(!running);
+		menu->AddItem(done);
+	} else {
+		menu->AddItem(new BMenuItem("Reopen",
+			new BMessage(gui::MSG_TASK_REOPEN)));
+	}
+	menu->AddSeparatorItem();
+	BMenuItem* remove = new BMenuItem("Delete",
+		new BMessage(gui::MSG_TASK_DELETE));
+	remove->SetEnabled(!running);
+	menu->AddItem(remove);
+	menu->SetTargetForItems(fTarget);
+
+	BPoint screen = where;
+	ConvertToScreen(&screen);
+	// Asynchronous, so Go() returns before the user chooses; the menu
+	// must therefore delete itself rather than leak on every right-click.
+	menu->SetAsyncAutoDestruct(true);
+	menu->Go(screen, true, true, true);
 }
 
 
@@ -445,6 +512,8 @@ BoardWindow::MessageReceived(BMessage* msg)
 		}
 
 		case gui::MSG_TASK_RUN:
+		case gui::MSG_TASK_DONE:
+		case gui::MSG_TASK_REOPEN:
 		case gui::MSG_TASK_DELETE:
 			_PostForSelection(msg->what);
 			break;
