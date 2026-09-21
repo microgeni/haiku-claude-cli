@@ -543,18 +543,27 @@ ChatTabView::MessageReceived(BMessage* msg)
 	case gui::MSG_TOKENS: {
 		int32 input  = 0;
 		int32 output = 0;
-		int32 maxCtx = 0;
 		bool  ok     = true;
 		msg->FindInt32("input",  &input);
 		msg->FindInt32("output", &output);
-		msg->FindInt32("max",    &maxCtx);
+		// "max" rides along in this message but is the max OUTPUT tokens,
+		// not a context window — see the gauge below for why that
+		// mattered. It is deliberately not read here.
 		msg->FindBool("ok",      &ok);
 		// Remember whether the turn completed cleanly so MSG_WORKER_DONE
 		// only commits the mutated history on success.
 		fSession->SetTurnCommitted(ok);
 		fSession->AddTokens(input, output);
 		if (fTokenBar) {
-			fTokenBar->SetTokens(fSession->InputTokens(), maxCtx > 0 ? maxCtx : fSession->MaxTokens());
+			// The gauge is "how full is the context", so it is THIS
+			// turn's input — the whole conversation as actually sent and
+			// counted upstream. It was the session's cumulative input,
+			// which is the sum of every turn's context and so climbs past
+			// any window after a handful of turns, pinning the bar at
+			// 100% red where it said nothing. The cumulative totals are
+			// still shown, by SetStats, which is where they belong.
+			fTokenBar->SetTokens(input > 0 ? input : fSession->InputTokens(),
+			                     fContextWindow);
 			fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
 		}
 		break;
@@ -1548,7 +1557,7 @@ void ChatTabView::NewChat()
 	ClearOutput();
 	fSession->Reset();
 	if (fTokenBar) {
-		fTokenBar->SetTokens(0, fSession->MaxTokens());
+		fTokenBar->SetTokens(0, fContextWindow);
 		fTokenBar->SetStats(0, 0, 0);
 	}
 	_NotifyWindowStateChanged();
@@ -1899,6 +1908,14 @@ void ChatTabView::UpdateTokenBarPrice()
 	// Same hook, same trigger: every caller of this (model pick, tab switch,
 	// session restore) is exactly when the displayed model can change.
 	fTokenBar->SetModel(fSession->Model());
+
+	// The context window the bar measures against. The CLI has always
+	// resolved this properly for its auto-compact check; the bar was
+	// using the max *output* tokens as the denominator, which is a
+	// different number roughly twenty-five times smaller.
+	fContextWindow = models::DetectContextWindow(fSession->Model(),
+		config::Load().compact_context_window);
+	if (fContextWindow <= 0) fContextWindow = 200000;
 }
 
 
@@ -2116,14 +2133,38 @@ bool ChatTabView::LoadSession(const std::string& path)
 	// Apply the current zoom to the replayed transcript.
 	if (fZoomFactor != 1.0f) _ApplyZoom();
 
-	// Loaded sessions don't carry token totals; reset and show the
-	// replayed turn count so the bar stays consistent with the CLI.
+	// Loaded sessions don't carry token totals. An empty gauge would mean
+	// a 96k-token conversation looked identical to a fresh one until the
+	// first turn had already been paid for, so the context is estimated
+	// from the history now and replaced by the real count the moment a
+	// turn reports one.
 	fSession->ResetTokens();
 	if (fTokenBar) {
-		fTokenBar->SetTokens(0, fSession->MaxTokens());
+		fTokenBar->SetTokens(_EstimateContextTokens(), fContextWindow);
 		fTokenBar->SetStats(fSession->TurnCount(), 0, 0);
 	}
 	return true;
+}
+
+
+// A rough token count for the conversation as it stands, for the one
+// moment a real count is not available: a session just loaded from disk.
+//
+// Four bytes per token is the usual rule of thumb for English prose and
+// is wrong in both directions for code and for other languages — but the
+// question it answers is "is this conversation nearly full", where being
+// 20% out changes nothing and showing zero misleads completely.
+int ChatTabView::_EstimateContextTokens() const
+{
+	if (fSession == nullptr) return 0;
+	size_t bytes = 0;
+	const nlohmann::json& messages = fSession->Messages();
+	if (messages.is_array()) {
+		for (const auto& m : messages)
+			bytes += m.dump().size();
+	}
+	bytes += fSession->SystemPrompt().size();
+	return static_cast<int>(bytes / 4);
 }
 
 

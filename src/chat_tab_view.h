@@ -149,6 +149,9 @@ public:
 
 	// Push the session's model pricing into the token bar.
 	void UpdateTokenBarPrice();
+	// Rough context size from the history, for a session just loaded
+	// from disk where no real count has arrived yet.
+	int  _EstimateContextTokens() const;
 
 	// ── Transcript clipboard ─────────────────────────────────────────────
 	// The window's Edit menu drives these for the front tab; the
@@ -248,6 +251,10 @@ private:
 	BScrollView*    fScroll      = nullptr;
 	BButton*        fJumpBtn     = nullptr;
 	TokenBar*       fTokenBar    = nullptr;
+	// This session's context window, refreshed whenever the model can
+	// have changed. Cached rather than derived per turn because it needs
+	// a config read for the user's override.
+	int             fContextWindow = 200000;
 	InputView*      fInput       = nullptr;
 	BScrollView*    fInputScroll = nullptr;
 	InputContainer* fInputHost   = nullptr;
