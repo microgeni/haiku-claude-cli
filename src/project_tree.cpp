@@ -2,6 +2,7 @@
 
 #include "project_tree.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -504,11 +505,23 @@ ProjectTreeView::_Rebuild()
 				addSession(s, kLevelRoleSession, hasColor ? &color : nullptr);
 	}
 
-	// Unassigned: no role, or a role whose definition is gone. Bucketed by
-	// date because this pile is large and anonymous (every session from
-	// before roles existed), where a role's people are few and named.
-	// Emitting a bucket heading each time the bucket changes yields
-	// Today → Yesterday → This week → Earlier without a second pass.
+	// Unassigned: no role, or a role whose definition is gone. Shown only
+	// when it has something in it.
+	//
+	// Every conversation belongs to a role now, so this branch is empty
+	// in normal use and was a permanent empty heading. It is not deleted
+	// outright because it is the only place an orphan can appear — delete
+	// or rename a role and its conversations land here, and the sidebar
+	// is the only way to reach a session, so dropping the branch
+	// unconditionally would make them unreachable rather than merely
+	// unfiled. Bucketed by date, since this pile is anonymous where a
+	// role's people are few and named.
+	const bool anyLoose = std::any_of(fSessions.begin(), fSessions.end(),
+		[&knownRoles](const session::SessionInfo& s) {
+			return s.role.empty() || knownRoles.count(s.role) == 0;
+		});
+	if (!anyLoose) return;
+
 	heading("Unassigned", kLevelBranch);
 	const time_t today = TodayStart();
 	std::string bucket;
