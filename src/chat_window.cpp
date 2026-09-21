@@ -357,7 +357,7 @@ ClaudeTabView::OnTabRemoved(GTab* tab)
 	// which is null whenever the removed tab was not the selected one (or
 	// the container has no selection left). The card layout then keeps no
 	// visible item: the window shows an empty pane, and FrontTab() — and so
-	// _Session() — returns null, which is what made a following Cmd-T
+	// _Session() — returns null, which is what made a following _NewTab()
 	// misbehave. Re-select explicitly rather than trusting the fallthrough.
 	if (CountTabs() > 0 && FrontTab() == nullptr)
 		SelectTabAt(0);
@@ -577,7 +577,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
                         const std::string& initialPrompt, bool autoSend)
 	// NOT B_QUIT_ON_WINDOW_CLOSE: that quits the application whenever any
 	// window closes, which made the "only quit when this is the last chat
-	// window" logic in QuitRequested() dead code. With Cmd-N and now Cmd-T
+	// window" logic in QuitRequested() dead code. With Cmd-N (and tabs)
 	// that would close every conversation when one window is dismissed.
 	// B_DOCUMENT_WINDOW_LOOK (from f71c422): the resize corner and the
 	// slightly heavier border suit a window that holds work.
@@ -701,8 +701,6 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_NEW_WINDOW), 'N');
 	newWin->SetTarget(be_app);
 	fileMenu->AddItem(newWin);
-	fileMenu->AddItem(new BMenuItem("New Tab",
-		new BMessage(gui::MSG_NEW_TAB), 'T'));
 	// Cmd-W closes the TAB, not the window. Declaring the shortcut on this
 	// item replaces BWindow's built-in Cmd-W, which posts B_QUIT_REQUESTED
 	// to the window and would take every other tab with it. Closing the
@@ -1307,10 +1305,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_SESSION_NEW:
-		// The browser's New button. Pre-tabs this wiped the front tab's
-		// conversation to start over in place; with tabs, "new" means a
-		// new tab, the same as File ▸ New Tab. The window is the project,
-		// so the tab lands in the same project the browser is showing.
+		// No current sender: nothing in the tree or the menus posts this.
+		// Kept for a possible future sidebar New button. Pre-tabs this
+		// wiped the front tab's conversation to start over in place; with
+		// tabs, "new" means a new tab. The window is the project, so the
+		// tab would land in the same project the browser is showing.
 		_NewTab();
 		_RefreshSessionList();
 		break;
