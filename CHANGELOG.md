@@ -13,6 +13,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   everyone, so existing skills are unaffected. Tools ▸ Skills is scoped
   the same way and follows the front tab.
 
+- **The board moved out of the sidebar.** Tasks are no longer a branch
+  of the project tree — the kanban window shows them, and two views of
+  the same thing meant one of them was always the cramped one. **Assign
+  task…** on a person opens the board so a new task is still visible
+  the moment it is created.
+
 - **Skills are created automatically.** Finishing something worth
   repeating now writes the skill rather than offering to — the prompt to
   confirm arrived exactly when you had moved on. It says in one line what

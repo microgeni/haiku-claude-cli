@@ -67,6 +67,23 @@ void ChatWindow::_ToggleSessionList()
 // same lifecycle the session browser uses.
 void ChatWindow::_ToggleBoardWindow()
 {
+	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
+		const bool visible = !fBoardWindow->IsHidden();
+		if (visible) fBoardWindow->Hide();
+		fBoardWindow->Unlock();
+		if (visible) return;
+	}
+	_ShowBoardWindow();
+}
+
+
+// Ensure the board exists and is in front.
+//
+// Separate from the toggle because posting a task must not close the
+// board it just landed on. Now that tasks are not in the tree, this is
+// also the only feedback that a task was created at all.
+void ChatWindow::_ShowBoardWindow()
+{
 	if (fBoardWindow == nullptr) {
 		BRect frame = Frame();
 		frame.OffsetBy(gui::ScalePx(40), gui::ScalePx(40));
@@ -79,14 +96,10 @@ void ChatWindow::_ToggleBoardWindow()
 		return;
 	}
 
+	_FeedBoardWindow();
 	if (fBoardWindow->Lock()) {
-		if (fBoardWindow->IsHidden()) {
-			_FeedBoardWindow();
-			fBoardWindow->Show();
-			fBoardWindow->Activate(true);
-		} else {
-			fBoardWindow->Hide();
-		}
+		if (fBoardWindow->IsHidden()) fBoardWindow->Show();
+		fBoardWindow->Activate(true);
 		fBoardWindow->Unlock();
 	}
 }
@@ -154,8 +167,7 @@ void ChatWindow::_RefreshSessionList()
 		roles.push_back({ a.name, a.color, a.title });
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
-	fTree->SetBoard(board::List(fProjectDir), fRunningTasks);
-	// The board window, when open, shows the same tasks.
+	// Tasks are not in the tree: the board is its own window (§14).
 	_FeedBoardWindow();
 	_SyncTreeOpenState();
 
@@ -891,21 +903,19 @@ void ChatWindow::_RenameSelectedSession()
 // Board
 // ---------------------------------------------------------------------------
 
-// The task paths an action should apply to: those named in the message
-// when it came from the board window, otherwise the tree's selection.
+// The task paths an action should apply to, as named in the message.
 //
-// Two surfaces now drive the same actions and each has its own notion of
-// "selected", so the message carries the paths rather than either
-// surface reaching into the other.
+// The board window is the only surface that drives these actions now
+// that the tree no longer lists tasks, and it always attaches the paths
+// it means. Nothing is inferred from a selection elsewhere: an action
+// with no path is not a request to guess.
 std::vector<std::string> ChatWindow::_TaskPathsFrom(const BMessage* msg) const
 {
 	std::vector<std::string> paths;
-	if (msg != nullptr) {
-		const char* p = nullptr;
-		for (int32 i = 0; msg->FindString("path", i, &p) == B_OK; ++i)
-			if (p != nullptr && p[0] != '\0') paths.emplace_back(p);
-	}
-	if (paths.empty() && fTree != nullptr) paths = fTree->SelectedTasks();
+	if (msg == nullptr) return paths;
+	const char* p = nullptr;
+	for (int32 i = 0; msg->FindString("path", i, &p) == B_OK; ++i)
+		if (p != nullptr && p[0] != '\0') paths.emplace_back(p);
 	return paths;
 }
 
@@ -1059,6 +1069,11 @@ void ChatWindow::_NewTaskFor(const std::string& person)
 	                                     "Task:", "Post");
 	const std::string text = modal->Go();
 	if (text.find_first_not_of(" \t\n") == std::string::npos) return;
-	if (!board::Post(fProjectDir, text, person, std::string()).empty())
+	if (!board::Post(fProjectDir, text, person, std::string()).empty()) {
 		_RefreshSessionList();
+		// Tasks are not in the tree, so the board is where the new task
+		// becomes visible. Without this, posting one looks like nothing
+		// happened.
+		_ShowBoardWindow();
+	}
 }

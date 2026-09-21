@@ -28,8 +28,6 @@ const uint32 kLevelRole        = 2;   // one per role
 const uint32 kLevelRoleSession = 3;   // conversations in a role
 const uint32 kLevelBucket      = 2;   // date buckets under Unassigned
 const uint32 kLevelLooseSession = 3;  // conversations under a bucket
-const uint32 kLevelTaskBucket   = 2;  // To do / Doing / Done under Board
-const uint32 kLevelTask         = 3;
 
 const float kStripeWidth = 3.0f;
 
@@ -237,36 +235,6 @@ RoleTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 
 
 // ---------------------------------------------------------------------------
-// TaskTreeItem
-// ---------------------------------------------------------------------------
-
-TaskTreeItem::TaskTreeItem(const board::Task& task, uint32 level)
-	:
-	BStringItem("", level, false),
-	fPath(task.path),
-	fStatus(task.status)
-{
-	std::string label = task.title;
-	if (!task.assignee.empty()) label += "  \xE2\x86\x92 " + task.assignee;   // →
-	if (!task.from.empty())     label += "  (" + task.from + ")";
-	SetText(label.c_str());
-}
-
-void
-TaskTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
-{
-	if (fRunning) {
-		BFont bold(be_bold_font);
-		owner->SetFont(&bold);
-		BStringItem::DrawItem(owner, frame, complete);
-		owner->SetFont(be_plain_font);
-	} else {
-		BStringItem::DrawItem(owner, frame, complete);
-	}
-}
-
-
-// ---------------------------------------------------------------------------
 // ProjectTreeView
 // ---------------------------------------------------------------------------
 
@@ -300,27 +268,6 @@ ProjectTreeView::SetTeam(const std::vector<RoleInfo>& roles,
 	fRoles    = roles;
 	fSessions = sessions;
 	_Rebuild();
-}
-
-void
-ProjectTreeView::SetBoard(const std::vector<board::Task>& tasks,
-                          const std::set<std::string>& running)
-{
-	fTasks   = tasks;
-	fRunning = running;
-	_Rebuild();
-}
-
-std::vector<std::string>
-ProjectTreeView::SelectedTasks() const
-{
-	std::vector<std::string> paths;
-	int32 index = 0;
-	for (int32 n = 0; (index = CurrentSelection(n)) >= 0; ++n) {
-		const TaskTreeItem* item = dynamic_cast<const TaskTreeItem*>(ItemAt(index));
-		if (item != nullptr) paths.push_back(item->Path());
-	}
-	return paths;
 }
 
 // Repaint only the rows whose waiting state actually changed. No selection
@@ -476,29 +423,6 @@ ProjectTreeView::MouseDown(BPoint where)
 		return;
 	}
 
-	if (TaskTreeItem* task = dynamic_cast<TaskTreeItem*>(item)) {
-		if (secondary) {
-			if (!IsItemSelected(index)) Select(index);
-			BPopUpMenu* menu = new BPopUpMenu("taskctx", false, false);
-			const board::Status st = task->Status();
-			if (st != board::Status::Done)
-				menu->AddItem(new BMenuItem("Run", new BMessage(gui::MSG_TASK_RUN)));
-			if (st == board::Status::Done)
-				menu->AddItem(new BMenuItem("Reopen", new BMessage(gui::MSG_TASK_REOPEN)));
-			else
-				menu->AddItem(new BMenuItem("Mark done", new BMessage(gui::MSG_TASK_DONE)));
-			menu->AddSeparatorItem();
-			menu->AddItem(new BMenuItem("Delete", new BMessage(gui::MSG_TASK_DELETE)));
-			popup(menu);
-			return;
-		}
-		if (clicks >= 2 && task->Status() != board::Status::Done) {
-			if (!IsItemSelected(index)) Select(index);
-			BMessenger(fTarget).SendMessage(gui::MSG_TASK_RUN);
-			return;
-		}
-	}
-
 	if (SessionTreeItem* session = dynamic_cast<SessionTreeItem*>(item)) {
 		if (secondary) {
 			// Right-clicking a row outside the current selection makes it
@@ -597,29 +521,5 @@ ProjectTreeView::_Rebuild()
 			heading(bucket, kLevelBucket);
 		}
 		addSession(s, kLevelLooseSession, nullptr);
-	}
-
-	// Board: tasks by status. Only shown once there is one — an empty
-	// heading would be noise in a project that never uses the board.
-	if (!fTasks.empty()) {
-		heading("Board", kLevelBranch);
-		const board::Status buckets[] = {
-			board::Status::Doing,
-			board::Status::Todo,
-			board::Status::Blocked,
-			board::Status::Done,
-		};
-		for (board::Status bucket : buckets) {
-			bool any = false;
-			for (const board::Task& t : fTasks) if (t.status == bucket) { any = true; break; }
-			if (!any) continue;
-			heading(board::StatusLabel(bucket), kLevelTaskBucket);
-			for (const board::Task& t : fTasks) {
-				if (t.status != bucket) continue;
-				TaskTreeItem* item = new TaskTreeItem(t, kLevelTask);
-				item->SetRunning(fRunning.count(t.path) > 0);
-				AddItem(item);
-			}
-		}
 	}
 }

@@ -348,6 +348,7 @@ private:
 	void _ForgetRecentProject(const std::string& path);
 
 	void _ToggleBoardWindow();
+	void _ShowBoardWindow();
 	void _FeedBoardWindow();
 
 	void _RearmWatches();
@@ -365,7 +366,7 @@ private:
 	// ── Font zoom ──────────────────────────────────────────────────────────────
 
 	// ── Project sidebar (docked left, Genio-style tree) ──────────────────────
-	ProjectTreeView* fTree        = nullptr;  // team, sessions, board (Files later)
+	ProjectTreeView* fTree        = nullptr;  // team + sessions (Files later)
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses

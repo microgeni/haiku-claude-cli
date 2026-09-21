@@ -1121,8 +1121,9 @@ the tool description rather than a fixed org chart.
   do: work that outlives a turn, runs in parallel, or waits for the
   user. Tasks as files under `<root>/.claude/board/` with
   `claude:assignee` / `claude:status` / `claude:from` attributes (a
-  board is project state, so it lives in the repo, unlike a face); a
-  **Board** branch in the tree by status; `Assign` as the non-blocking
+  board is project state, so it lives in the repo, unlike a face);
+  shown as a kanban window by status (§14 — it began as a tree branch
+  and moved out); `Assign` as the non-blocking
   sibling of `Ask`; a task runs as a delegated turn when the user
   presses **Run** (user-gated by default; a per-person *autonomous*
   switch later); the result becomes the task's Done note and is told
@@ -1347,9 +1348,10 @@ the two latent semaphore bugs get fixed.
 
 ## 14. The board as a kanban window
 
-The board exists as a branch of the project tree (§12.4) and now also as
-a window of its own: four columns — To do, Doing, Done, Blocked — with
-tasks as cards you drag between them.
+The board is a window of its own: four columns — To do, In progress,
+Done, Blocked — with tasks as cards you drag between them. It began as
+a branch of the project tree (§12.4); that branch has since been
+removed, so the window is now the only place tasks are shown.
 
 ### 14.1 Why a window and not a tab
 
@@ -1368,14 +1370,28 @@ the tree is a column.
 
 Running a task, marking it done, reassigning and deleting are all
 things `ChatWindow` already does. Every action on the board is posted
-to it as **the same message the tree sends**, so there is one
-implementation of each and the board cannot drift from the tree.
+to it as **the same message the tree used to send**, so there is one
+implementation of each and the window holds no policy of its own.
 
-The one thing that had to change: those handlers used to read
-`fTree->SelectedTasks()` directly. Two surfaces now drive them and each
-has its own notion of "selected", so the message **carries the task
-paths explicitly** and `_TaskPathsFrom()` falls back to the tree only
-when none are named. Neither surface reaches into the other.
+Those handlers originally read `fTree->SelectedTasks()` directly. They
+now take the task paths **from the message**: `_TaskPathsFrom()` reads
+`"path"` and infers nothing from any selection elsewhere. While both
+surfaces existed this kept them from reaching into each other; now that
+the tree branch is gone it is what stops an action with no path from
+guessing at one.
+
+**The tree no longer lists tasks** (removed after the window landed —
+two views of the same thing, one of them cramped). Two consequences
+worth stating, because neither is visible in the diff that removes the
+branch:
+
+- `_NewTaskFor()` used to be made visible by the tree refresh that
+  followed it. With no branch to appear in, posting a task from
+  **Assign task…** would look like nothing happened, so it now shows
+  the board.
+- The board directory is still watched by the node monitor (§12.4), and
+  `_FeedBoardWindow()` still hangs off `_RefreshSessionList()`. The
+  refresh path outlived the branch that motivated it.
 
 Status is the only thing a drag writes, via `MSG_TASK_SET_STATUS`. A
 task with a turn in flight is **not the user's to move** — its status
