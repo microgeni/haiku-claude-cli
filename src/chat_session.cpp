@@ -315,6 +315,14 @@ ChatSession::_Spawn()
 	// Captured by value so the worker's tool sandbox is this session's
 	// working directory even if the user edits the setting mid-turn.
 	const std::string  workingDir   = effectiveDir;
+	// The role's tool allow-list, resolved on the owning thread like the
+	// prompt above: a role that no longer resolves gives an empty list,
+	// which means "all tools" — the same degradation as its prompt.
+	std::vector<std::string> allowedTools;
+	if (!fRole.empty()) {
+		if (const agents::Agent* agent = agents::Find(fRole))
+			allowedTools = agents::ToolAllowList(*agent);
+	}
 
 	fSink = new gui::GuiSink(target);
 	gui::GuiSink* sink = fSink;
@@ -333,12 +341,13 @@ ChatSession::_Spawn()
 	// touch it until after Join() in the MSG_WORKER_DONE handler, so there
 	// is no data race.
 	fWorker = std::thread([this, auth, model, maxTokens, systemPrompt, sink,
-	                       remote, promptText, target, workingDir, planMode]() {
+	                       remote, promptText, target, workingDir, planMode,
+	                       allowedTools]() {
 		// Anchor tool execution to THIS session's working directory. The
 		// context is thread-local, so two tabs running turns at once each
 		// get their own sandbox root instead of sharing the process cwd
 		// (docs/TABS_PLAN.md §4).
-		tools::ScopedContext toolContext({workingDir, &fTodos});
+		tools::ScopedContext toolContext({workingDir, &fTodos, allowedTools});
 		// Route every interruption check in api:: to THIS session's flag,
 		// so Stop in one tab cannot cancel a turn in another — and so
 		// starting a turn here cannot clear another tab's pending cancel.

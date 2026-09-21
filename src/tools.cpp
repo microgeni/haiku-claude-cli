@@ -57,6 +57,21 @@ const Context& CurrentContext()
 	return tl_context != nullptr ? *tl_context : kDefaultContext;
 }
 
+bool ToolAllowed(const std::string& name)
+{
+	const std::vector<std::string>& allowed = CurrentContext().allowedTools;
+	if (allowed.empty()) return true;
+	for (const std::string& a : allowed) {
+		if (a.size() != name.size()) continue;
+		bool same = true;
+		for (size_t i = 0; i < a.size() && same; ++i)
+			same = std::tolower(static_cast<unsigned char>(a[i]))
+			    == std::tolower(static_cast<unsigned char>(name[i]));
+		if (same) return true;
+	}
+	return false;
+}
+
 // The sandbox root for this thread. Falls back to the process working
 // directory, which is what the CLI wants (it chdir()s into the project).
 // Never returns a trailing slash, so prefix comparisons in
@@ -1725,12 +1740,29 @@ json Definitions() {
 		for (const auto& t : out)
 			if (IsReadOnly(t.value("name", std::string{})))
 				filtered.push_back(t);
+		out = std::move(filtered);
+	}
+
+	// Role allow-list: offer only what this turn's role may use, so the
+	// model never sees — and so never argues for — a tool it cannot have.
+	if (!CurrentContext().allowedTools.empty()) {
+		json filtered = json::array();
+		for (const auto& t : out)
+			if (ToolAllowed(t.value("name", std::string{})))
+				filtered.push_back(t);
 		return filtered;
 	}
 	return out;
 }
 
 ToolResult Run(const std::string& name, const json& input) {
+	// Second line of defence behind Definitions(): a call for a tool this
+	// role was not offered is refused, not executed.
+	if (!ToolAllowed(name)) {
+		return {"error: the tool `" + name + "` is not available to this role. "
+		        "Ask a colleague whose role has it, or report what you need.",
+		        true};
+	}
 	if (name == "Read")     return run_read(input);
 	if (name == "Glob")     return run_glob(input);
 	if (name == "Grep")     return run_grep(input);

@@ -49,7 +49,18 @@ struct Context {
 	// tabs each needs its own, or they overwrite each other's plans.
 	// Must outlive the turn — ChatSession owns it.
 	std::vector<Todo>* todos = nullptr;
+
+	// Tools this turn may use, by name; empty = all. Set from the role's
+	// allow-list (agents.h `tools:`) so a QA person is unable to Edit by
+	// construction, not by request. Enforced twice: Definitions() omits
+	// the rest so the model is never offered them, and Run() refuses them
+	// if a call arrives anyway.
+	std::vector<std::string> allowedTools;
 };
+
+// True if `name` is usable under the calling thread's context. Matches
+// case-insensitively so "bash" in a role file means Bash.
+bool ToolAllowed(const std::string& name);
 
 // Installs a context for the calling thread for its lifetime, restoring
 // the previous one on destruction (so nested turns / sub-agents nest).
