@@ -150,6 +150,14 @@ public:
 	// Push the session's model pricing into the token bar.
 	void UpdateTokenBarPrice();
 
+	// ── Transcript clipboard ─────────────────────────────────────────────
+	// The window's Edit menu drives these for the front tab; the
+	// transcript's own context menu drives them for the tab clicked in.
+	void CopySelection();
+	void SelectAllText();
+	void CopyTranscriptAsMarkdown();
+	bool HasSelection() const;
+
 private:
 	void _BuildLayout();
 
@@ -165,6 +173,26 @@ private:
 
 	// ── Turn lifecycle ───────────────────────────────────────────────────
 	void _LaunchWorker(const std::string& userText);
+	// A fenced code block as it sits in the transcript: the text range it
+	// occupies in fOutput, and the raw source that produced it. The range
+	// is what turns a right-click into "which block is this", and the raw
+	// text is what goes on the clipboard — the rendered runs carry syntax
+	// colouring and a language label that nobody wants pasted.
+	struct CodeBlock {
+		int32       start = 0;
+		int32       end   = 0;
+		std::string text;
+		std::string lang;
+	};
+	std::vector<CodeBlock> fCodeBlocks;
+
+	// Build and run the transcript's context menu at a right-click.
+	void _ShowTranscriptMenu(const BMessage* msg);
+	// Index of the code block containing `offset`, or -1.
+	int  _CodeBlockAt(int32 offset) const;
+	// Put `text` on the system clipboard, replacing its contents.
+	static bool _ToClipboard(const std::string& text);
+
 	void _HandlePermRequest(BMessage* msg);
 	void _HandleChoiceRequest(BMessage* msg);
 

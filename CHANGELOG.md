@@ -40,6 +40,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The transcript can be copied.** It was selectable but had no copy path
+  at all — `BTextView` does not bind Cmd-C itself, so a selection could be
+  made and then not taken anywhere. Edit now has **Copy** (Cmd-C),
+  **Select All** (Cmd-A) and **Copy Conversation as Markdown**, and
+  right-clicking the transcript offers the same plus **Copy Code Block**
+  for the fenced block under the pointer, which copies the original source
+  rather than the syntax-highlighted rendering. Cmd-C is routed to
+  whichever text view has focus, so it still copies from the input while
+  typing.
+
 - **Board attributes are actually queryable.** `board::EnsureIndexes()`
   created its BFS indexes on the *boot* volume unconditionally, while
   tasks live under the project root — routinely a different disk.

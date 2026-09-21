@@ -6,8 +6,13 @@
 
 #include <Bitmap.h>
 #include <LayoutUtils.h>
+#include <Looper.h>
+#include <Message.h>
 #include <TextView.h>
 #include <View.h>
+#include <Window.h>
+
+#include "gui_messages.h"
 
 // gui_views — the custom BView / BTextView subclasses used to build the chat
 // window's layout. Extracted from chat_window so the window's implementation
@@ -131,6 +136,34 @@ public:
 		// Keep word-wrap tracking the (shrinking) frame width without
 		// reporting that width back to the layout.
 		SetTextRect(Bounds().InsetByCopy(4.0f, 4.0f));
+	}
+
+	// Right-click opens the transcript's context menu (Copy, Copy Code
+	// Block, …). The view does not build the menu itself: it knows nothing
+	// about code blocks or the conversation, so it reports the click —
+	// with the text offset under it — to its owner and lets ChatTabView
+	// decide what the menu should contain.
+	void MouseDown(BPoint where) override
+	{
+		uint32 buttons = 0;
+		if (BMessage* msg = Window() != nullptr ? Window()->CurrentMessage()
+		                                        : nullptr)
+			msg->FindInt32("buttons", reinterpret_cast<int32*>(&buttons));
+
+		if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0) {
+			BMessage notice(gui::MSG_TRANSCRIPT_MENU);
+			notice.AddInt32("offset", OffsetAt(where));
+			notice.AddPoint("where", ConvertToScreen(where));
+			// A right-click inside an existing selection keeps it, so
+			// "Copy" acts on what the user already highlighted.
+			int32 selStart = 0, selEnd = 0;
+			GetSelection(&selStart, &selEnd);
+			notice.AddInt32("sel_start", selStart);
+			notice.AddInt32("sel_end",   selEnd);
+			if (BLooper* looper = Looper()) looper->PostMessage(&notice, Parent());
+			return;
+		}
+		BTextView::MouseDown(where);
 	}
 };
 

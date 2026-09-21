@@ -106,6 +106,17 @@ constexpr uint32_t MSG_PRESENT_PROMPT = 'PRPT';
 // make an external edit visibly stutter the UI.
 constexpr uint32_t MSG_TREE_REFRESH = 'TRFR';
 
+// ── Transcript clipboard ──────────────────────────────────────────────────
+// Right-click in the transcript: the text view reports the click and its
+// offset, and ChatTabView builds the menu (it is the only one that knows
+// where the code blocks are). The menu's own items come back as the
+// MSG_COPY_* codes.
+constexpr uint32_t MSG_TRANSCRIPT_MENU = 'TRMN'; // int32 "offset", BPoint "where"
+constexpr uint32_t MSG_COPY_SELECTION  = 'CPSL';
+constexpr uint32_t MSG_COPY_CODE       = 'CPCD'; // int32 "index" into the blocks
+constexpr uint32_t MSG_COPY_MARKDOWN   = 'CPMD'; // whole transcript as Markdown
+constexpr uint32_t MSG_SELECT_ALL      = 'SLAL';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H

@@ -274,6 +274,7 @@ private:
 	BMenuItem*     fPlanItem      = nullptr;  // Tools > Plan Mode (checkmark)
 	BMenuItem*     fRemoteItem    = nullptr;  // Tools > Remote Control (checkmark)
 	BMenu*         fSkillMenu    = nullptr;  // Tools > Skills (rebuilt on demand)
+	BMenuItem*     fCopyItem = nullptr;   // Edit ▸ Copy; greyed without a selection
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
 	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar

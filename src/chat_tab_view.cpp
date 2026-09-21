@@ -16,15 +16,18 @@
 #include <string>
 
 #include <Alert.h>
+#include <Clipboard.h>
 #include <Bitmap.h>
 #include <ControlLook.h>
 #include <Entry.h>
 #include <File.h>
 #include <LayoutBuilder.h>
+#include <MenuItem.h>
 #include <Message.h>
 #include <MessageFilter.h>
 #include <Looper.h>
 #include <NodeInfo.h>
+#include <PopUpMenu.h>
 #include <Path.h>
 #include <Screen.h>
 #include <ScrollBar.h>
@@ -460,6 +463,30 @@ ChatTabView::MessageReceived(BMessage* msg)
 	case gui::MSG_ASK_PERM:
 		_HandlePermRequest(msg);
 		break;
+
+	case gui::MSG_TRANSCRIPT_MENU:
+		_ShowTranscriptMenu(msg);
+		break;
+
+	case gui::MSG_COPY_SELECTION:
+		CopySelection();
+		break;
+
+	case gui::MSG_SELECT_ALL:
+		SelectAllText();
+		break;
+
+	case gui::MSG_COPY_MARKDOWN:
+		CopyTranscriptAsMarkdown();
+		break;
+
+	case gui::MSG_COPY_CODE: {
+		int32 index = -1;
+		msg->FindInt32("index", &index);
+		if (index >= 0 && index < static_cast<int32>(fCodeBlocks.size()))
+			_ToClipboard(fCodeBlocks[index].text);
+		break;
+	}
 
 	case gui::MSG_PRESENT_PROMPT:
 		// Posted by the window after it made this tab the front one, so
@@ -1198,6 +1225,12 @@ void ChatTabView::_FlushCodeBlock()
 	// attached to the screen, causing GPF crashes on SendMessage().
 	// Styled BTextView runs are simpler and crash-free.
 
+	// Where this block starts in the transcript, so a right-click inside
+	// it can find it again. Recorded before the language label so the
+	// label counts as part of the block for hit-testing — it reads as part
+	// of it on screen — while the clipboard still gets only the source.
+	const int32 blockStart = fOutput != nullptr ? fOutput->TextLength() : 0;
+
 	if (fMdRenderer) {
 		// ── Language label (italic, dim) ─────────────────────────────────
 		if (!fCodeLang.empty()) {
@@ -1260,6 +1293,19 @@ void ChatTabView::_FlushCodeBlock()
 		md::Run sep;
 		sep.text = "\n";
 		fMdRenderer->AppendRun(sep);
+
+		// The block now occupies [blockStart, here). Store the raw source
+		// rather than the rendered text: the latter carries the language
+		// label and would paste back with the highlighting's line breaks.
+		if (fOutput != nullptr) {
+			CodeBlock cb;
+			cb.start = blockStart;
+			cb.end   = fOutput->TextLength();
+			cb.text  = fCodeBuffer;
+			cb.lang  = fCodeLang;
+			if (cb.end > cb.start) fCodeBlocks.push_back(std::move(cb));
+		}
+
 		if (stick) fMdRenderer->ScrollToEnd();
 	} else {
 		_AppendText(fCodeBuffer);
@@ -1514,6 +1560,8 @@ void ChatTabView::ClearOutput()
 		delete v;
 	}
 	fCodeViews.clear();
+	// The ranges describe offsets into a buffer that no longer exists.
+	fCodeBlocks.clear();
 	// Reset the TextRect to fit the now-empty view.
 	fOutput->SetTextRect(fOutput->Bounds().InsetByCopy(4, 4));
 	// The buffer is empty; keep the user's chosen factor so new text is
@@ -1585,6 +1633,121 @@ ChatTabView::_PresentPendingPrompt()
 		_HandlePermRequest(&request);
 	else
 		_HandleChoiceRequest(&request);
+}
+
+
+// ── Transcript clipboard ───────────────────────────────────────────────────
+
+// Replace the clipboard's contents with `text`. Returns false if the
+// clipboard could not be locked, which is not worth surfacing to the user
+// — it means something else holds it for the moment.
+bool ChatTabView::_ToClipboard(const std::string& text)
+{
+	if (text.empty()) return false;
+	if (be_clipboard == nullptr || !be_clipboard->Lock()) return false;
+
+	bool ok = false;
+	be_clipboard->Clear();
+	if (BMessage* clip = be_clipboard->Data()) {
+		clip->AddData("text/plain", B_MIME_TYPE, text.data(), text.size());
+		ok = (be_clipboard->Commit() == B_OK);
+	}
+	be_clipboard->Unlock();
+	return ok;
+}
+
+
+bool ChatTabView::HasSelection() const
+{
+	if (fOutput == nullptr) return false;
+	int32 start = 0, end = 0;
+	fOutput->GetSelection(&start, &end);
+	return end > start;
+}
+
+
+void ChatTabView::CopySelection()
+{
+	if (fOutput == nullptr) return;
+	int32 start = 0, end = 0;
+	fOutput->GetSelection(&start, &end);
+	if (end <= start) return;
+
+	std::string out(static_cast<size_t>(end - start), '\0');
+	fOutput->GetText(start, end - start, &out[0]);
+	_ToClipboard(out);
+}
+
+
+void ChatTabView::SelectAllText()
+{
+	if (fOutput != nullptr) fOutput->SelectAll();
+}
+
+
+// The whole conversation as Markdown — the same serialization the export
+// panel writes, so what you paste matches what you would have saved.
+void ChatTabView::CopyTranscriptAsMarkdown()
+{
+	if (!fSession) return;
+	_ToClipboard(transcript::ToMarkdown(
+		fSession->Topic(), fSession->Model(), fSession->TurnCount(),
+		fSession->Messages()));
+}
+
+
+int ChatTabView::_CodeBlockAt(int32 offset) const
+{
+	for (size_t i = 0; i < fCodeBlocks.size(); ++i) {
+		if (offset >= fCodeBlocks[i].start && offset < fCodeBlocks[i].end)
+			return static_cast<int>(i);
+	}
+	return -1;
+}
+
+
+void ChatTabView::_ShowTranscriptMenu(const BMessage* msg)
+{
+	if (msg == nullptr) return;
+
+	int32 offset = 0;
+	BPoint where;
+	msg->FindInt32("offset", &offset);
+	if (msg->FindPoint("where", &where) != B_OK) return;
+
+	int32 selStart = 0, selEnd = 0;
+	msg->FindInt32("sel_start", &selStart);
+	msg->FindInt32("sel_end",   &selEnd);
+	const bool hasSelection = selEnd > selStart;
+
+	BPopUpMenu* menu = new BPopUpMenu("transcript", false, false);
+
+	BMenuItem* copy = new BMenuItem("Copy",
+	    new BMessage(gui::MSG_COPY_SELECTION), 'C');
+	copy->SetEnabled(hasSelection);
+	menu->AddItem(copy);
+
+	// The block under the pointer, if any. Offered above the generic
+	// actions because it is the specific thing that was clicked.
+	const int block = _CodeBlockAt(offset);
+	if (block >= 0) {
+		std::string label = "Copy Code Block";
+		if (!fCodeBlocks[block].lang.empty())
+			label += " (" + fCodeBlocks[block].lang + ")";
+		BMessage* m = new BMessage(gui::MSG_COPY_CODE);
+		m->AddInt32("index", block);
+		menu->AddItem(new BMenuItem(label.c_str(), m));
+	}
+
+	menu->AddSeparatorItem();
+	menu->AddItem(new BMenuItem("Select All",
+	    new BMessage(gui::MSG_SELECT_ALL), 'A'));
+	menu->AddItem(new BMenuItem("Copy Conversation as Markdown",
+	    new BMessage(gui::MSG_COPY_MARKDOWN)));
+
+	menu->SetTargetForItems(this);
+	menu->SetAsyncAutoDestruct(true);
+	menu->Go(where, true, true, true);
 }
 
 

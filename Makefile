@@ -636,6 +636,16 @@ $(UNIT_BUILDDIR)/dir_watch_test: tests/unit/dir_watch_test.cpp src/dir_watch.cpp
 	    tests/unit/dir_watch_test.cpp src/dir_watch.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/dir_watch_test
+
+# Clipboard contract. Asserts the round trip under the field name and type
+# other Haiku applications read, since getting those wrong still commits
+# successfully and simply cannot be pasted anywhere.
+$(UNIT_BUILDDIR)/clipboard_test: tests/unit/clipboard_test.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/clipboard_test.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/clipboard_test
 endif
 
 test-unit: $(UNIT_BINS)

@@ -24,6 +24,7 @@
 #include "gtab/TabsContainer.h"
 #pragma GCC diagnostic pop
 #include <CardLayout.h>
+#include <Clipboard.h>
 #include <CardView.h>
 
 #include <algorithm>
@@ -873,6 +874,18 @@ void ChatWindow::_BuildMenuBar()
 
 	// ── Edit ────────────────────────────────────────────────────────────────
 	BMenu* editMenu = new BMenu("Edit");
+	// Copy comes first, as it does in every other Haiku app. The
+	// transcript was selectable but had no copy path at all: BTextView
+	// does not bind Cmd-C itself, so without a menu item the selection
+	// could be made and then not taken anywhere.
+	fCopyItem = new BMenuItem("Copy",
+		new BMessage(gui::MSG_COPY_SELECTION), 'C');
+	editMenu->AddItem(fCopyItem);
+	editMenu->AddItem(new BMenuItem("Select All",
+		new BMessage(gui::MSG_SELECT_ALL), 'A'));
+	editMenu->AddItem(new BMenuItem("Copy Conversation as Markdown",
+		new BMessage(gui::MSG_COPY_MARKDOWN)));
+	editMenu->AddSeparatorItem();
 	editMenu->AddItem(new BMenuItem("Clear Chat",
 		new BMessage(gui::MSG_CLEAR_OUTPUT), 'L'));
 	editMenu->AddItem(new BMenuItem("Find\xE2\x80\xA6", // …
@@ -1812,6 +1825,36 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_RefreshSessionList();
 		break;
 
+	// Edit-menu clipboard actions. A menu shortcut is swallowed by the
+	// window before any view sees the key, so Cmd-C typed while the input
+	// has focus would otherwise copy the transcript — or nothing — instead
+	// of the text being edited. Route to whichever text view has focus and
+	// fall back to the transcript, which is what the menu bar means when
+	// nothing is focused.
+	case gui::MSG_COPY_SELECTION: {
+		if (BTextView* tv = dynamic_cast<BTextView*>(CurrentFocus())) {
+			int32 selStart = 0, selEnd = 0;
+			tv->GetSelection(&selStart, &selEnd);
+			if (selEnd > selStart) {
+				tv->Copy(be_clipboard);
+				break;
+			}
+		}
+		if (_Tab() != nullptr) _Tab()->CopySelection();
+		break;
+	}
+
+	case gui::MSG_SELECT_ALL:
+		if (BTextView* tv = dynamic_cast<BTextView*>(CurrentFocus()))
+			tv->SelectAll();
+		else if (_Tab() != nullptr)
+			_Tab()->SelectAllText();
+		break;
+
+	case gui::MSG_COPY_MARKDOWN:
+		if (_Tab() != nullptr) _Tab()->CopyTranscriptAsMarkdown();
+		break;
+
 	case gui::MSG_TAB_STATE:		// The front tab's session changed underneath us (model, topic,
 		// loaded file, turn finished). Resync everything window-scoped that
 		// is derived from it.
@@ -2088,6 +2131,18 @@ void ChatWindow::_SyncChromeToSession()
 	session->SetAgents(_Agents());
 
 	if (fInputItem && _Tab() != nullptr) fInputItem->SetMarked(_Tab()->InputVisible());
+	// Copy is only meaningful with a selection; the menu says so. Checked
+	// against the focused view first, for the same reason the handler
+	// routes there.
+	if (fCopyItem != nullptr) {
+		bool canCopy = _Tab() != nullptr && _Tab()->HasSelection();
+		if (BTextView* tv = dynamic_cast<BTextView*>(CurrentFocus())) {
+			int32 selStart = 0, selEnd = 0;
+			tv->GetSelection(&selStart, &selEnd);
+			canCopy = canCopy || selEnd > selStart;
+		}
+		fCopyItem->SetEnabled(canCopy);
+	}
 	// Plan mode belongs to the session, so the checkmark follows the front
 	// tab rather than a process-wide toggle.
 	if (fPlanItem) fPlanItem->SetMarked(session->PlanMode());
