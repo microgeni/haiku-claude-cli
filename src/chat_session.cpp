@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <set>
 #include <utility>
 
@@ -388,6 +389,31 @@ ChatSession::_Spawn()
 		api::ScopedPlanMode planScope(planMode);
 		fCancel.store(false, std::memory_order_relaxed);
 
+		// Nothing may escape this lambda: an exception leaving a
+		// std::thread calls std::terminate() and kills the whole app.
+		// api::SendWithTools() reaches nlohmann::json, which throws on a
+		// truncated or malformed SSE chunk, so this is a live path.
+		// (Ported from bb2918c, which fixed it in the window-owned worker
+		// this one replaced.)
+		//
+		// The tab joins this thread, deletes fSink and stops the spinner
+		// when MSG_WORKER_DONE arrives. If it were never posted the tab
+		// would stay stuck "busy" with the turn unrecoverable, so it is
+		// posted on every exit path.
+		struct DoneGuard {
+			BMessenger target;
+			~DoneGuard() { target.SendMessage(gui::MSG_WORKER_DONE); }
+		} doneGuard { BMessenger(target) };
+
+		// Releases the remote turn lock however this scope exits. Armed
+		// only once the turn is actually acquired, so acquire/release
+		// stay balanced (the old code released whenever remote was
+		// non-null even though it acquired only with a primary user).
+		struct TurnGuard {
+			telegram::RemoteControl* remote = nullptr;
+			~TurnGuard() { if (remote) remote->ReleaseTurn(); }
+		} turnGuard;
+
 		// With no remote, the active sink is just the GuiSink. With remote
 		// active, tee the GuiSink and a TelegramSink so the turn appears on
 		// both surfaces. AcquireTurn() serialises against the remote poll
@@ -396,37 +422,43 @@ ChatSession::_Spawn()
 		std::unique_ptr<TeeSink>                tee;
 		OutputSink* active = sink;
 
-		if (remote && remote->PrimaryUserId() != 0) {
-			remote->AcquireTurn();
-			remote->SendPromptNotice(promptText);
-			tgSink = std::make_unique<telegram::TelegramSink>(
-				remote->GetClient(),
-				remote->PrimaryUserId(),
-				remote->AllowDestructive(),
-				remote->AllowedToolsRef(),
-				remote->PermQueueRef());
-			tgSink->BeginMessage("assistant");
-			tee = std::make_unique<TeeSink>(sink, tgSink.get());
-			active = tee.get();
-		}
+		try {
+			if (remote && remote->PrimaryUserId() != 0) {
+				remote->AcquireTurn();
+				turnGuard.remote = remote;
+				remote->SendPromptNotice(promptText);
+				tgSink = std::make_unique<telegram::TelegramSink>(
+					remote->GetClient(),
+					remote->PrimaryUserId(),
+					remote->AllowDestructive(),
+					remote->AllowedToolsRef(),
+					remote->PermQueueRef());
+				tgSink->BeginMessage("assistant");
+				tee = std::make_unique<TeeSink>(sink, tgSink.get());
+				active = tee.get();
+			}
 
-		const api::SendResult result = api::SendWithTools(auth, model,
-			maxTokens, fWorkerMessages, systemPrompt, active);
-		sink->EndMessage();
-
-		if (remote) {
+			const api::SendResult result = api::SendWithTools(auth, model,
+				maxTokens, fWorkerMessages, systemPrompt, active);
+			sink->EndMessage();
 			if (tgSink) tgSink->EndMessage();
-			remote->ReleaseTurn();
-		}
 
-		BMessage tokMsg(gui::MSG_TOKENS);
-		tokMsg.AddInt32("input",  result.input_tokens);
-		tokMsg.AddInt32("output", result.output_tokens);
-		tokMsg.AddInt32("max",    maxTokens);
-		tokMsg.AddBool("ok", result.exit_code == 0);
-		BMessenger t(target);
-		t.SendMessage(&tokMsg);
-		t.SendMessage(gui::MSG_WORKER_DONE);
+			BMessage tokMsg(gui::MSG_TOKENS);
+			tokMsg.AddInt32("input",  result.input_tokens);
+			tokMsg.AddInt32("output", result.output_tokens);
+			tokMsg.AddInt32("max",    maxTokens);
+			tokMsg.AddBool("ok", result.exit_code == 0);
+			BMessenger(target).SendMessage(&tokMsg);
+		} catch (const std::exception& e) {
+			sink->OnError(std::string("turn failed: ") + e.what());
+			sink->EndMessage();
+			config::LogLine(std::string("worker exception: ") + e.what());
+		} catch (...) {
+			sink->OnError("turn failed: unknown exception");
+			sink->EndMessage();
+			config::LogLine("worker exception: unknown");
+		}
+		// doneGuard posts MSG_WORKER_DONE; turnGuard releases the remote.
 	});
 	// NOTE: do NOT detach — joined in Join() so fSink is never freed while
 	// the worker still holds it.
@@ -754,20 +786,31 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	sink.OnNotice("\xF0\x9F\xA4\x9D " + from + " asks\xE2\x80\xA6");   // 🤝
 
 	api::SendResult result;
+	bool threw = false;
 	{
 		tools::ScopedContext toolContext({effectiveDir, &fTodos, allowedTools});
 		ScopedCurrent current(this);
 		// The asker's cancel flag stays installed on this thread: Stop in
 		// the asker's tab stops the colleague's turn too, which is what a
 		// user pressing Stop means.
-		result = api::SendWithTools(auth, model, maxTokens, messages,
-		                            systemPrompt, &sink);
+		try {
+			result = api::SendWithTools(auth, model, maxTokens, messages,
+			                            systemPrompt, &sink);
+		} catch (const std::exception& e) {
+			// Same exposure as the worker: a throw here would unwind the
+			// ASKER's worker thread and terminate the app.
+			config::LogLine(std::string("delegated turn exception: ") + e.what());
+			threw = true;
+		} catch (...) {
+			config::LogLine("delegated turn exception: unknown");
+			threw = true;
+		}
 	}
 
 	fSink = prevSink;
 	fDelegated.store(false);
 
-	if (result.exit_code != 0 || result.assistant_text.empty())
+	if (threw || result.exit_code != 0 || result.assistant_text.empty())
 		return fail(Label() + " could not answer (request failed).");
 
 	AddTokens(result.input_tokens, result.output_tokens);
