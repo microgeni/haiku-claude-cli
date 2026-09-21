@@ -312,6 +312,68 @@ GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES) \
 GUI_LIBS     := $(CURL_LIBS) $(OPENSSL_LIBS) $(YAMLCPP_LIBS) \
                 -pthread -lbe -lshared -lnetwork -ltracker -ltranslation $(GUI_EXTRA_LIBS)
 
+# ---------------------------------------------------------------------------
+# Application resources (Haiku)
+# ---------------------------------------------------------------------------
+# The signature, flags, version and icon must live in the binary as real
+# resources, not only as BFS attributes: BAppFileInfo reads resources, and
+# attributes are lost the moment the file is copied by anything that does
+# not preserve them (install(1), zip, git, an HTTP download). We therefore
+# do both — xres for resources, addattr for the attributes Tracker uses to
+# render the file in place.
+GUI_RDEF_IN := assets/claude-gui.rdef.in
+GUI_RDEF    := $(BUILDDIR)/claude-gui.rdef
+GUI_RSRC    := $(BUILDDIR)/claude-gui.rsrc
+
+# VERSION ("1.16.0") split for the rdef's app_version block. Missing
+# components default to 0, so a two-part "1.17" still compiles.
+VER_MAJOR  := $(or $(word 1,$(subst ., ,$(PKG_VERSION))),0)
+VER_MIDDLE := $(or $(word 2,$(subst ., ,$(PKG_VERSION))),0)
+VER_MINOR  := $(or $(word 3,$(subst ., ,$(PKG_VERSION))),0)
+
+# $(call stamp-gui-resources,<binary>) — compile the rdef and merge it, plus
+# the HVIF icon, into <binary>. Silently skipped where rc/xres do not exist
+# (i.e. the macOS prototype build), since the GUI is Haiku-only anyway.
+#
+# NOTE: `xres -o` *replaces* the output file's entire resource section with
+# whatever that single invocation accumulates — it does not read what is
+# already there. The rdef resources and the icon therefore have to be added
+# in one command; two calls would leave only the second one's resources.
+define stamp-gui-resources
+	@if command -v rc >/dev/null 2>&1 && command -v xres >/dev/null 2>&1; then \
+	    echo "  generating $(GUI_RDEF) (version $(PKG_VERSION))"; \
+	    sed -e 's/@MAJOR@/$(VER_MAJOR)/g'   \
+	        -e 's/@MIDDLE@/$(VER_MIDDLE)/g' \
+	        -e 's/@MINOR@/$(VER_MINOR)/g'   \
+	        -e 's/@VERSION@/$(PKG_VERSION)/g' \
+	        $(GUI_RDEF_IN) > $(GUI_RDEF); \
+	    rc -o $(GUI_RSRC) $(GUI_RDEF); \
+	    echo "  merging resources into $(1)"; \
+	    if [ -f "$(ICON_HVIF)" ]; then \
+	        xres -o "$(1)" $(GUI_RSRC) -a 'VICN:101:BEOS:ICON' "$(ICON_HVIF)"; \
+	    else \
+	        xres -o "$(1)" $(GUI_RSRC); \
+	    fi; \
+	    command -v mimeset >/dev/null 2>&1 && mimeset -f "$(1)" || true; \
+	else \
+	    echo "  (skipping resource merge — no rc/xres)"; \
+	fi
+endef
+
+# $(call stamp-gui-attributes,<binary>) — the BFS attributes Tracker reads
+# to draw the file. Resources cover the copied-binary case; these cover the
+# in-place case and cost nothing.
+define stamp-gui-attributes
+	@if command -v addattr >/dev/null 2>&1; then \
+	    if [ -f "$(ICON_HVIF)" ]; then \
+	        echo "  stamping BEOS:ICON on $(1)"; \
+	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$(1)"; \
+	    fi; \
+	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
+	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$(1)"; \
+	fi
+endef
+
 $(BUILDDIR)/gui_%.o: $(SRCDIR)/%.cpp | $(BUILDDIR)
 	@mkdir -p $(@D)
 	$(CXX) $(GUI_CXXFLAGS) -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
@@ -325,16 +387,10 @@ $(BUILDDIR)/gui_gtab/%.o: $(SRCDIR)/gtab/%.cpp | $(BUILDDIR)
 	@mkdir -p $(@D)
 	$(CXX) $(GUI_CXXFLAGS) -Wno-unused-parameter -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
 
-$(GUI_BIN): $(GUI_OBJS) | $(BUILDDIR)
-	$(CXX) $(LDFLAGS) -o $@ $^ $(GUI_LIBS)
-	@if command -v addattr >/dev/null 2>&1; then \
-	    if [ -f "$(ICON_HVIF)" ]; then \
-	        echo "  stamping BEOS:ICON on $(GUI_BIN)"; \
-	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$@"; \
-	    fi; \
-	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
-	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$@"; \
-	fi
+$(GUI_BIN): $(GUI_OBJS) $(GUI_RDEF_IN) | $(BUILDDIR)
+	$(CXX) $(LDFLAGS) -o $@ $(GUI_OBJS) $(GUI_LIBS)
+	$(call stamp-gui-resources,$@)
+	$(call stamp-gui-attributes,$@)
 
 -include $(GUI_DEPS)
 
@@ -359,15 +415,11 @@ install-gui: $(GUI_BIN)
 	    install -m 644 assets/data/languages/* "$(DESTDIR)$(GUI_DATADIR)/languages/" 2>/dev/null || true; \
 	fi
 	@if command -v addattr >/dev/null 2>&1; then \
-	    if [ -f "$(ICON_HVIF)" ]; then \
-	        echo "  stamping BEOS:ICON on $(APPSDIR)/Claude"; \
-	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$(DESTDIR)$(APPSDIR)/Claude"; \
-	    fi; \
-	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
-	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$(DESTDIR)$(APPSDIR)/Claude"; \
+	    echo "  stamping icon/signature attributes on $(APPSDIR)/Claude"; \
 	else \
 	    echo "  (skipping icon/sig stamp — no addattr)"; \
 	fi
+	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/Claude)
 	@echo "  installed: $(APPSDIR)/Claude"
 
 # Optimized build in a separate directory so it doesn't invalidate

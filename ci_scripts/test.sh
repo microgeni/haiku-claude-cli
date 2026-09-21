@@ -67,5 +67,9 @@ step "config tool-permission policy tests"
 bash tests/config_tool_policy_test.sh
 echo "PASS"
 
+step "GUI application resources (rdef → rc → xres)"
+sh tests/gui_resources_test.sh
+echo "PASS"
+
 echo
 echo "=== all tests passed ==="
