@@ -1382,9 +1382,9 @@ task with a turn in flight is **not the user's to move** — its status
 is about to be written by the run that owns it — so `ChatWindow` drops
 the message for any path in `fRunningTasks`.
 
-### 14.3 Two traps in BListView worth naming
+### 14.3 Three traps worth naming
 
-Both were live in the first draft and neither announces itself.
+All three were live in the first draft and none announces itself.
 
 - **`"source"` is not the view.** `BInvoker::Invoke` adds a `"source"`
   pointer, and it is tempting to compare it against the list that sent
@@ -1403,6 +1403,24 @@ Both were live in the first draft and neither announces itself.
   the others**; an echo arrives with none and stops there. A re-entrancy
   flag does not work here, because the echo is queued rather than
   delivered inside the call.
+
+- **A `BStringView` caps the width of everything above it.** Its
+  `MaxSize()` is its *preferred* width — measured, 74px for "To do" —
+  not `B_SIZE_UNLIMITED`. A vertical group is no wider than its most
+  constrained child, so each column was capped at the width of its own
+  label, the strip at the sum of the four, and
+  `B_AUTO_UPDATE_SIZE_LIMITS` handed that straight to the window.
+  Measured: **min and max width both came out at 375px** — equal, so
+  the board opened narrow *and could not be resized at all*, and the
+  900px frame it was given was silently clamped. With
+  `SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET))` on the
+  headers: min 507, max unlimited, frame honoured.
+
+  The general rule: **a label in a layout is a width constraint unless
+  you say otherwise.** When a window will not resize, measure the
+  window's own size limits first — if min equals max, the cause is a
+  child's maximum, and the culprit is usually the most innocent view
+  present.
 
 ### 14.4 Staying in step
 
@@ -1430,3 +1448,6 @@ Lifecycle is §9.7 rule 6: the board hides rather than closes, and
 - B6 Double-clicking a Done card does not run it.
 - B7 Cmd-Q with the board open quits the application. With the board
   open *and* hidden, likewise.
+- B8 The board opens at its intended size and can be resized wider and
+  narrower. (Regression guard: the window's min and max width must not
+  be equal.)

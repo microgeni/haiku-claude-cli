@@ -199,8 +199,23 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 			(std::string("scroll-") + ColumnLabel(kStatuses[i])).c_str(),
 			fColumns[i], 0, false, true, B_FANCY_BORDER);
 
+		// Keep a column usable rather than letting four of them share the
+		// width down to slivers.
+		scroll->SetExplicitMinSize(BSize(gui::ScalePx(120), gui::ScalePx(120)));
+
+		// A BStringView reports its PREFERRED width as its maximum — 74px
+		// for "To do" — and a vertical group is no wider than its most
+		// constrained child. Left alone, each column is capped at the
+		// width of its own label, the strip at the sum of the four, and
+		// B_AUTO_UPDATE_SIZE_LIMITS hands that cap to the window: min and
+		// max width come out equal and the board opens narrow and refuses
+		// to resize at all.
+		BStringView* header = new BStringView("hdr", ColumnLabel(kStatuses[i]));
+		header->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+		header->SetAlignment(B_ALIGN_CENTER);
+
 		columns->AddView(BGroupLayoutBuilder(B_VERTICAL, gui::ScalePx(2))
-			.Add(new BStringView("hdr", ColumnLabel(kStatuses[i])))
+			.Add(header)
 			.Add(scroll)
 			.TopView());
 	}
