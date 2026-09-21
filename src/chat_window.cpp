@@ -11,6 +11,8 @@
 
 #include "chat_window.h"
 
+#include "board_window.h"
+
 // GTab is only used as a parameter type in the OnTab* overrides, for which
 // the forward declaration in GTabView.h suffices. Including GTab.h here would
 // pull in TabButtons.h/Draggable.h and their unused-parameter warnings.
@@ -1071,6 +1073,11 @@ void ChatWindow::_BuildMenuBar()
 	viewMenu->AddSeparatorItem();
 	// The docked project tree (conversations now, files later). Marked
 	// while shown; _ToggleSessionList keeps the mark and the split in step.
+	// The board is a window of its own, not a tree branch: a kanban wants
+	// width, and the sidebar is the wrong shape for four columns.
+	viewMenu->AddItem(new BMenuItem("Board" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_BOARD), 'B', B_SHIFT_KEY));
+
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
 	fSidebarItem->SetMarked(true);
@@ -1760,17 +1767,34 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_BOARD_CHANGED:
 		_RefreshSessionList();
 		break;
+	case gui::MSG_TASK_SET_STATUS: {
+		const char* path = nullptr;
+		int32 raw = 0;
+		if (msg->FindString("path", &path) != B_OK || path == nullptr) break;
+		if (msg->FindInt32("status", &raw) != B_OK) break;
+		// A task with a turn in flight is not the user's to move: its
+		// status is about to be written by the run that owns it.
+		if (fRunningTasks.count(path)) break;
+		board::SetStatus(path, static_cast<board::Status>(raw));
+		_RefreshSessionList();
+		break;
+	}
+
+	case gui::MSG_SHOW_BOARD:
+		_ToggleBoardWindow();
+		break;
+
 	case gui::MSG_TASK_RUN:
-		_RunSelectedTasks();
+		_RunSelectedTasks(msg);
 		break;
 	case gui::MSG_TASK_DONE:
-		_MarkSelectedTasks(true);
+		_MarkSelectedTasks(true, msg);
 		break;
 	case gui::MSG_TASK_REOPEN:
-		_MarkSelectedTasks(false);
+		_MarkSelectedTasks(false, msg);
 		break;
 	case gui::MSG_TASK_DELETE:
-		_DeleteSelectedTasks();
+		_DeleteSelectedTasks(msg);
 		break;
 	case gui::MSG_TASK_NEW: {
 		const char* person = nullptr;
@@ -2170,6 +2194,15 @@ bool ChatWindow::QuitRequested()
 	if (fSettings && fSettings->Lock())
 		fSettings->Quit();
 	fSettings = nullptr;
+
+	// Likewise the board. This is not merely tidiness: BoardWindow's
+	// QuitRequested() always returns false so that closing it hides it,
+	// and BApplication quits only when every window agrees to go. Left
+	// alive, it would veto the shutdown we just asked for above and the
+	// application would never exit.
+	if (fBoardWindow && fBoardWindow->Lock())
+		fBoardWindow->Quit();
+	fBoardWindow = nullptr;
 
 	// The project tree is an ordinary child view, freed with the window.
 

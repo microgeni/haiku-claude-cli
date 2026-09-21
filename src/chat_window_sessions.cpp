@@ -32,6 +32,8 @@
 #include "config.h"
 #include "gui_widgets.h"     // RenameModal
 #include "name_gen.h"
+#include "board_window.h"
+#include "gui_scale.h"
 #include "gui_prefs.h"
 #include "paths.h"
 #include "project_tree.h"
@@ -59,6 +61,50 @@ void ChatWindow::_ToggleSessionList()
 // ---------------------------------------------------------------------------
 // Tree contents
 // ---------------------------------------------------------------------------
+
+// Show or hide the board. Created on first use and then hidden rather
+// than destroyed, so it toggles back with its selection intact — the
+// same lifecycle the session browser uses.
+void ChatWindow::_ToggleBoardWindow()
+{
+	if (fBoardWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(40), gui::ScalePx(40));
+		frame.right  = frame.left + gui::ScalePx(900);
+		frame.bottom = frame.top  + gui::ScalePx(560);
+		fBoardWindow = new board_ui::BoardWindow(frame, BMessenger(this));
+		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
+		_FeedBoardWindow();
+		fBoardWindow->Show();
+		return;
+	}
+
+	if (fBoardWindow->Lock()) {
+		if (fBoardWindow->IsHidden()) {
+			_FeedBoardWindow();
+			fBoardWindow->Show();
+			fBoardWindow->Activate(true);
+		} else {
+			fBoardWindow->Hide();
+		}
+		fBoardWindow->Unlock();
+	}
+}
+
+
+// Push the current board into the window, if there is one. Called from
+// the same place the tree is rebuilt, so the two never disagree.
+void ChatWindow::_FeedBoardWindow()
+{
+	if (fBoardWindow == nullptr) return;
+	const std::vector<board::Task> tasks = board::List(fProjectDir);
+	if (fBoardWindow->Lock()) {
+		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fBoardWindow->SetTasks(tasks, fRunningTasks);
+		fBoardWindow->Unlock();
+	}
+}
+
 
 // Rebuild the tree from the BFS session store. This is a per-project
 // browser (a window is one project): a session is shown if it belongs to
@@ -109,6 +155,8 @@ void ChatWindow::_RefreshSessionList()
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
 	fTree->SetBoard(board::List(fProjectDir), fRunningTasks);
+	// The board window, when open, shows the same tasks.
+	_FeedBoardWindow();
 	_SyncTreeOpenState();
 
 	// Rebuilding the tree is also when the set of files worth watching can
@@ -843,10 +891,28 @@ void ChatWindow::_RenameSelectedSession()
 // Board
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_RunSelectedTasks()
+// The task paths an action should apply to: those named in the message
+// when it came from the board window, otherwise the tree's selection.
+//
+// Two surfaces now drive the same actions and each has its own notion of
+// "selected", so the message carries the paths rather than either
+// surface reaching into the other.
+std::vector<std::string> ChatWindow::_TaskPathsFrom(const BMessage* msg) const
 {
-	if (fTree == nullptr) return;
-	for (const std::string& path : fTree->SelectedTasks())
+	std::vector<std::string> paths;
+	if (msg != nullptr) {
+		const char* p = nullptr;
+		for (int32 i = 0; msg->FindString("path", i, &p) == B_OK; ++i)
+			if (p != nullptr && p[0] != '\0') paths.emplace_back(p);
+	}
+	if (paths.empty() && fTree != nullptr) paths = fTree->SelectedTasks();
+	return paths;
+}
+
+
+void ChatWindow::_RunSelectedTasks(const BMessage* msg)
+{
+	for (const std::string& path : _TaskPathsFrom(msg))
 		_RunTask(path);
 }
 
@@ -951,10 +1017,9 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 	_RefreshSessionList();
 }
 
-void ChatWindow::_MarkSelectedTasks(bool done)
+void ChatWindow::_MarkSelectedTasks(bool done, const BMessage* msg)
 {
-	if (fTree == nullptr) return;
-	for (const std::string& path : fTree->SelectedTasks()) {
+	for (const std::string& path : _TaskPathsFrom(msg)) {
 		if (fRunningTasks.count(path)) continue;
 		if (done) board::SetDone(path, "(marked done by hand)");
 		else      board::SetStatus(path, board::Status::Todo);
@@ -962,10 +1027,9 @@ void ChatWindow::_MarkSelectedTasks(bool done)
 	_RefreshSessionList();
 }
 
-void ChatWindow::_DeleteSelectedTasks()
+void ChatWindow::_DeleteSelectedTasks(const BMessage* request)
 {
-	if (fTree == nullptr) return;
-	const std::vector<std::string> paths = fTree->SelectedTasks();
+	const std::vector<std::string> paths = _TaskPathsFrom(request);
 	if (paths.empty()) return;
 	std::string msg = (paths.size() == 1)
 		? "Delete this task from the board?"

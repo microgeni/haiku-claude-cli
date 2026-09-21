@@ -27,6 +27,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   permanently. Every removal is logged. Pinning was previously reachable
   only from the CLI.
 
+- **The board as a kanban.** **View ▸ Board** (Cmd-Shift-B) opens the
+  project's tasks as four columns — To do, Doing, Done, Blocked — with
+  cards you drag between them to change status. A card shows who the task
+  is for and whether a turn is in flight for it, so a running task cannot
+  be mistaken for an idle one; selecting a card shows its request and its
+  Done note, and Run and Delete act on it. A board is one project, titled
+  with the project's name, and it stays in step with the sidebar tree
+  because both are rebuilt from the same place. A task with a turn in
+  flight refuses to be moved, marked or deleted — its status belongs to
+  the run that owns it. Closing the board hides it, so it comes back
+  showing what it showed before.
+
 ### Fixed
 
 - **The agent registry is now per-project, not process-wide.** Two project

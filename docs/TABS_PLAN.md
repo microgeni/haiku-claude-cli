@@ -744,6 +744,17 @@ The five rules:
    from *any* caller; a worker parked in `fPermSem` must never be
    joined without being released first, or the join hangs forever.
 
+6. **A helper window that hides instead of closing must be quit
+   explicitly by its owner.** The settings dialog, and now the board
+   (§14), both return `false` from `QuitRequested()` so that closing
+   them hides them with their state intact. `BApplication` quits only
+   when *every* window agrees to go, so such a window left alive
+   **vetoes the shutdown the last `ChatWindow` just asked for** and the
+   application never exits — no crash, no message, just a dead Cmd-Q.
+   `ChatWindow::QuitRequested` therefore ends with a `Lock()`/`Quit()`
+   for each helper it owns. The rule generalises: *if you make a window
+   refuse to quit, name the owner that will overrule it.*
+
 **We do not fix this by reordering `DestroyTabAndView`.** That is
 vendored GTab code (§2.1); forking it further to serve one
 application's pref-saving is the wrong trade. The fix belongs on our
@@ -1332,3 +1343,90 @@ the two latent semaphore bugs get fixed.
 - T5 The 🤝 exchange lands in the target's tab when it is not in front.
 - T6 Deleting a role moves its people to Unassigned with name, face and
   transcript intact.
+
+
+## 14. The board as a kanban window
+
+The board exists as a branch of the project tree (§12.4) and now also as
+a window of its own: four columns — To do, Doing, Done, Blocked — with
+tasks as cards you drag between them.
+
+### 14.1 Why a window and not a tab
+
+**In this GUI a tab *is* a conversation.** `ChatWindow::_Session()`
+resolves through the front tab and is read in some 55 places. A tab
+holding something that is not a conversation would turn every one of
+those into a null case — the same inversion §9.7 describes for
+window-scoped prefs, arriving from a different direction. The saved
+session browser set the precedent in 1.15.0 by moving out of the
+sidebar into a window; the board follows it.
+
+The sidebar was also simply the wrong shape. A kanban wants width, and
+the tree is a column.
+
+### 14.2 The window owns no policy
+
+Running a task, marking it done, reassigning and deleting are all
+things `ChatWindow` already does. Every action on the board is posted
+to it as **the same message the tree sends**, so there is one
+implementation of each and the board cannot drift from the tree.
+
+The one thing that had to change: those handlers used to read
+`fTree->SelectedTasks()` directly. Two surfaces now drive them and each
+has its own notion of "selected", so the message **carries the task
+paths explicitly** and `_TaskPathsFrom()` falls back to the tree only
+when none are named. Neither surface reaches into the other.
+
+Status is the only thing a drag writes, via `MSG_TASK_SET_STATUS`. A
+task with a turn in flight is **not the user's to move** — its status
+is about to be written by the run that owns it — so `ChatWindow` drops
+the message for any path in `fRunningTasks`.
+
+### 14.3 Two traps in BListView worth naming
+
+Both were live in the first draft and neither announces itself.
+
+- **`"source"` is not the view.** `BInvoker::Invoke` adds a `"source"`
+  pointer, and it is tempting to compare it against the list that sent
+  a selection message. `BListView` inherits `BView` *and* `BInvoker`,
+  so that pointer is the `BInvoker` subobject at a non-zero offset and
+  **never compares equal** to the `BListView*` you are holding. The
+  effect is not a crash: every column gets deselected, including the
+  one just clicked, and selection appears not to work at all. The
+  columns now carry their own index in the message.
+
+- **Clearing a selection sends a selection message.** `DeselectAll()`
+  invokes, asynchronously. So "select here, clear the others" has the
+  cleared columns answering back, and the echo arrives *after* the
+  handler that caused it — clearing the card the user just picked.
+  The guard is that **only a column that still has a selection clears
+  the others**; an echo arrives with none and stops there. A re-entrancy
+  flag does not work here, because the echo is queued rather than
+  delivered inside the call.
+
+### 14.4 Staying in step
+
+`_FeedBoardWindow()` is called from `_RefreshSessionList()` — the same
+place the tree is rebuilt — so the two cannot disagree, and the node
+monitor (§12.4) drives both. A refresh preserves the selected card by
+path. When that card is *gone* the detail pane must be reset rather
+than left stale: it is what disables **Run**, and a stale pane leaves
+the button pointing at a task that no longer exists.
+
+Lifecycle is §9.7 rule 6: the board hides rather than closes, and
+`ChatWindow::QuitRequested` quits it explicitly.
+
+### 14.5 Test cases worth writing down (adds to §10)
+
+- B1 Dragging a card to another column moves it, and the tree shows the
+  same move.
+- B2 Dragging a card onto the column it already occupies writes nothing
+  — no node-monitor churn.
+- B3 A running task refuses to be dragged, marked done, or deleted.
+- B4 Selecting a card in one column clears the selection in the others,
+  and the card stays selected.
+- B5 A refresh keeps the selected card; deleting it resets the detail
+  pane and disables Run.
+- B6 Double-clicking a Done card does not run it.
+- B7 Cmd-Q with the board open quits the application. With the board
+  open *and* hidden, likewise.

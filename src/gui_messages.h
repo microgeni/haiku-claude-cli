@@ -74,6 +74,11 @@ constexpr uint32_t MSG_TASK_REOPEN     = 'TKRO'; // tree: back to To do
 constexpr uint32_t MSG_TASK_DELETE     = 'TKDL'; // tree: delete selected task(s)
 constexpr uint32_t MSG_TASK_NEW        = 'TKNW'; // tree: new task for a person; string "person"
 constexpr uint32_t MSG_TASK_FINISHED   = 'TKFN'; // run thread -> window: "path", "result", bool "ok"
+// Board window: a card was dragged into a column. string "path",
+// int32 "status" (board::Status).
+constexpr uint32_t MSG_TASK_SET_STATUS = 'TKSS';
+constexpr uint32_t MSG_BOARD_SELECT    = 'BDSL'; // a card was selected
+constexpr uint32_t MSG_SHOW_BOARD      = 'BDSH'; // View: toggle the board window
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

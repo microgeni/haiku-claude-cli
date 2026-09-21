@@ -35,6 +35,7 @@
 #include <nlohmann/json.hpp>
 
 #include "agents.h"
+#include "board_window.h"
 #include "dir_watch.h"
 #include "chat_session.h"
 #include "chat_tab_view.h"
@@ -269,11 +270,12 @@ private:
 	// Board (chat_window_sessions.cpp): tasks are files under
 	// <project>/.claude/board; running one is a delegated turn in the
 	// assignee's tab on a worker thread, gated by the user pressing Run.
-	void _RunSelectedTasks();
+	std::vector<std::string> _TaskPathsFrom(const BMessage* msg) const;
+	void _RunSelectedTasks(const BMessage* msg = nullptr);
 	void _RunTask(const std::string& path);
 	void _TaskFinished(const BMessage* msg);
-	void _MarkSelectedTasks(bool done);
-	void _DeleteSelectedTasks();
+	void _MarkSelectedTasks(bool done, const BMessage* msg = nullptr);
+	void _DeleteSelectedTasks(const BMessage* msg = nullptr);
 	void _NewTaskFor(const std::string& person);
 	std::vector<std::string> _RoleNames() const;     // agents::All() names, for pickers
 
@@ -345,6 +347,9 @@ private:
 	void _RefreshRecentMenu();
 	void _ForgetRecentProject(const std::string& path);
 
+	void _ToggleBoardWindow();
+	void _FeedBoardWindow();
+
 	void _RearmWatches();
 	// Coalesce a burst of node-monitor messages into one refresh.
 	void _ScheduleTreeRefresh();
@@ -361,6 +366,7 @@ private:
 
 	// ── Project sidebar (docked left, Genio-style tree) ──────────────────────
 	ProjectTreeView* fTree        = nullptr;  // team, sessions, board (Files later)
+	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width

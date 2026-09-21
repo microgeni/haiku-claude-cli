@@ -123,6 +123,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/gui_prefs.cpp         \
+    $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -261,6 +262,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/gui_prefs.cpp         \
+    $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
