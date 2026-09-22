@@ -182,8 +182,24 @@ RegistryPtr Load(const std::string& userDir, const std::string& projectDir) {
 	std::vector<Agent> agents;
 	scan_dir(agents, userDir);
 	scan_dir(agents, projectDir);
-	std::sort(agents.begin(), agents.end(),
+
+	// A project may define a role the user library already defines — a
+	// tailored tech-lead over the generic one is the whole point of the
+	// project directory. scan_dir appends, so both copies were kept, and
+	// Find() returning the first match of an unstably-sorted vector meant
+	// which one answered was unspecified. The project is scanned second,
+	// so a later entry wins: keep the last of each name.
+	std::stable_sort(agents.begin(), agents.end(),
 		[](const Agent& a, const Agent& b) { return a.name < b.name; });
+	std::vector<Agent> unique;
+	unique.reserve(agents.size());
+	for (Agent& a : agents) {
+		if (!unique.empty() && unique.back().name == a.name)
+			unique.back() = std::move(a);      // project overrides user
+		else
+			unique.push_back(std::move(a));
+	}
+	agents = std::move(unique);
 
 	RegistryPtr snapshot = std::make_shared<const Registry>(std::move(agents));
 	{
