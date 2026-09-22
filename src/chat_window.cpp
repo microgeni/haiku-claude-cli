@@ -306,34 +306,12 @@ ClaudeTab::SetBoardGlyph(bool isBoard)
 }
 
 
-// Three columns of differing depth in a rounded tile — the usual shorthand
-// for a kanban board, and legible down to the smallest tab height because
-// it is three rectangles rather than any kind of detail.
+// The board's mark, shared with the sidebar row that opens it
+// (gui_widgets.h, namespace glyph) so the two read as one thing.
 void
 ClaudeTab::_DrawBoardGlyph(BView* owner, BRect rect)
 {
-	owner->PushState();
-	owner->SetDrawingMode(B_OP_ALPHA);
-
-	const float radius = rect.Width() * 0.18f;
-	owner->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
-	owner->FillRoundRect(rect, radius, radius);
-
-	BRect inner = rect;
-	inner.InsetBy(rect.Width() * 0.17f, rect.Height() * 0.17f);
-	const float gap  = inner.Width() * 0.13f;
-	const float colW = (inner.Width() - 2.0f * gap) / 3.0f;
-	// Stacks of different depth, filled from the top, so it reads as
-	// columns holding different amounts of work rather than a bar chart.
-	static const float kDepth[3] = { 1.0f, 0.62f, 0.38f };
-	owner->SetHighColor(255, 255, 255, 235);
-	for (int i = 0; i < 3; ++i) {
-		const float left = inner.left + i * (colW + gap);
-		const float h    = inner.Height() * kDepth[i];
-		if (h <= 0.0f || colW <= 0.0f) continue;
-		owner->FillRect(BRect(left, inner.top, left + colW, inner.top + h));
-	}
-	owner->PopState();
+	glyph::DrawBoard(owner, rect);
 }
 
 

@@ -26,6 +26,9 @@ class BBitmap;
 //           Session layout review          ← bold = open in a tab
 //       ▾ ▌QA
 //           (none yet)
+//     ▾ Views
+//         ▦ Board                          ← the project's own views
+//         ▤ Activity
 //     ▾ Unassigned
 //       ▾ Today
 //           Per-project session browser
@@ -118,7 +121,9 @@ private:
 };
 
 // A row that opens one of the project's own views — the board, the
-// activity feed — rather than a conversation.
+// activity feed — rather than a conversation. Leads with the view's
+// glyph, the same mark the tab strip draws for it, so the row and the tab
+// it opens are recognisably the same thing.
 //
 // Acts on a single click, unlike a conversation, which needs a double.
 // A view row has nothing else it could mean, and opening a view is
@@ -127,12 +132,18 @@ private:
 // not: it is a button, not something Open or Delete could act on.
 class ViewTreeItem : public BStringItem {
 public:
-	ViewTreeItem(const std::string& label, uint32 level, uint32 command);
+	// Which mark to draw at the leading edge. kNoGlyph leaves the row as
+	// text alone, for a view that has no mark of its own yet.
+	enum Glyph { kNoGlyph, kBoardGlyph, kActivityGlyph };
+
+	ViewTreeItem(const std::string& label, uint32 level, uint32 command,
+	             Glyph glyph = kNoGlyph);
 	uint32 Command() const { return fCommand; }
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
 
 private:
 	uint32 fCommand;
+	Glyph  fGlyph;
 };
 
 class ProjectTreeView : public BOutlineListView {

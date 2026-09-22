@@ -4,12 +4,14 @@
 #include <cstdio>
 
 #include <Button.h>
+#include <InterfaceDefs.h>
 #include <LayoutBuilder.h>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
 #include <ScrollView.h>
 #include <StringView.h>
 #include <TextView.h>
+#include <View.h>
 
 #include "gui_messages.h"
 #include "gui_scale.h"
@@ -224,4 +226,70 @@ void NotifySlider::_UpdateLabel()
 	char text[40];
 	FormatNotifyDelay(Value(), text, sizeof(text));
 	fLabel->SetText(text);
+}
+
+
+// ---------------------------------------------------------------------------
+// glyph
+// ---------------------------------------------------------------------------
+
+void
+glyph::DrawBoard(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.17f, rect.Height() * 0.17f);
+	const float gap  = inner.Width() * 0.13f;
+	const float colW = (inner.Width() - 2.0f * gap) / 3.0f;
+	// Stacks of different depth, filled from the top, so it reads as
+	// columns holding different amounts of work rather than a bar chart.
+	static const float kDepth[3] = { 1.0f, 0.62f, 0.38f };
+	view->SetHighColor(255, 255, 255, 235);
+	for (int i = 0; i < 3; ++i) {
+		const float left = inner.left + i * (colW + gap);
+		const float h    = inner.Height() * kDepth[i];
+		if (h <= 0.0f || colW <= 0.0f) continue;
+		view->FillRect(BRect(left, inner.top, left + colW, inner.top + h));
+	}
+	view->PopState();
+}
+
+
+void
+glyph::DrawActivity(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.20f);
+	// Three rows and two gaps of the same height, each row a leading dot
+	// and a line: events in a feed, rather than the paragraph of text
+	// that plain lines of equal length would suggest.
+	const float rowH = inner.Height() / 5.0f;
+	if (rowH <= 0.0f || inner.Width() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	static const float kRun[3] = { 1.0f, 0.70f, 0.86f };
+	view->SetHighColor(255, 255, 255, 235);
+	for (int i = 0; i < 3; ++i) {
+		const float top  = inner.top + i * 2.0f * rowH;
+		const float left = inner.left + rowH * 1.6f;
+		view->FillEllipse(BRect(inner.left, top, inner.left + rowH, top + rowH));
+		if (left >= inner.right) continue;
+		view->FillRect(BRect(left, top,
+		                     left + (inner.right - left) * kRun[i], top + rowH));
+	}
+	view->PopState();
 }

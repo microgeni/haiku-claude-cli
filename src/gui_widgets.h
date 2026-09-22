@@ -104,4 +104,21 @@ private:
 	BStringView* fLabel = nullptr;
 };
 
+// glyph — the small drawn marks that stand for one of the project's own
+// views. Shared rather than per-widget so a view wears the same face
+// wherever it appears: the sidebar row and the tab that row opens read as
+// one thing. Both are drawn procedurally into whatever square they are
+// given, so nothing ships as an asset and they stay crisp at any size.
+namespace glyph {
+
+// Three columns of differing depth in a rounded tile — the usual
+// shorthand for a kanban board, and legible at tree-row size because it
+// is three rectangles rather than any kind of detail.
+void DrawBoard(BView* view, BRect rect);
+
+// Dotted lines of differing length in a rounded tile: entries in a feed.
+void DrawActivity(BView* view, BRect rect);
+
+} // namespace glyph
+
 #endif // HAIKU_CLAUDE_CLI_GUI_WIDGETS_H

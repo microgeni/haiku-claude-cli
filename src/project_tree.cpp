@@ -19,15 +19,17 @@
 #include "gui_colors.h"
 #include "gui_messages.h"
 #include "gui_scale.h"
+#include "gui_widgets.h"
 
 namespace {
 
 // Outline levels. A Files branch would sit at kLevelBranch beside Team,
 // its folders below, which is why the numbering starts at the root.
 const uint32 kLevelRoot        = 0;
-const uint32 kLevelBranch      = 1;   // Team, Unassigned
+const uint32 kLevelBranch      = 1;   // Team, Views, Unassigned
 const uint32 kLevelRole        = 2;   // one per role
 const uint32 kLevelRoleSession = 3;   // conversations in a role
+const uint32 kLevelView        = 2;   // Board, Activity under Views
 const uint32 kLevelBucket      = 2;   // date buckets under Unassigned
 const uint32 kLevelLooseSession = 3;  // conversations under a bucket
 
@@ -520,10 +522,11 @@ ProjectTreeView::MouseDown(BPoint where)
 }
 
 ViewTreeItem::ViewTreeItem(const std::string& label, uint32 level,
-                           uint32 command)
+                           uint32 command, Glyph glyph)
 	:
 	BStringItem(label.c_str(), level, false),
-	fCommand(command)
+	fCommand(command),
+	fGlyph(glyph)
 {
 }
 
@@ -539,8 +542,22 @@ ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	owner->SetLowColor(bg);
 	owner->FillRect(frame);
 
+	// Glyph in the same slot, and at the same inset, that a person's
+	// avatar takes in SessionTreeItem: the views sit one indent level in,
+	// like the people do, so both columns of faces line up.
+	float textLeft = frame.left + 4.0f;
+	if (fGlyph != kNoGlyph) {
+		const float side = frame.Height() - 2.0f;
+		const BRect icon(frame.left + 2.0f, frame.top + 1.0f,
+		                 frame.left + 2.0f + side, frame.top + 1.0f + side);
+		if (fGlyph == kBoardGlyph) glyph::DrawBoard(owner, icon);
+		else                       glyph::DrawActivity(owner, icon);
+		owner->SetDrawingMode(B_OP_COPY);
+		textLeft = icon.right + 4.0f;
+	}
+
 	owner->SetHighColor(ui_color(B_LIST_ITEM_TEXT_COLOR));
-	owner->MovePenTo(frame.left + 4.0f, BaselineIn(frame, *be_plain_font));
+	owner->MovePenTo(textLeft, BaselineIn(frame, *be_plain_font));
 	owner->DrawString(Text());
 }
 
@@ -573,15 +590,6 @@ ProjectTreeView::_Rebuild()
 
 	heading(fProjectName.empty() ? "No project" : fProjectName, kLevelRoot);
 
-	// The project's own views, above the team: the board and the feed
-	// belong to the project rather than to any one person, and putting
-	// them first means the sidebar opens on what the project is doing
-	// rather than on who is in it. Siblings of Team, so collapsing the
-	// root hides them too.
-	AddItem(new ViewTreeItem("Board", kLevelBranch, gui::MSG_SHOW_BOARD));
-	AddItem(new ViewTreeItem("Activity", kLevelBranch,
-	                         gui::MSG_SHOW_ACTIVITY));
-
 	// Team: one heading per role, its people beneath, newest first
 	// (fSessions arrives sorted). A role with nobody in it still appears
 	// — that is how you add the first person.
@@ -597,6 +605,19 @@ ProjectTreeView::_Rebuild()
 			if (s.role == role.name)
 				addSession(s, kLevelRoleSession, hasColor ? &color : nullptr);
 	}
+
+	// The project's own views, below the team and under a heading of
+	// their own. The board and the feed belong to the project rather than
+	// to any one person, so they are not filed among the people; but the
+	// team is what the sidebar is mostly for, so it keeps the top of the
+	// list and the views sit under it as a small, fixed pair. A sibling
+	// of Team, so collapsing the root hides it too, and collapsible in
+	// its own right once the team grows long.
+	heading("Views", kLevelBranch);
+	AddItem(new ViewTreeItem("Board", kLevelView, gui::MSG_SHOW_BOARD,
+	                         ViewTreeItem::kBoardGlyph));
+	AddItem(new ViewTreeItem("Activity", kLevelView, gui::MSG_SHOW_ACTIVITY,
+	                         ViewTreeItem::kActivityGlyph));
 
 	// Unassigned: no role, or a role whose definition is gone. Shown only
 	// when it has something in it.
