@@ -37,6 +37,7 @@
 #include "agents.h"
 #include "activity_window.h"
 #include "board_window.h"
+#include "reports_window.h"
 #include "dir_watch.h"
 #include "chat_session.h"
 #include "chat_tab_view.h"
@@ -399,6 +400,18 @@ private:
 	void _ShowActivityInWindow();
 	// The open activity tab and its index, or null / -1. Never cached.
 	activity_ui::ActivityView* _ActivityTab(int32* indexOut = nullptr) const;
+	void _ToggleReports();
+	void _ShowReportsTab();
+	// The reports in a window of their own.
+	void _ShowReportsInWindow();
+	// The open reports tab and its index, or null / -1. Never cached.
+	reports_ui::ReportsView* _ReportsTab(int32* indexOut = nullptr) const;
+	// Re-read .claude/reports and push it at whichever surfaces are open.
+	void _FeedReports();
+
+	// The project timer. Fires once a minute; wakes any role whose
+	// frontmatter declares a `schedule:` and whose interval has elapsed.
+	void _ScheduleTick();
 	// The roster the board and the feed draw faces from: everyone in this
 	// project with a claude:person name, their session file and their
 	// role colour.
@@ -424,6 +437,17 @@ private:
 	ProjectTreeView* fTree        = nullptr;  // team + sessions (Files later)
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
+	reports_ui::ReportsWindow* fReportsWindow = nullptr;  // View ▸ Reports
+	// The project timer and what it has already done. Keyed by person,
+	// holding when they were last woken.
+	//
+	// In memory rather than on disk, deliberately: the map is seeded with
+	// "now" the first time a person is seen, so opening a window does not
+	// immediately fire every overdue role at once. The cost is that a
+	// restart restarts the clock, which is the right trade for a schedule
+	// whose whole purpose is to run while the user is working.
+	std::unique_ptr<BMessageRunner> fScheduleRunner;
+	std::map<std::string, time_t>   fLastScheduled;
 	// Unread board messages per person, recounted in _RefreshSessionList.
 	// Held on the window because two surfaces draw it: the sidebar rows
 	// and the tab strip.

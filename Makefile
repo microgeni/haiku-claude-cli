@@ -125,6 +125,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
+    $(SRCDIR)/reports_window.cpp    \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -137,6 +138,9 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/chat_window_prefs.cpp \
     $(SRCDIR)/app_main_gui.cpp
 
+# NOTE: reports.cpp is deliberately NOT here. Like board.cpp it is pure
+# model code behind #ifdef __HAIKU__, so the CLI links it too and the
+# Report tool works in the terminal build.
 _ALL_SRCS := $(wildcard $(SRCDIR)/*.cpp)
 SRCS := $(filter-out $(GUI_ONLY_SRCS), $(_ALL_SRCS))
 OBJS := $(patsubst $(SRCDIR)/%.cpp,$(BUILDDIR)/%.o,$(SRCS))
@@ -273,6 +277,8 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
     $(SRCDIR)/board.cpp             \
+    $(SRCDIR)/reports.cpp           \
+    $(SRCDIR)/reports_window.cpp    \
     $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/telegram.cpp          \

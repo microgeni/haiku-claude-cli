@@ -119,6 +119,12 @@ void DrawBoard(BView* view, BRect rect);
 // Dotted lines of differing length in a rounded tile: entries in a feed.
 void DrawActivity(BView* view, BRect rect);
 
+// A page with a folded corner and ruled lines: a written document, which
+// is what a report is. Deliberately unlike the feed's mark — the two sit
+// next to each other in the sidebar and must not be read as the same
+// thing at a glance.
+void DrawReports(BView* view, BRect rect);
+
 } // namespace glyph
 
 #endif // HAIKU_CLAUDE_CLI_GUI_WIDGETS_H

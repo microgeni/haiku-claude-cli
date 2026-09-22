@@ -94,6 +94,42 @@ void split_frontmatter(const std::string& content,
 	}
 }
 
+// How often a role wants waking, in minutes. Accepts "90" (bare minutes),
+// "30m", "2h", and the words "hourly" / "daily" / "off". Anything it does
+// not understand is 0 — never — because a role woken when it was not
+// meant to be is worse than one that is never woken at all.
+int parse_schedule(const std::string& raw) {
+	std::string v;
+	for (unsigned char c : raw)
+		if (!std::isspace(c)) v += static_cast<char>(std::tolower(c));
+	if (v.empty() || v == "off" || v == "never" || v == "none" || v == "0")
+		return 0;
+	if (v == "hourly") return 60;
+	if (v == "daily")  return 60 * 24;
+
+	size_t digits = 0;
+	while (digits < v.size() && std::isdigit(static_cast<unsigned char>(v[digits])))
+		++digits;
+	if (digits == 0) return 0;
+
+	long n = 0;
+	try { n = std::stol(v.substr(0, digits)); } catch (...) { return 0; }
+	const std::string unit = v.substr(digits);
+	if (unit == "h" || unit == "hr" || unit == "hour" || unit == "hours")
+		n *= 60;
+	else if (!(unit.empty() || unit == "m" || unit == "min" || unit == "mins"
+	           || unit == "minute" || unit == "minutes"))
+		return 0;
+
+	// A floor of one minute, because the tick itself is once a minute:
+	// anything finer would mean "every tick" while reading as if it meant
+	// something more precise. A ceiling of a week catches a fat-fingered
+	// value that would otherwise be indistinguishable from never.
+	if (n < 1) return 0;
+	if (n > 60 * 24 * 7) return 60 * 24 * 7;
+	return static_cast<int>(n);
+}
+
 void parse_frontmatter(const std::string& fm, Agent& agent) {
 	std::istringstream iss(fm);
 	std::string line;
@@ -112,6 +148,8 @@ void parse_frontmatter(const std::string& fm, Agent& agent) {
 		else if (key == "model")       agent.model = val;
 		else if (key == "color")       agent.color = val;
 		else if (key == "title")       agent.title = val;
+		else if (key == "schedule" || key == "every")
+			agent.schedule = parse_schedule(val);
 	}
 }
 
@@ -279,6 +317,7 @@ std::string Save(const Agent& agent, const std::string& dir) {
 	if (!agent.model.empty())       out << "model: "       << agent.model               << "\n";
 	if (!agent.color.empty())       out << "color: "       << quoted(agent.color)       << "\n";
 	if (!agent.tools.empty())       out << "tools: "       << quoted(agent.tools)       << "\n";
+	if (agent.schedule > 0)         out << "schedule: "    << agent.schedule << "m\n";
 	out << "---\n";
 	out << agent.prompt;
 	if (agent.prompt.empty() || agent.prompt.back() != '\n') out << "\n";

@@ -550,8 +550,9 @@ ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 		const float side = frame.Height() - 2.0f;
 		const BRect icon(frame.left + 2.0f, frame.top + 1.0f,
 		                 frame.left + 2.0f + side, frame.top + 1.0f + side);
-		if (fGlyph == kBoardGlyph) glyph::DrawBoard(owner, icon);
-		else                       glyph::DrawActivity(owner, icon);
+		if (fGlyph == kBoardGlyph)        glyph::DrawBoard(owner, icon);
+		else if (fGlyph == kReportsGlyph) glyph::DrawReports(owner, icon);
+		else                              glyph::DrawActivity(owner, icon);
 		owner->SetDrawingMode(B_OP_COPY);
 		textLeft = icon.right + 4.0f;
 	}
@@ -618,6 +619,8 @@ ProjectTreeView::_Rebuild()
 	                         ViewTreeItem::kBoardGlyph));
 	AddItem(new ViewTreeItem("Activity", kLevelView, gui::MSG_SHOW_ACTIVITY,
 	                         ViewTreeItem::kActivityGlyph));
+	AddItem(new ViewTreeItem("Reports", kLevelView, gui::MSG_SHOW_REPORTS,
+	                         ViewTreeItem::kReportsGlyph));
 
 	// Unassigned: no role, or a role whose definition is gone. Shown only
 	// when it has something in it.

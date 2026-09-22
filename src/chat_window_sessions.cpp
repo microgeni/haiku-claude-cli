@@ -351,6 +351,197 @@ void ChatWindow::_ShowActivityInWindow()
 }
 
 
+// The reports tab, and its index, or null / -1. Scanned rather than
+// cached, for the reason given on _BoardTab.
+reports_ui::ReportsView* ChatWindow::_ReportsTab(int32* indexOut) const
+{
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (reports_ui::ReportsView* view =
+				dynamic_cast<reports_ui::ReportsView*>(
+					fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return view;
+		}
+	}
+	return nullptr;
+}
+
+
+// View ▸ Reports. Three-way, like the board and the feed: open it, bring
+// it forward, or close it when it is already the tab you are looking at.
+void ChatWindow::_ToggleReports()
+{
+	int32 index = -1;
+	reports_ui::ReportsView* const view = _ReportsTab(&index);
+	if (view != nullptr && index >= 0) {
+		if (fTabView->FrontContent() == view)
+			fTabView->CloseTabAt(index);
+		else
+			fTabView->SelectTabAt(index);
+		return;
+	}
+	_ShowReportsTab();
+}
+
+
+// Ensure the reports tab exists and is in front.
+void ChatWindow::_ShowReportsTab()
+{
+	if (fTabView == nullptr) return;
+
+	int32 index = -1;
+	if (_ReportsTab(&index) == nullptr) {
+		reports_ui::ReportsView* view =
+			new reports_ui::ReportsView(BMessenger(this));
+		view->SetProjectName(paths::Leaf(fProjectDir));
+		fTabView->AddTab(view->Title().c_str(), view);
+		index = fTabView->CountTabs() - 1;
+	}
+	_FeedReports();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	_SyncChromeToSession();
+}
+
+
+// The reports in a window of their own, so one can be kept open beside
+// the conversation it describes.
+void ChatWindow::_ShowReportsInWindow()
+{
+	if (fReportsWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(60), gui::ScalePx(60));
+		frame.right  = frame.left + gui::ScalePx(620);
+		frame.bottom = frame.top  + gui::ScalePx(560);
+		fReportsWindow = new reports_ui::ReportsWindow(frame,
+			BMessenger(this));
+		fReportsWindow->SetProjectName(paths::Leaf(fProjectDir));
+		_FeedReports();
+		fReportsWindow->Show();
+		return;
+	}
+
+	_FeedReports();
+	if (fReportsWindow->Lock()) {
+		if (fReportsWindow->IsHidden()) fReportsWindow->Show();
+		fReportsWindow->Activate(true);
+		fReportsWindow->Unlock();
+	}
+}
+
+
+// Read the reports directory once and push the result at whichever
+// surfaces are open. Mirrors _FeedBoard: the directory is the single
+// source, and a view that is not open costs nothing.
+void ChatWindow::_FeedReports()
+{
+	reports_ui::ReportsView* const tab = _ReportsTab();
+	if (tab == nullptr && fReportsWindow == nullptr) return;
+
+	const std::vector<reports::Report> list = reports::List(fProjectDir);
+
+	if (tab != nullptr) {
+		tab->SetProjectName(paths::Leaf(fProjectDir));
+		tab->SetReports(list);
+		int32 index = -1;
+		if (_ReportsTab(&index) != nullptr && index >= 0)
+			fTabView->SetTabLabelAt(index, tab->Title().c_str());
+	}
+	if (fReportsWindow != nullptr && fReportsWindow->Lock()) {
+		fReportsWindow->SetReports(list);
+		fReportsWindow->Unlock();
+	}
+}
+
+
+// The project timer, once a minute.
+//
+// An agent has no clock and no existence between turns: it acts only when
+// something speaks to it. A role whose job is periodic rather than
+// reactive — writing the hourly report, walking the board — therefore
+// never acts at all unless something wakes it, which is what this does.
+//
+// Only roles that ask for it are woken. `schedule:` in the role's
+// frontmatter is the whole opt-in, so a project with no scheduled roles
+// pays one map lookup a minute and nothing else.
+void ChatWindow::_ScheduleTick()
+{
+	if (fProjectDir.empty() || fTabView == nullptr) return;
+	const agents::RegistryPtr registry = _Agents();
+	if (!registry) return;
+
+	const time_t now = std::time(nullptr);
+
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		ChatTabView* const tab = fTabView->TabAt(i);
+		if (tab == nullptr || tab->Session() == nullptr) continue;
+		ChatSession* const session = tab->Session();
+
+		// Only a named person: an unnamed scratch conversation that
+		// happens to carry a role is not somebody with a job.
+		if (session->Person().empty()) continue;
+
+		const agents::Agent* const role = registry->Find(session->Role());
+		if (role == nullptr || role->schedule <= 0) continue;
+
+		// Never interrupt a turn in progress — neither the user's nor a
+		// delegated one. The tick is not urgent; it will come round again
+		// in a minute.
+		if (session->IsBusy()) continue;
+
+		auto it = fLastScheduled.find(session->Person());
+		if (it == fLastScheduled.end()) {
+			// First sight. Start their clock rather than firing now, so
+			// opening a window does not set every scheduled role going
+			// at once.
+			fLastScheduled[session->Person()] = now;
+			continue;
+		}
+		if (now - it->second < static_cast<time_t>(role->schedule) * 60)
+			continue;
+
+		// Claim the slot before the turn starts. The turn runs detached
+		// and takes minutes; leaving the timestamp until it finished
+		// would let the next tick start a second one on top of it.
+		it->second = now;
+
+		const int everyMin = role->schedule;
+		const std::string request =
+			"Scheduled check-in. This is the project timer, not a person: "
+			"nobody is waiting on a reply, and it fires every "
+			+ std::to_string(everyMin) + " minutes.\n\n"
+			"Do the periodic part of your role now, the part your "
+			"instructions say to do on a schedule. Use your tools. If "
+			"there is genuinely nothing to do since last time, say so in "
+			"one line and stop — an empty check-in is a fine outcome and "
+			"much better than inventing work to justify the slot.";
+
+		ChatSession* const target = session;
+		BMessenger me(this);
+		// Detached, like a board card: the window must stay responsive
+		// while this runs, which is the entire point of a timer that
+		// does not block the user.
+		std::thread([target, request, me]() {
+			std::atomic<bool> cancel { false };
+			api::ScopedCancelFlag cancelScope(&cancel);
+			std::string reply, error;
+			target->RunDelegatedTurn("the project timer", request,
+			                         &reply, &error);
+			// Nothing collects the reply: a scheduled turn's output is
+			// whatever it wrote down (a report, a board card, a message
+			// to a colleague), not a value returned to a caller. The
+			// window is told only so the views refresh.
+			me.SendMessage(gui::MSG_REPORTS_CHANGED);
+			me.SendMessage(gui::MSG_BOARD_CHANGED);
+		}).detach();
+	}
+}
+
+
 // Rebuild the tree from the BFS session store. This is a per-project
 // browser (a window is one project): a session is shown if it belongs to
 // this project, or if it predates projects and so belongs to none yet —

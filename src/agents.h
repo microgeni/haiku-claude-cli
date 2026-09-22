@@ -42,6 +42,15 @@ struct Agent {
 	std::string model;         // model override ("" = inherit)
 	std::string color;         // UI hint (unused by the CLI)
 	std::string title;         // job title for the GUI ("Developer"); "" = name
+	// How often this role should be woken by the project timer, in
+	// minutes. 0 = never, which is every role unless it says otherwise.
+	// Written in the frontmatter as `schedule: 60m` / `2h` / `hourly`.
+	//
+	// A role with a schedule is one whose job is periodic rather than
+	// reactive — writing a report, walking the board — and which would
+	// otherwise never act, because an agent has no clock and only ever
+	// runs when someone speaks to it.
+	int schedule = 0;
 	std::string path;          // file it was loaded from; "" if not from disk
 };
 

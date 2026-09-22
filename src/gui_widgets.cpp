@@ -293,3 +293,56 @@ glyph::DrawActivity(BView* view, BRect rect)
 	}
 	view->PopState();
 }
+
+
+void
+glyph::DrawReports(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.22f, rect.Height() * 0.18f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// The sheet, with its top-right corner folded away. Drawn as a
+	// polygon rather than a rect so the fold is part of the outline and
+	// survives being scaled down to a tree row.
+	const float fold = inner.Width() * 0.32f;
+	BPoint sheet[5] = {
+		BPoint(inner.left,             inner.top),
+		BPoint(inner.right - fold,     inner.top),
+		BPoint(inner.right,            inner.top + fold),
+		BPoint(inner.right,            inner.bottom),
+		BPoint(inner.left,             inner.bottom),
+	};
+	view->SetHighColor(255, 255, 255, 235);
+	view->FillPolygon(sheet, 5);
+
+	// Ruled lines: text on the page. The last is short, the way a final
+	// line of a paragraph is, which is what makes it read as writing
+	// rather than as a table.
+	const float rowH = inner.Height() / 7.0f;
+	if (rowH <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	static const float kRun[3] = { 0.78f, 0.78f, 0.45f };
+	const float left = inner.left + inner.Width() * 0.16f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	for (int i = 0; i < 3; ++i) {
+		const float top = inner.top + inner.Height() * 0.42f + i * 2.0f * rowH;
+		if (top + rowH * 0.6f > inner.bottom) break;
+		view->FillRect(BRect(left, top,
+		                     left + (inner.right - left) * kRun[i] * 0.92f,
+		                     top + rowH * 0.6f));
+	}
+	view->PopState();
+}

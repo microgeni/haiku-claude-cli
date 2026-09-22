@@ -1259,6 +1259,13 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_SHOW_ACTIVITY), 'A', B_SHIFT_KEY));
 	viewMenu->AddItem(new BMenuItem("Activity in New Window" B_UTF8_ELLIPSIS,
 		new BMessage(gui::MSG_SHOW_ACTIVITY_WIN)));
+	// Reports last of the three: the board is what is being worked on,
+	// the feed is what just happened, and this is the written account
+	// read afterwards.
+	viewMenu->AddItem(new BMenuItem("Reports",
+		new BMessage(gui::MSG_SHOW_REPORTS), 'R', B_SHIFT_KEY));
+	viewMenu->AddItem(new BMenuItem("Reports in New Window" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_REPORTS_WIN)));
 
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
@@ -1533,6 +1540,18 @@ void ChatWindow::Show()
 	if (Lock()) {
 		SetSizeLimits(fWindowMinW, 32767, fWindowMinH, 32767);
 		Unlock();
+	}
+
+	// Start the project timer once the window is up. Once a minute
+	// regardless of what any role asked for: the tick is where the
+	// per-role intervals are checked, so a coarse, fixed heartbeat is
+	// enough and keeps a role's schedule changeable without restarting
+	// anything. Started here rather than in the constructor so a window
+	// that is built but never shown never arms it.
+	if (!fScheduleRunner) {
+		fScheduleRunner = std::make_unique<BMessageRunner>(
+			BMessenger(this), new BMessage(gui::MSG_SCHEDULE_TICK),
+			60LL * 1000000LL);   // bigtime_t: microseconds
 	}
 }
 
@@ -2031,6 +2050,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ShowActivityInWindow();
 		break;
 
+	case gui::MSG_SHOW_REPORTS:
+		_ToggleReports();
+		break;
+
+	case gui::MSG_SHOW_REPORTS_WIN:
+		_ShowReportsInWindow();
+		break;
+
+	// A report was filed (the Report tool) or removed. Re-read the
+	// directory; the views ignore it when none is open.
+	case gui::MSG_REPORTS_CHANGED:
+		_FeedReports();
+		break;
+
+	case gui::MSG_SCHEDULE_TICK:
+		_ScheduleTick();
+		break;
+
 	case gui::MSG_RAISE_CHAT:
 		Activate(true);
 		break;
@@ -2460,6 +2497,16 @@ bool ChatWindow::QuitRequested()
 	if (fActivityWindow && fActivityWindow->Lock())
 		fActivityWindow->Quit();
 	fActivityWindow = nullptr;
+
+	// And the reports window, which hides on close for the same reason
+	// and would veto shutdown the same way.
+	if (fReportsWindow && fReportsWindow->Lock())
+		fReportsWindow->Quit();
+	fReportsWindow = nullptr;
+
+	// Stop the timer before the tabs go: a tick delivered during teardown
+	// would walk sessions that are being destroyed.
+	fScheduleRunner.reset();
 
 	// The project tree is an ordinary child view, freed with the window.
 

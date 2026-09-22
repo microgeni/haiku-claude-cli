@@ -83,6 +83,15 @@ void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign);
 // The current roster, or empty when no team hooks are installed.
 std::vector<TeamMember> TeamRoster();
 
+// The Report tool: a role files a written report for the project, which
+// the Reports view lists. Separate from the team hooks because it is not
+// addressed to anybody — and installed by the GUI for the same reason
+// Assign is, since it needs the project directory and the writer's name.
+// With none installed — the CLI — the tool is not offered at all.
+using ReportHandler = std::function<ToolResult(const std::string& title,
+                                               const std::string& markdown)>;
+void SetReportHook(ReportHandler report);
+
 // Installs a context for the calling thread for its lifetime, restoring
 // the previous one on destruction (so nested turns / sub-agents nest).
 class ScopedContext {

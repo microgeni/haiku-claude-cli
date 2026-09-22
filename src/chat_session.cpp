@@ -17,6 +17,7 @@
 #include "agents.h"
 #include "api.h"
 #include "board.h"
+#include "reports.h"
 #include "config.h"
 #include "gui_messages.h"
 #include "gui_sink.h"
@@ -1079,5 +1080,32 @@ ChatSession::InstallTeamHooks()
 			return {"Posted to the board for " + person + ". It runs when the "
 			        "user chooses; you will hear the result the next time you "
 			        "speak. Do not wait for it — carry on.", false};
+		});
+
+	// The Report tool. Not part of the team hooks — a report is addressed
+	// to nobody — but installed here for the same reason: it needs the
+	// project directory and the writer's name, and only a live session
+	// knows either.
+	tools::SetReportHook(
+		[=](const std::string& title, const std::string& markdown)
+			-> tools::ToolResult {
+			ChatSession* author = tl_current;
+			if (author == nullptr)
+				return {"error: Report needs a conversation to report from", true};
+			if (author->ProjectDir().empty())
+				return {"error: this window has no project directory, so there "
+				        "is nowhere to file a report", true};
+
+			const std::string who = author->Person().empty() ? author->Label()
+			                                                 : author->Person();
+			const std::string path = reports::Write(author->ProjectDir(),
+			                                        markdown, who, title);
+			if (path.empty())
+				return {"error: could not write the report", true};
+
+			author->Target().SendMessage(gui::MSG_REPORTS_CHANGED);
+			return {"Filed. It is in Views \xE2\x96\xB8 Reports as \""
+			        + (title.empty() ? std::string("(untitled)") : title)
+			        + "\".", false};
 		});
 }

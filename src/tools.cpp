@@ -78,6 +78,7 @@ namespace {
 RosterProvider g_roster;
 AskHandler     g_ask;
 AskHandler     g_assign;
+ReportHandler  g_report;
 }
 
 void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
@@ -85,6 +86,11 @@ void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
 	g_roster = std::move(roster);
 	g_ask    = std::move(ask);
 	g_assign = std::move(assign);
+}
+
+void SetReportHook(ReportHandler report)
+{
+	g_report = std::move(report);
 }
 
 std::vector<TeamMember> TeamRoster()
@@ -188,6 +194,47 @@ ToolResult run_assign(const json& input)
 	if (person.empty() || request.empty())
 		return {"error: Assign requires `person` and `request`", true};
 	return g_assign(person, request);
+}
+
+json report_definition()
+{
+	if (!g_report) return nullptr;
+	return {
+		{"name", "Report"},
+		{"description",
+			"File a written report for this project. It is saved as a "
+			"Markdown file and appears under Views \xE2\x96\xB8 Reports, "
+			"newest first, where the user reads it later without replaying "
+			"the conversation. A report is addressed to nobody and closes "
+			"nothing \xE2\x80\x94 use Assign for work that needs doing. "
+			"Write the body as you would a short note to a colleague "
+			"arriving cold: what happened, what it means, what is open."},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", {
+				{"title", {
+					{"type", "string"},
+					{"description",
+						"One line naming the report. Optional: the first "
+						"heading of the body is used when this is absent."}}},
+				{"markdown", {
+					{"type", "string"},
+					{"description",
+						"The report itself, as Markdown. Headings, lists and "
+						"tables all render."}}},
+			}},
+			{"required", json::array({"markdown"})},
+		}},
+	};
+}
+
+ToolResult run_report(const json& input)
+{
+	if (!g_report) return {"error: there is no project to report to", true};
+	const std::string title    = input.value("title",    std::string{});
+	const std::string markdown = input.value("markdown", std::string{});
+	if (markdown.empty()) return {"error: Report requires `markdown`", true};
+	return g_report(title, markdown);
 }
 
 } // namespace
@@ -1858,6 +1905,10 @@ json Definitions() {
 		if (!ask.is_null()) out.push_back(ask);
 		const json assign = assign_definition();
 		if (!assign.is_null()) out.push_back(assign);
+		// Report needs no team, only a project — but it is installed by
+		// the same GUI hook, so it appears and disappears with them.
+		const json report = report_definition();
+		if (!report.is_null()) out.push_back(report);
 	}
 
 	// Plan mode: strip every tool that could mutate state so the model can
@@ -1902,6 +1953,7 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "TodoRead")  return run_todoread(input);
 	if (name == "Ask")       return run_ask(input);
 	if (name == "Assign")    return run_assign(input);
+	if (name == "Report")    return run_report(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
 #ifdef __HAIKU__
@@ -1990,6 +2042,15 @@ std::string Preview(const std::string& name, const json& input) {
 		std::string req = input.value("request", std::string{});
 		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
 		return name + " " + input.value("person", std::string{}) + ":\n" + req;
+	}
+	if (name == "Report") {
+		// The whole body, capped: a report is the one tool call whose
+		// content the user may want to read before it is filed.
+		std::string body = input.value("markdown", std::string{});
+		if (body.size() > 600) body = body.substr(0, 597) + "\xE2\x80\xA6";
+		const std::string title = input.value("title", std::string{});
+		return "Report" + (title.empty() ? std::string() : " \xE2\x80\x94 " + title)
+		     + ":\n" + body;
 	}
 #ifdef __HAIKU__
 	if (name == "WriteAttr") return preview_write_attr(input);

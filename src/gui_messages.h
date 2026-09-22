@@ -93,6 +93,15 @@ constexpr uint32_t MSG_SHOW_ACTIVITY   = 'ACSH'; // View: toggle the activity ta
 constexpr uint32_t MSG_SHOW_ACTIVITY_WIN = 'ACWN'; // View: the feed in its own window
 constexpr uint32_t MSG_ACTIVITY_JUMP   = 'ACJP'; // feed: scroll to the newest message
 constexpr uint32_t MSG_ACTIVITY_SELECT = 'ACSL'; // a feed row was selected
+constexpr uint32_t MSG_SHOW_REPORTS    = 'RPSH'; // View: toggle the reports tab
+constexpr uint32_t MSG_SHOW_REPORTS_WIN = 'RPWN'; // View: reports in their own window
+// The project timer, once a minute. Roles whose frontmatter carries a
+// `schedule:` are woken from it; everyone else ignores it.
+constexpr uint32_t MSG_SCHEDULE_TICK   = 'SCTK';
+constexpr uint32_t MSG_REPORTS_SELECT  = 'RPSL'; // a report row was selected
+// A report was filed or removed on disk, so the view must re-read the
+// directory. Posted by the Report tool's handler and by the node monitor.
+constexpr uint32_t MSG_REPORTS_CHANGED = 'RPCH';
 // A message was read. Deliberately NOT MSG_BOARD_CHANGED: reading does
 // not change the board, and a full refresh would rebuild the very feed
 // the user is clicking in. Recounts unread for the tree and tabs only.
