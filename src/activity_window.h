@@ -67,9 +67,16 @@ private:
 	rgb_color          fColor = { 128, 128, 128, 255 };
 };
 
-class ActivityWindow : public BWindow {
+// The feed's content and behaviour. Hosted either by ActivityWindow or,
+// by default, as a tab in ChatWindow — the same split as the board, and
+// for the same reasons (see board_window.h).
+class ActivityView : public BView {
 public:
-	ActivityWindow(BRect frame, const BMessenger& target);
+	explicit ActivityView(const BMessenger& target);
+
+	// The list's target needs a BMessenger to this view, which is only
+	// valid once the view belongs to a looper.
+	void AttachedToWindow() override;
 
 	// The people whose faces the rows draw. Set before SetTasks.
 	void SetRoster(const std::vector<board_ui::Person>& roster);
@@ -80,15 +87,16 @@ public:
 
 	void SetProjectName(const std::string& name);
 
-	void MessageReceived(BMessage* msg) override;
+	// "Activity: project  (3)", carrying the unread count the way a chat
+	// client's title does. The window uses it as its title; a tab uses it
+	// as its label, which is why the view computes it rather than setting
+	// a title it may not have.
+	const std::string& Title() const { return fTitle; }
 
-	// Hide rather than quit, like the board, so the window toggles back
-	// with its state intact. ChatWindow::QuitRequested must Quit() it.
-	bool QuitRequested() override;
+	void MessageReceived(BMessage* msg) override;
 
 private:
 	void _ShowDetail(EventItem* item);
-	// Title carries the unread count, the way a chat client's does.
 	void _UpdateTitle();
 	const board_ui::Person* _PersonNamed(const std::string& name) const;
 
@@ -97,7 +105,30 @@ private:
 	BTextView*  fDetail = nullptr;
 	std::vector<board_ui::Person> fRoster;
 	std::string fProjectName;
+	std::string fTitle;
 	int         fUnread = 0;
+};
+
+// A window with nothing in it but an ActivityView, for watching the feed
+// beside a conversation rather than instead of one.
+class ActivityWindow : public BWindow {
+public:
+	ActivityWindow(BRect frame, const BMessenger& target);
+
+	// Forwarded to the inner view, so existing callers are unaffected.
+	void SetRoster(const std::vector<board_ui::Person>& roster);
+	void SetTasks(const std::vector<board::Task>& tasks);
+	void SetProjectName(const std::string& name);
+
+	void MessageReceived(BMessage* msg) override;
+
+	// Hide rather than quit, like the board, so the window toggles back
+	// with its state intact. ChatWindow::QuitRequested must Quit() it.
+	bool QuitRequested() override;
+
+private:
+	BMessenger    fTarget;
+	ActivityView* fFeed = nullptr;   // owned by the view hierarchy
 };
 
 } // namespace activity_ui

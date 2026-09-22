@@ -911,6 +911,18 @@ ClaudeTabView::RefreshTabLabels(){
 // The tab count is already correct in both hooks: GTabView calls
 // Container()->RemoveTab() before OnTabRemoved(), and OnTabAdded() after
 // AddTab(), so there is no off-by-one to compensate for.
+// See the header: for tabs RefreshTabLabels deliberately does not touch.
+void
+ClaudeTabView::SetTabLabelAt(int32 index, const char* label)
+{
+	if (Container() == nullptr || label == nullptr) return;
+	GTab* const tab = Container()->TabAt(index);
+	if (tab == nullptr) return;
+	if (std::string(label) != std::string(tab->Label().String()))
+		tab->SetLabel(label);
+}
+
+
 void
 ClaudeTabView::_UpdateTabBarVisibility()
 {
@@ -1265,8 +1277,10 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_SHOW_BOARD_WIN)));
 	// The feed reads the board, so it sits next to it: what the team has
 	// handed to each other, oldest first.
-	viewMenu->AddItem(new BMenuItem("Activity" B_UTF8_ELLIPSIS,
+	viewMenu->AddItem(new BMenuItem("Activity",
 		new BMessage(gui::MSG_SHOW_ACTIVITY), 'A', B_SHIFT_KEY));
+	viewMenu->AddItem(new BMenuItem("Activity in New Window" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_ACTIVITY_WIN)));
 
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
@@ -2033,6 +2047,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_SHOW_ACTIVITY:
 		_ToggleActivityWindow();
+		break;
+
+	case gui::MSG_SHOW_ACTIVITY_WIN:
+		_ShowActivityInWindow();
 		break;
 
 	case gui::MSG_RAISE_CHAT:

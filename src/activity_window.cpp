@@ -202,15 +202,19 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 
 // ── ActivityWindow ─────────────────────────────────────────────────────
 
-ActivityWindow::ActivityWindow(BRect frame, const BMessenger& target)
+ActivityView::ActivityView(const BMessenger& target)
 	:
-	BWindow(frame, "Activity", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-	        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
+	BView("activity", B_WILL_DRAW | B_FRAME_EVENTS),
 	fTarget(target)
 {
+	// Otherwise the view draws whatever was in the card view's buffer
+	// when it is hosted in a tab rather than a window.
+	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+
 	fList = new BListView("feed", B_SINGLE_SELECTION_LIST);
 	fList->SetSelectionMessage(new BMessage(gui::MSG_ACTIVITY_SELECT));
-	fList->SetTarget(this);
+	// Target deferred to AttachedToWindow(): a BMessenger to a view needs
+	// a looper, which this view does not have yet.
 	BScrollView* listScroll = new BScrollView("feedscroll", fList,
 		0, false, true, B_FANCY_BORDER);
 	listScroll->SetExplicitMinSize(BSize(gui::ScalePx(220), gui::ScalePx(120)));
@@ -239,15 +243,21 @@ ActivityWindow::ActivityWindow(BRect frame, const BMessenger& target)
 	.End();
 
 	// Same one-key round trip as the board.
-	AddShortcut('A', B_COMMAND_KEY | B_SHIFT_KEY,
-	            new BMessage(gui::MSG_SHOW_ACTIVITY));
-
 	_ShowDetail(nullptr);
+	_UpdateTitle();
 }
 
 
 void
-ActivityWindow::SetProjectName(const std::string& name)
+ActivityView::AttachedToWindow()
+{
+	BView::AttachedToWindow();
+	if (fList != nullptr) fList->SetTarget(this);
+}
+
+
+void
+ActivityView::SetProjectName(const std::string& name)
 {
 	fProjectName = name;
 	_UpdateTitle();
@@ -255,24 +265,24 @@ ActivityWindow::SetProjectName(const std::string& name)
 
 
 void
-ActivityWindow::_UpdateTitle()
+ActivityView::_UpdateTitle()
 {
 	std::string title = fProjectName.empty() ? "Activity"
 	                                         : "Activity: " + fProjectName;
 	if (fUnread > 0) title += "  (" + std::to_string(fUnread) + ")";
-	SetTitle(title.c_str());
+	fTitle = title;
 }
 
 
 void
-ActivityWindow::SetRoster(const std::vector<board_ui::Person>& roster)
+ActivityView::SetRoster(const std::vector<board_ui::Person>& roster)
 {
 	fRoster = roster;
 }
 
 
 const board_ui::Person*
-ActivityWindow::_PersonNamed(const std::string& name) const
+ActivityView::_PersonNamed(const std::string& name) const
 {
 	if (name.empty()) return nullptr;
 	for (const board_ui::Person& p : fRoster)
@@ -282,7 +292,7 @@ ActivityWindow::_PersonNamed(const std::string& name) const
 
 
 void
-ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
+ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 {
 	if (fList == nullptr) return;
 
@@ -366,7 +376,7 @@ ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
 
 
 void
-ActivityWindow::_ShowDetail(EventItem* item)
+ActivityView::_ShowDetail(EventItem* item)
 {
 	if (fDetail == nullptr) return;
 
@@ -432,7 +442,7 @@ ActivityWindow::_ShowDetail(EventItem* item)
 
 
 void
-ActivityWindow::MessageReceived(BMessage* msg)
+ActivityView::MessageReceived(BMessage* msg)
 {
 	switch (msg->what) {
 		case gui::MSG_SHOW_ACTIVITY:
@@ -448,9 +458,78 @@ ActivityWindow::MessageReceived(BMessage* msg)
 			break;
 
 		default:
-			BWindow::MessageReceived(msg);
+			BView::MessageReceived(msg);
 			break;
 	}
+}
+
+
+// ---------------------------------------------------------------------------
+// ActivityWindow — a shell around one ActivityView.
+// ---------------------------------------------------------------------------
+
+ActivityWindow::ActivityWindow(BRect frame, const BMessenger& target)
+	:
+	BWindow(frame, "Activity", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
+	        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
+	fTarget(target)
+{
+	fFeed = new ActivityView(target);
+	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
+		.Add(fFeed)
+	.End();
+
+	// Same one-key round trip as the board: a menu shortcut only fires in
+	// the window owning the menu, so without this the combination could
+	// open the feed and never send it back.
+	AddShortcut('A', B_COMMAND_KEY | B_SHIFT_KEY,
+	            new BMessage(gui::MSG_SHOW_ACTIVITY));
+}
+
+
+void
+ActivityWindow::SetRoster(const std::vector<board_ui::Person>& roster)
+{
+	if (fFeed != nullptr) fFeed->SetRoster(roster);
+}
+
+
+void
+ActivityWindow::SetTasks(const std::vector<board::Task>& tasks)
+{
+	if (fFeed == nullptr) return;
+	fFeed->SetTasks(tasks);
+	// The unread count lives in the title, and only the view knows it.
+	SetTitle(fFeed->Title().c_str());
+}
+
+
+void
+ActivityWindow::SetProjectName(const std::string& name)
+{
+	if (fFeed == nullptr) return;
+	fFeed->SetProjectName(name);
+	SetTitle(fFeed->Title().c_str());
+}
+
+
+void
+ActivityWindow::MessageReceived(BMessage* msg)
+{
+	switch (msg->what) {
+		case gui::MSG_SHOW_ACTIVITY:
+		case gui::MSG_ACTIVITY_SELECT:
+			if (fFeed != nullptr) {
+				fFeed->MessageReceived(msg);
+				// Reading a message changes the unread count.
+				SetTitle(fFeed->Title().c_str());
+				return;
+			}
+			break;
+		default:
+			break;
+	}
+	BWindow::MessageReceived(msg);
 }
 
 

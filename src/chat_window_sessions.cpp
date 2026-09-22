@@ -159,8 +159,10 @@ void ChatWindow::_ShowBoardInWindow()
 void ChatWindow::_FeedBoard()
 {
 	board_ui::BoardView* const boardTab = _BoardTab();
+	int32 feedIndex = -1;
+	activity_ui::ActivityView* const feedTab = _ActivityTab(&feedIndex);
 	if (fBoardWindow == nullptr && fActivityWindow == nullptr
-	    && boardTab == nullptr)
+	    && boardTab == nullptr && feedTab == nullptr)
 		return;
 	const std::vector<board::Task> tasks = board::List(fProjectDir);
 	const std::vector<board_ui::Person> roster = _TeamRoster();
@@ -171,6 +173,18 @@ void ChatWindow::_FeedBoard()
 		boardTab->SetProjectName(paths::Leaf(fProjectDir));
 		boardTab->SetRoster(roster);
 		boardTab->SetTasks(tasks, fRunningTasks);
+	}
+
+	// The feed tab the same way, and its label carries the unread count —
+	// the window puts that in its title, and a tab's label is the nearest
+	// thing it has to one. RefreshTabLabels only relabels conversations,
+	// so nothing overwrites this.
+	if (feedTab != nullptr) {
+		feedTab->SetProjectName(paths::Leaf(fProjectDir));
+		feedTab->SetRoster(roster);
+		feedTab->SetTasks(tasks);
+		if (feedIndex >= 0)
+			fTabView->SetTabLabelAt(feedIndex, feedTab->Title().c_str());
 	}
 
 	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
@@ -254,19 +268,66 @@ std::vector<board_ui::Person> ChatWindow::_TeamRoster() const
 // Toggle the activity feed, mirroring the board's behaviour exactly:
 // hiding it raises the chat window, so the shortcut is a switch rather
 // than a one-way trip.
+// The open activity tab and its index, or null / -1. Derived by scanning,
+// never cached, for the reason given on _BoardTab.
+activity_ui::ActivityView* ChatWindow::_ActivityTab(int32* indexOut) const
+{
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (activity_ui::ActivityView* feed =
+				dynamic_cast<activity_ui::ActivityView*>(
+					fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return feed;
+		}
+	}
+	return nullptr;
+}
+
+
+// View ▸ Activity. Three-way like the board's toggle: open it, bring it
+// forward, or close it when it is already the tab you are looking at.
 void ChatWindow::_ToggleActivityWindow()
 {
-	if (fActivityWindow != nullptr && fActivityWindow->Lock()) {
-		const bool visible = !fActivityWindow->IsHidden();
-		if (visible) fActivityWindow->Hide();
-		fActivityWindow->Unlock();
-		if (visible) { Activate(true); return; }
+	int32 index = -1;
+	activity_ui::ActivityView* const feed = _ActivityTab(&index);
+	if (feed != nullptr && index >= 0) {
+		if (fTabView->FrontContent() == feed)
+			fTabView->CloseTabAt(index);
+		else
+			fTabView->SelectTabAt(index);
+		return;
 	}
 	_ShowActivityWindow();
 }
 
 
+// Ensure the activity tab exists and is in front.
 void ChatWindow::_ShowActivityWindow()
+{
+	if (fTabView == nullptr) return;
+
+	int32 index = -1;
+	if (_ActivityTab(&index) == nullptr) {
+		activity_ui::ActivityView* feed =
+			new activity_ui::ActivityView(BMessenger(this));
+		feed->SetProjectName(paths::Leaf(fProjectDir));
+		fTabView->AddTab(feed->Title().c_str(), feed);
+		index = fTabView->CountTabs() - 1;
+	}
+	_FeedBoard();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	_SyncChromeToSession();
+}
+
+
+// The feed in a window of its own, so it can be watched while a turn runs
+// in the conversation tab it would otherwise cover.
+void ChatWindow::_ShowActivityInWindow()
 {
 	if (fActivityWindow == nullptr) {
 		BRect frame = Frame();

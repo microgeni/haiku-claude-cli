@@ -136,6 +136,12 @@ public:
 	// through fTabViews makes a mismatch impossible.
 	void RefreshTabLabels();
 
+	// Set one tab's label directly. RefreshTabLabels derives a
+	// conversation's label from its session and skips everything else, so
+	// a tab that is not a conversation needs its label set explicitly —
+	// the activity feed's, which carries the unread count.
+	void SetTabLabelAt(int32 index, const char* label);
+
 	// Unread board messages per person, mirrored onto the tabs so a
 	// person's tab and their sidebar row say the same thing. Stored here
 	// rather than read from the window, because RefreshTabLabels is the
@@ -389,6 +395,10 @@ private:
 	void _FeedBoard();
 	void _ToggleActivityWindow();
 	void _ShowActivityWindow();
+	// The feed in a window of its own.
+	void _ShowActivityInWindow();
+	// The open activity tab and its index, or null / -1. Never cached.
+	activity_ui::ActivityView* _ActivityTab(int32* indexOut = nullptr) const;
 	// The roster the board and the feed draw faces from: everyone in this
 	// project with a claude:person name, their session file and their
 	// role colour.
