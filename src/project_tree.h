@@ -117,6 +117,24 @@ private:
 	bool        fHasColor = false;
 };
 
+// A row that opens one of the project's own views — the board, the
+// activity feed — rather than a conversation.
+//
+// Acts on a single click, unlike a conversation, which needs a double.
+// A view row has nothing else it could mean, and opening a view is
+// idempotent (an already-open tab is simply selected), so a stray click
+// costs nothing. Never drawn selected, for the same reason a heading is
+// not: it is a button, not something Open or Delete could act on.
+class ViewTreeItem : public BStringItem {
+public:
+	ViewTreeItem(const std::string& label, uint32 level, uint32 command);
+	uint32 Command() const { return fCommand; }
+	void DrawItem(BView* owner, BRect frame, bool complete) override;
+
+private:
+	uint32 fCommand;
+};
+
 class ProjectTreeView : public BOutlineListView {
 public:
 	explicit ProjectTreeView(BHandler* target);

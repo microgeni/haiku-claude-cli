@@ -426,6 +426,15 @@ ProjectTreeView::MouseDown(BPoint where)
 		return m;
 	};
 
+	// A view row — the board, the activity feed — opens on a single
+	// click. There is nothing else it could mean, and the window treats a
+	// second open as "bring it forward", so this is safe to fire eagerly.
+	if (ViewTreeItem* view = dynamic_cast<ViewTreeItem*>(item)) {
+		if (!secondary && (buttons & B_PRIMARY_MOUSE_BUTTON))
+			BMessenger(fTarget).SendMessage(view->Command());
+		return;
+	}
+
 	// A role heading: double-click adds a person, right-click offers that
 	// plus editing the role itself, single-click toggles like any heading.
 	if (RoleTreeItem* role = dynamic_cast<RoleTreeItem*>(item)) {
@@ -510,6 +519,32 @@ ProjectTreeView::MouseDown(BPoint where)
 	BOutlineListView::MouseDown(where);
 }
 
+ViewTreeItem::ViewTreeItem(const std::string& label, uint32 level,
+                           uint32 command)
+	:
+	BStringItem(label.c_str(), level, false),
+	fCommand(command)
+{
+}
+
+
+void
+ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
+{
+	// Background painted unconditionally, ignoring IsSelected(): keyboard
+	// navigation can land on this row, but it must never look like a
+	// selection the conversation commands would act on.
+	const rgb_color bg = ui_color(B_LIST_BACKGROUND_COLOR);
+	owner->SetHighColor(bg);
+	owner->SetLowColor(bg);
+	owner->FillRect(frame);
+
+	owner->SetHighColor(ui_color(B_LIST_ITEM_TEXT_COLOR));
+	owner->MovePenTo(frame.left + 4.0f, BaselineIn(frame, *be_plain_font));
+	owner->DrawString(Text());
+}
+
+
 void
 ProjectTreeView::_Rebuild()
 {
@@ -537,6 +572,15 @@ ProjectTreeView::_Rebuild()
 	};
 
 	heading(fProjectName.empty() ? "No project" : fProjectName, kLevelRoot);
+
+	// The project's own views, above the team: the board and the feed
+	// belong to the project rather than to any one person, and putting
+	// them first means the sidebar opens on what the project is doing
+	// rather than on who is in it. Siblings of Team, so collapsing the
+	// root hides them too.
+	AddItem(new ViewTreeItem("Board", kLevelBranch, gui::MSG_SHOW_BOARD));
+	AddItem(new ViewTreeItem("Activity", kLevelBranch,
+	                         gui::MSG_SHOW_ACTIVITY));
 
 	// Team: one heading per role, its people beneath, newest first
 	// (fSessions arrives sorted). A role with nobody in it still appears
