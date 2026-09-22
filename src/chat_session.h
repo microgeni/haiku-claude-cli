@@ -95,8 +95,14 @@ public:
 	// this session's tab; the finished exchange is appended to its history
 	// and rendered there, marked as coming from `from`. Returns false with
 	// `error` set if this session is busy or the request failed.
+	// `progressPath` and `progressTarget` are optional: when the turn is a
+	// board task, the sink reports each finished tool call to the window
+	// as MSG_TASK_PROGRESS so the card can show how far it has got. A
+	// plain Ask supplies neither and reports nothing.
 	bool RunDelegatedTurn(const std::string& from, const std::string& request,
-	                      std::string* reply, std::string* error);
+	                      std::string* reply, std::string* error,
+	                      const std::string& progressPath = std::string(),
+	                      BMessenger progressTarget = BMessenger());
 
 	// Every live session in the process, for the Ask tool's roster and
 	// lookup. Sessions add themselves on construction and leave on

@@ -57,13 +57,39 @@ struct ScopedCurrent {
 // MSG_REMOTE_APPEND and would otherwise appear twice.
 class DelegateSink : public gui::GuiSink {
 public:
-	explicit DelegateSink(BMessenger target) : gui::GuiSink(target) {}
+	DelegateSink(BMessenger target, const std::string& taskPath,
+	             BMessenger progressTarget)
+		:
+		gui::GuiSink(target),
+		fTaskPath(taskPath),
+		fProgressTarget(progressTarget) {}
+
 	void BeginMessage(const std::string&) override {}
 	void AppendText(const std::string&) override {}
 	void EndMessage() override {}
 	void OnText(const std::string&) override {}
 	void OnThinking(const std::string&) override {}
 	void SetStatus(sink::StatusKind) override {}
+
+	// Passed through, then counted. The tool log in the colleague's tab is
+	// the one thing that does stream during a delegated turn, and the
+	// running count is what lets the board card say more than "running".
+	void ToolFinished(const std::string& name, bool ok,
+	                  const std::string& detail) override
+	{
+		gui::GuiSink::ToolFinished(name, ok, detail);
+		if (fTaskPath.empty() || !fProgressTarget.IsValid()) return;
+		++fTools;
+		BMessage progress(gui::MSG_TASK_PROGRESS);
+		progress.AddString("path",  fTaskPath.c_str());
+		progress.AddInt32 ("tools", fTools);
+		fProgressTarget.SendMessage(&progress);
+	}
+
+private:
+	std::string fTaskPath;        // empty = not a board task
+	BMessenger  fProgressTarget;  // the window that owns the board
+	int32       fTools = 0;
 };
 
 } // namespace
@@ -797,7 +823,9 @@ ChatSession::FindByPersonOrRole(const std::string& who)
 bool
 ChatSession::RunDelegatedTurn(const std::string& from,
                               const std::string& request,
-                              std::string* reply, std::string* error)
+                              std::string* reply, std::string* error,
+                              const std::string& progressPath,
+                              BMessenger progressTarget)
 {
 	auto fail = [&](const std::string& why) {
 		if (error) *error = why;
@@ -835,10 +863,19 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	// text does not stream (see DelegateSink). fSink is what the tab uses
 	// to deliver the permission reply, so it must point at this sink for
 	// the duration.
-	DelegateSink sink(Target());
+	DelegateSink sink(Target(), progressPath, progressTarget);
 	gui::GuiSink* const prevSink = fSink;
 	fSink = &sink;
 	sink.OnNotice("\xF0\x9F\xA4\x9D " + from + " asks\xE2\x80\xA6");   // 🤝
+
+	// Start the tab's spinner. Nothing else will: every streaming callback
+	// is muted above, so without this the tab shows one notice line and
+	// then sits apparently idle until the whole turn lands.
+	{
+		BMessage busy(gui::MSG_DELEGATE_BUSY);
+		busy.AddBool("busy", true);
+		Target().SendMessage(&busy);
+	}
 
 	api::SendResult result;
 	bool threw = false;
@@ -864,6 +901,14 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 
 	fSink = prevSink;
 	fDelegated.store(false);
+
+	// Stop the spinner on every exit path below — success, failure and
+	// exception alike all pass through here.
+	{
+		BMessage idle(gui::MSG_DELEGATE_BUSY);
+		idle.AddBool("busy", false);
+		Target().SendMessage(&idle);
+	}
 
 	if (threw || result.exit_code != 0 || result.assistant_text.empty())
 		return fail(Label() + " could not answer (request failed).");

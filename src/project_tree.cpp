@@ -99,10 +99,12 @@ SessionTreeItem::SessionTreeItem(const session::SessionInfo& info,
 	} else {
 		fColor = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
 	}
-	// Only a person has a face. Loaded once per rebuild; the tree is
-	// rebuilt after every turn, which is rarer than it is drawn.
-	if (!fPerson.empty())
-		fPicture = avatar::LoadPicture(fPath, 16.0f);
+	// Only a person has a face, and in the tree it is always initials on a
+	// disc in the role colour — never their picture. The picture belongs to
+	// the identity bar, which has the room to make it worth looking at; at
+	// 16px a photo is mud, while two letters in a known colour still read.
+	// fPicture therefore stays null here and DrawItem falls through to
+	// avatar::DrawInitials.
 }
 
 SessionTreeItem::~SessionTreeItem()

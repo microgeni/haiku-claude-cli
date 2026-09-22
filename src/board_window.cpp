@@ -76,16 +76,25 @@ rgb_color CardColor()
 	return DarkTheme() ? tint_color(bg, 0.88f) : bg;
 }
 
+// The progress entry for `path`, or null when that task is not running.
+const TaskProgress* ProgressFor(
+	const std::map<std::string, TaskProgress>& running, const std::string& path)
+{
+	const auto it = running.find(path);
+	return it == running.end() ? nullptr : &it->second;
+}
+
 } // namespace
 
 
-TaskItem::TaskItem(const board::Task& task, bool running,
+TaskItem::TaskItem(const board::Task& task, const TaskProgress* progress,
                    const Person* assignee, const Person* from)
 	:
 	BListItem(),
 	fTask(task),
-	fRunning(running)
+	fRunning(progress != nullptr)
 {
+	if (progress != nullptr) fProgress = *progress;
 	// "anyone" is a real state — a task posted to the board with nobody
 	// named — and it gets a face too, so the row is not ragged.
 	_LoadFace(fAssignee, assignee, task.assignee.empty() ? "?" : task.assignee,
@@ -105,17 +114,28 @@ TaskItem::~TaskItem()
 
 
 void
+TaskItem::SetProgress(const TaskProgress* progress)
+{
+	fRunning  = progress != nullptr;
+	fProgress = progress != nullptr ? *progress : TaskProgress();
+}
+
+
+void
 TaskItem::_LoadFace(Face& face, const Person* person,
                     const std::string& fallbackName, float size)
 {
+	(void)size;
 	// The roster is the team as it stands now, and a task outlives the
 	// person it was assigned to. Falling back to the name off the task
 	// keeps a card readable after its assignee has left the team.
 	face.name = (person != nullptr) ? person->name : fallbackName;
 	if (person == nullptr) return;
 	if (person->hasColor) face.color = person->color;
-	if (!person->sessionPath.empty())
-		face.picture = avatar::LoadPicture(person->sessionPath, size);
+	// No picture on a card: initials on a disc in the role colour, the same
+	// as the tree and the tab strip. The picture is the identity bar's, the
+	// one surface with room to show it properly. face.picture stays null and
+	// _DrawFace falls through to the initials path.
 }
 
 
@@ -225,11 +245,30 @@ TaskItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	}
 
 	// "running" has to be visible or a task in flight reads as idle and
-	// invites a second Run.
+	// invites a second Run. The elapsed time and tool count come with it:
+	// "running…" alone is indistinguishable from stuck, however long the
+	// turn takes.
 	if (fRunning) {
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->SetHighColor(kColorUserLabel);
-		BString pill("\xE2\x96\xB6 running\xE2\x80\xA6");
+		BString pill("\xE2\x96\xB6 running");
+		if (fProgress.started != 0) {
+			const int secs = static_cast<int>(
+				(system_time() - fProgress.started) / 1000000LL);
+			char elapsed[24];
+			if (secs < 60)
+				std::snprintf(elapsed, sizeof(elapsed), "  %ds", secs);
+			else
+				std::snprintf(elapsed, sizeof(elapsed), "  %dm %ds",
+				              secs / 60, secs % 60);
+			pill << elapsed;
+		}
+		if (fProgress.tools > 0) {
+			pill << "  \xC2\xB7 " << fProgress.tools
+			     << (fProgress.tools == 1 ? " tool" : " tools");
+		} else {
+			pill << "\xE2\x80\xA6";
+		}
 		const float room = faceRight - content.left - gui::ScalePx(6.0f);
 		owner->TruncateString(&pill, B_TRUNCATE_END, room);
 		if (room > gui::ScalePx(20.0f)) {
@@ -487,6 +526,12 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 }
 
 
+BoardWindow::~BoardWindow()
+{
+	delete fPulse;
+}
+
+
 void
 BoardWindow::SetProjectName(const std::string& name)
 {
@@ -513,7 +558,7 @@ BoardWindow::_PersonNamed(const std::string& name) const
 
 void
 BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
-                      const std::set<std::string>& running)
+                      const std::map<std::string, TaskProgress>& running)
 {
 	// Remember what was selected so a refresh — which happens after every
 	// run, and now whenever the board directory changes — does not throw
@@ -532,7 +577,7 @@ BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
 		for (int i = 0; i < 4; ++i)
 			if (kStatuses[i] == task.status) column = i;
 
-		TaskItem* item = new TaskItem(task, running.count(task.path) > 0,
+		TaskItem* item = new TaskItem(task, ProgressFor(running, task.path),
 		                              _PersonNamed(task.assignee),
 		                              _PersonNamed(task.from));
 		fColumns[column]->AddItem(item);
@@ -558,6 +603,59 @@ BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
 		std::string label = ColumnLabel(kStatuses[i]);
 		if (n > 0) label += "  " + std::to_string(static_cast<int>(n));
 		fHeaders[i]->SetText(label.c_str());
+	}
+
+	_UpdatePulse();
+}
+
+
+// Refresh the running cards' figures in place. Deliberately does not
+// rebuild: a tool finishing changes no task's existence or column, and a
+// rebuild would cost a board re-read and drop the user's selection several
+// times a turn.
+void
+BoardWindow::SetProgress(const std::map<std::string, TaskProgress>& running)
+{
+	for (int i = 0; i < 4; ++i) {
+		if (fColumns[i] == nullptr) continue;
+		for (int32 j = 0; j < fColumns[i]->CountItems(); ++j) {
+			TaskItem* item = dynamic_cast<TaskItem*>(fColumns[i]->ItemAt(j));
+			if (item == nullptr) continue;
+			const TaskProgress* progress = ProgressFor(running, item->Path());
+			// Only a card that is or was running can have changed here;
+			// repainting the rest would flicker the whole board.
+			if (progress == nullptr && !item->Running()) continue;
+			item->SetProgress(progress);
+			fColumns[i]->InvalidateItem(j);
+		}
+	}
+	_UpdatePulse();
+}
+
+
+// The elapsed counters advance on their own, so something has to repaint
+// them. Once a second, and only while a card is actually running — an idle
+// board must not be waking the CPU.
+void
+BoardWindow::_UpdatePulse()
+{
+	bool anyRunning = false;
+	for (int i = 0; i < 4 && !anyRunning; ++i) {
+		if (fColumns[i] == nullptr) continue;
+		for (int32 j = 0; j < fColumns[i]->CountItems(); ++j) {
+			const TaskItem* item =
+				dynamic_cast<TaskItem*>(fColumns[i]->ItemAt(j));
+			if (item != nullptr && item->Running()) { anyRunning = true; break; }
+		}
+	}
+
+	if (anyRunning == (fPulse != nullptr)) return;   // already in the right state
+
+	delete fPulse;
+	fPulse = nullptr;
+	if (anyRunning) {
+		BMessage tick(gui::MSG_TICK);
+		fPulse = new BMessageRunner(BMessenger(this), &tick, 1000000LL);
 	}
 }
 
@@ -708,6 +806,22 @@ void
 BoardWindow::MessageReceived(BMessage* msg)
 {
 	switch (msg->what) {
+		// The once-a-second pulse that advances the elapsed counter on a
+		// running card. Repaints only the running ones; a board with
+		// nothing in flight has no runner at all.
+		case gui::MSG_TICK: {
+			for (int i = 0; i < 4; ++i) {
+				if (fColumns[i] == nullptr) continue;
+				for (int32 j = 0; j < fColumns[i]->CountItems(); ++j) {
+					const TaskItem* item =
+						dynamic_cast<TaskItem*>(fColumns[i]->ItemAt(j));
+					if (item != nullptr && item->Running())
+						fColumns[i]->InvalidateItem(j);
+				}
+			}
+			break;
+		}
+
 		case gui::MSG_SHOW_BOARD:
 			// Handed straight back to ChatWindow rather than hiding
 			// ourselves: it owns the toggle, and it is also what raises

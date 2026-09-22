@@ -68,6 +68,16 @@ public:
 
 	ChatSession* Session() const { return fSession.get(); }
 
+	// The person's picture changed on disk (the avatar picker wrote a new
+	// one). Nothing about the session's name, role or path moved, so the
+	// identity bar has no way to notice on its own.
+	void ReloadAvatar();
+
+	// Re-read the person, role and session path from the session into the
+	// identity bar. Cheap and idempotent; call it whenever the tab's
+	// identity can have changed behind its back.
+	void RefreshIdentity();
+
 	// Take ownership of the conversation. Called once by ChatWindow right
 	// after the tab is built. The session travels with the view, so a tab
 	// moved to another window keeps its history and its worker (phase 6).
@@ -171,6 +181,8 @@ private:
 	void _FlushCodeBlock();
 	bool _IsNearBottom() const;
 	void _DismissWelcome();
+	void _RefreshIdentity();
+	void _SettleScroll(bool wasNearBottom);
 	void _ApplyZoom();
 	void _RepositionOverlays();
 
@@ -223,7 +235,7 @@ private:
 	void _SetBusy(bool busy);
 
 	// ── Inline thinking spinner ──────────────────────────────────────────
-	void _SpinnerStart();
+	void _SpinnerStart(bool resetClock = true);
 	void _SpinnerTick();
 	void _SpinnerStop();
 
@@ -284,6 +296,10 @@ private:
 	// ── WebFetch HTML stripping ──────────────────────────────────────────
 	bool           fInWebFetch = false;
 	bool           fInThinking = false;
+	// A colleague is mid-turn in this tab at another tab's request. Kept
+	// so the spinner can be restarted between tool calls: a delegated turn
+	// streams no text, so nothing else would ever bring it back.
+	bool           fDelegateActive = false;
 	std::string    fWebFetchBuf;
 
 	// ── Styling ──────────────────────────────────────────────────────────

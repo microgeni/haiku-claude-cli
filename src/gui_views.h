@@ -220,21 +220,51 @@ private:
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// WelcomeView — a splash panel shown above the chat output on a fresh window.
+// WelcomeView — the identity bar above the chat output.
 //
-// Draws the application's HVIF icon (loaded from the running binary via
-// BAppFileInfo, the same source as the About box) alongside a title and a
-// short hint line — the GUI counterpart to the CLI's ASCII-art banner.
-// Collapses itself once the first turn begins so it never crowds the chat.
+// Originally a startup splash: the app icon beside "Claude" and a slogan,
+// collapsed once the first turn began. In a GUI where every tab is a
+// *person* that was the wrong thing to show — the same logo and slogan on
+// every conversation, saying nothing about whose conversation it is.
+//
+// It now identifies the tab: the person's face (their chosen picture, or
+// initials on a disc in their role colour — the same face the project tree
+// and the board draw), their name, and their role beneath it. A session
+// with no person keeps the old icon-and-slogan treatment, which is what a
+// plain conversation should look like.
+//
+// SetPerson() is cheap and idempotent; call it whenever the tab's identity
+// can have changed (session adopted, loaded, renamed, re-roled).
 class WelcomeView : public BView {
 public:
 	WelcomeView();
 	~WelcomeView() override;
 
+	// Identify the person in this tab. `name` empty = no person: fall back
+	// to the application icon and slogan. `sessionPath` is where the face
+	// is stored; `colorSpec` is the role colour ("#rrggbb" or a name).
+	void SetPerson(const std::string& name, const std::string& role,
+	               const std::string& colorSpec,
+	               const std::string& sessionPath);
+
+	// Re-read the person's picture from disk. SetPerson() keys off the
+	// name, role and path, none of which change when the user merely picks
+	// a different face — so choosing one needs this to be told explicitly
+	// or the bar keeps drawing the old one.
+	void ReloadFace();
+
 	void Draw(BRect updateRect) override;
 
 private:
-	BBitmap* fIcon = nullptr;  // owned; 64x64 RGBA app icon, may be nullptr
+	void _LoadFace();
+
+	BBitmap*    fIcon = nullptr;  // owned; 64x64 RGBA app icon, may be nullptr
+	BBitmap*    fFace = nullptr;  // owned; the person's picture, or nullptr
+	std::string fName;
+	std::string fRole;
+	std::string fSessionPath;
+	rgb_color   fColor    = { 128, 128, 128, 255 };
+	bool        fHasColor = false;
 };
 
 #endif // HAIKU_CLAUDE_CLI_GUI_VIEWS_H

@@ -156,6 +156,10 @@ ChatTabView::AdoptSession(std::unique_ptr<ChatSession> session)
 	// harmless; it just draws correctly the first time it is shown.
 	if (fSession)
 		UpdateTokenBarPrice();
+	// Same reasoning for the identity bar: this is the one point every tab
+	// passes through however it was made, so the face and name are right
+	// from the start rather than on the first turn.
+	_RefreshIdentity();
 }
 
 
@@ -240,6 +244,10 @@ ChatTabView::Shutdown()
 void
 ChatTabView::_NotifyWindowStateChanged()
 {
+	// The tab's identity can change with its state — a person named, a
+	// role assigned, a session loaded — so refresh the bar from the same
+	// place. SetPerson() no-ops when nothing changed.
+	_RefreshIdentity();
 	if (BLooper* looper = Looper())
 		looper->PostMessage(gui::MSG_TAB_STATE);
 }
@@ -348,7 +356,7 @@ ChatTabView::MessageReceived(BMessage* msg)
 				fInThinking = true;
 			}
 			AppendWithColor(fOutput, text, kColorToolLine, fZoomFactor);
-			if (stick) ScrollToBottom();
+			_SettleScroll(stick);
 		}
 		break;
 	}
@@ -416,6 +424,12 @@ ChatTabView::MessageReceived(BMessage* msg)
 		line += '\n';
 		_AppendToolLine(line);
 		++fToolsUsed;
+		// MSG_TOOL_START stopped the spinner. In a typed turn that is
+		// right — the streamed reply is the next thing to appear. A
+		// delegated turn streams nothing, so leaving it stopped makes the
+		// tab read as idle between tool calls; restart it, keeping the
+		// clock so the elapsed time is the turn's and not the gap's.
+		if (fDelegateActive) _SpinnerStart(/*resetClock=*/false);
 		break;
 	}
 
@@ -462,7 +476,7 @@ ChatTabView::MessageReceived(BMessage* msg)
 			}
 		}
 		AppendWithColor(fOutput, "\n", kColorToolLine, fZoomFactor);
-		if (diffStick) ScrollToBottom();
+		_SettleScroll(diffStick);
 		break;
 	}
 
@@ -525,6 +539,29 @@ ChatTabView::MessageReceived(BMessage* msg)
 		// resync rather than reaching for SetTitle from a view.
 		_NotifyWindowStateChanged();
 		break;
+
+	// A colleague is working in this tab because another tab or the board
+	// asked them to. DelegateSink mutes every streaming callback to avoid
+	// double-rendering the finished exchange, which also means nothing
+	// starts the spinner: drive it from the turn's own brackets instead.
+	case gui::MSG_DELEGATE_BUSY: {
+		bool busy = false;
+		msg->FindBool("busy", &busy);
+		fDelegateActive = busy;
+		delete fSpinnerTimer;
+		fSpinnerTimer = nullptr;
+		if (busy) {
+			fTurnStartTime = system_time();
+			fToolsUsed     = 0;
+			_SpinnerStart();
+			BMessage tickMsg(gui::MSG_TICK);
+			fSpinnerTimer =
+				new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
+		} else {
+			_SpinnerStop();
+		}
+		break;
+	}
 
 	case gui::MSG_ERR: {
 		_SpinnerStop();
@@ -1053,7 +1090,7 @@ void ChatTabView::_AppendText(const std::string& text)
 	// leave their scroll position alone so they can read undisturbed.
 	const bool stick = _IsNearBottom();
 	AppendWithColor(fOutput, text, kColorText, fZoomFactor);
-	if (stick) ScrollToBottom();
+	_SettleScroll(stick);
 }
 
 
@@ -1061,7 +1098,23 @@ void ChatTabView::_AppendToolLine(const std::string& text)
 {
 	const bool stick = _IsNearBottom();
 	AppendWithColor(fOutput, text, kColorToolLine, fZoomFactor);
-	if (stick) ScrollToBottom();
+	_SettleScroll(stick);
+}
+
+
+// What to do with the scroll position after appending. Either follow the
+// output, or light the jump button — the button is the ONLY indication
+// that something landed below the fold, so every append path has to end
+// here. It used to be handled inline in the streaming-text case alone,
+// which meant a conversation whose content arrives any other way — a
+// delegated turn, a Telegram turn, tool lines, a restored transcript —
+// grew silently with the button greyed out.
+void ChatTabView::_SettleScroll(bool wasNearBottom)
+{
+	if (wasNearBottom)
+		ScrollToBottom();
+	else if (fJumpBtn != nullptr)
+		fJumpBtn->SetEnabled(true);
 }
 
 
@@ -1079,11 +1132,14 @@ static std::string SpinnerLineText(int step, int verb, bigtime_t start)
 }
 
 
-void ChatTabView::_SpinnerStart()
+void ChatTabView::_SpinnerStart(bool resetClock)
 {
 	fSpinnerStep   = 0;
 	fSpinnerVerb   = static_cast<int>((system_time() / 1000) % kGuiVerbCount);
-	fSpinnerStart  = system_time();
+	// Resuming mid-turn keeps the original start time, so the elapsed
+	// counter measures the whole turn rather than the gap since the last
+	// tool call.
+	if (resetClock) fSpinnerStart = system_time();
 	fSpinnerActive = true;
 	if (fSpinnerView)
 		fSpinnerView->SetText(SpinnerLineText(fSpinnerStep, fSpinnerVerb,
@@ -1120,11 +1176,66 @@ void ChatTabView::ScrollToBottom()
 
 void ChatTabView::_DismissWelcome()
 {
-	// Collapse the startup splash the first time the chat gets real
-	// content. Safe to call repeatedly — Hide() on an already-hidden
-	// view is a no-op.
-	if (fWelcome != nullptr && !fWelcome->IsHidden())
-		fWelcome->Hide();
+	// Only the icon-and-slogan splash collapses. When the tab belongs to a
+	// person the bar is permanent chrome — it is how you tell whose
+	// conversation this is, which matters most once the transcript is long
+	// enough that the labels have scrolled away.
+	if (fWelcome == nullptr || fWelcome->IsHidden()) return;
+	if (fSession != nullptr && !fSession->Person().empty()) return;
+	fWelcome->Hide();
+}
+
+
+void ChatTabView::ReloadAvatar()
+{
+	// Re-sync the identity first. WelcomeView caches the session path it
+	// was last given, and _RefreshIdentity() only runs when a tab adopts a
+	// session or its state changes — neither of which happens when a person
+	// is created (_NewSessionInRole names the session and only then saves
+	// it, which is when it first gets a path). So the bar can still be
+	// holding the empty name and path it was built with, and _LoadFace()
+	// gives up on those, leaving the picked face invisible until the next
+	// turn or a relaunch.
+	_RefreshIdentity();
+	if (fWelcome != nullptr) fWelcome->ReloadFace();
+}
+
+
+// Re-read the tab's identity from its session. Public because the window
+// resyncs chrome (_SyncChromeToSession) at points the tab cannot observe —
+// a person being created or renamed, a role assigned, a session saved for
+// the first time.
+void ChatTabView::RefreshIdentity()
+{
+	_RefreshIdentity();
+}
+
+
+// Push the tab's identity into the bar: the person's face, their name and
+// their role. Cheap to call on any chrome resync — SetPerson() returns at
+// once when nothing has changed.
+void ChatTabView::_RefreshIdentity()
+{
+	if (fWelcome == nullptr || fSession == nullptr) return;
+
+	const std::string person = fSession->Person();
+	std::string roleLabel;
+	std::string color;
+	if (!fSession->Role().empty()) {
+		roleLabel = fSession->Role();
+		// Prefer the role's job title and colour, the same two fields the
+		// tree and the board draw a person with.
+		if (agents::RegistryPtr registry = fSession->Agents()) {
+			if (const agents::Agent* agent = registry->Find(fSession->Role())) {
+				if (!agent->title.empty()) roleLabel = agent->title;
+				color = agent->color;
+			}
+		}
+	}
+
+	fWelcome->SetPerson(person, roleLabel, color, fSession->SessionPath());
+	if (!person.empty() && fWelcome->IsHidden())
+		fWelcome->Show();
 }
 
 
@@ -1329,7 +1440,7 @@ void ChatTabView::_FlushCodeBlock()
 		_AppendText(fCodeBuffer);
 	}
 
-	if (stick) ScrollToBottom();
+	_SettleScroll(stick);
 	fCodeBuffer.clear();
 	fCodeLang.clear();
 }

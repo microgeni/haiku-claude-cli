@@ -36,6 +36,7 @@ public:
 	~AvatarGridView() override;
 
 	void AttachedToWindow() override;
+	void FrameResized(float width, float height) override;
 	void Draw(BRect updateRect) override;
 	void MouseDown(BPoint where) override;
 	void GetPreferredSize(float* width, float* height) override;
@@ -44,6 +45,11 @@ public:
 
 private:
 	int32 _CellAt(BPoint where) const;
+	// Recompute the column count for the current width and reset the
+	// scroll bar to match. The grid reflows rather than holding a fixed
+	// width: a fixed one either forces the window wide enough for it or
+	// silently clips the columns that do not fit.
+	void  _Reflow();
 
 	std::vector<BBitmap*>    fFaces;   // pool then files, owned
 	std::vector<std::string> fFiles;   // paths for the file entries

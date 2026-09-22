@@ -268,6 +268,7 @@ private:
 	// ── Session sidebar ────────────────────────────────────────────────────────
 	void _ToggleSessionList();          // collapse/expand the project sidebar
 	void _RefreshSessionList();         // rebuild the tree from session::List()
+	void _ReloadTabAvatar(const std::string& sessionPath);
 	void _SyncTreeOpenState();          // re-mark open/front tabs in the tree
 	void _NewSessionInRole(const std::string& role); // tree: new person in a role
 	// Is `name` already a person in this project (other than the session at
@@ -395,7 +396,7 @@ private:
 	// Held on the window because two surfaces draw it: the sidebar rows
 	// and the tab strip.
 	std::map<std::string, int> fUnreadByPerson;
-	std::set<std::string> fRunningTasks;      // board tasks with a turn in flight
+	std::map<std::string, board_ui::TaskProgress> fRunningTasks;  // tasks with a turn in flight
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
 	BMenuItem*     fSidebarItem   = nullptr;  // View > Project Sidebar (checkmark)

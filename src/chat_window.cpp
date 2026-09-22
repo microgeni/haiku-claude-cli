@@ -252,21 +252,22 @@ void
 ClaudeTab::SetAvatar(const std::string& person, const std::string& sessionPath,
                      const rgb_color* roleColor)
 {
-	const bool pathChanged = sessionPath != fSessionPath;
 	fPerson      = person;
 	fSessionPath = sessionPath;
 	fHasColor    = roleColor != nullptr;
 	if (fHasColor) fColor = *roleColor;
 	else           fColor = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
 
-	// A picture is re-read only when the file changes; the strip refreshes
-	// after every turn and the disk read would otherwise add up.
-	if (pathChanged || fPerson.empty()) {
-		delete fPicture;
-		fPicture = nullptr;
-	}
-	if (!fPerson.empty() && fPicture == nullptr && !fSessionPath.empty())
-		fPicture = avatar::LoadPicture(fSessionPath, 32.0f);
+	// The strip draws initials on a disc in the role colour, never the
+	// person's picture: a tab is a few pixels tall and two letters in a
+	// known colour survive that, where a scaled-down photo does not. The
+	// picture belongs to the identity bar, which has room for it. fPicture
+	// stays null and DrawContents falls through to avatar::DrawInitials.
+	//
+	// Kept (rather than deleted) as a field so an already-loaded picture
+	// from a previous build of this tab is released rather than leaked.
+	delete fPicture;
+	fPicture = nullptr;
 	Invalidate();
 }
 
@@ -984,6 +985,24 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 	// Restore window frame, zoom, and last model from the prefs file.
 	_LoadGuiPrefs();
+
+	// A window opened for a specific project — Open Project, Open Recent,
+	// Genio's 'ASKP' — is spawned with prefsSlot -1, so _LoadGuiPrefs
+	// returns before it can restore a project_dir and nothing else assigns
+	// one. The directory the window was opened for IS its project: adopt it
+	// here, or the tree root, the team, the board and Open Recent all stay
+	// pointed at nothing while the conversation alone works. Guarded on
+	// empty so a restored window keeps the project it saved.
+	if (fProjectDir.empty() && !workingDir.empty()) {
+		_SetProjectDir(workingDir);
+		// The session was built with that path as an explicit working-dir
+		// override. Now that the same path is the project, drop the
+		// override: it resolves identically through EffectiveWorkingDir,
+		// and only then does the working path follow a later change of
+		// project folder instead of being pinned to the original one.
+		if (ChatSession* session = _Session())
+			session->SetWorkingDir(std::string());
+	}
 
 	// Seed the token bar's cost estimate from the (possibly restored)
 	// model now that both the bar and final model are known.
@@ -1835,7 +1854,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_BOARD_CHANGED:
-		_RefreshSessionList();
+		// Coalesced, not immediate. The board directory is watched, so a
+		// task written here also arrives as B_NODE_MONITOR — refreshing
+		// directly would do the whole expensive rebuild twice for one
+		// change. Same debounce, same one refresh.
+		_ScheduleTreeRefresh();
 		break;
 
 	case gui::MSG_UNREAD_CHANGED:
@@ -1875,6 +1898,25 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				break;      // It started, and refreshed on the way.
 		}
 		_RefreshSessionList();
+		break;
+	}
+
+	case gui::MSG_TASK_PROGRESS: {
+		// A tool finished inside a running task. Update the figure and
+		// repaint that card only — deliberately NOT _RefreshSessionList,
+		// which would re-read the session store, the agents and the board
+		// several times a turn for a number that fits on one line.
+		const char* path = nullptr;
+		int32 tools = 0;
+		if (msg->FindString("path", &path) != B_OK || path == nullptr) break;
+		msg->FindInt32("tools", &tools);
+		auto it = fRunningTasks.find(path);
+		if (it == fRunningTasks.end()) break;
+		it->second.tools = static_cast<int>(tools);
+		if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
+			fBoardWindow->SetProgress(fRunningTasks);
+			fBoardWindow->Unlock();
+		}
 		break;
 	}
 
@@ -2581,6 +2623,13 @@ void ChatWindow::_SyncChromeToSession()
 	// this is the cheap re-mark, not a rescan of the session store.
 	_SyncTreeOpenState();
 
+	// The identity bar, for the same reason. A person is named on the
+	// session and only then saved, so the tab that created them was told
+	// their identity before they had a name or a file — and SetPerson()
+	// no-ops once nothing has changed, so this is cheap on every other
+	// resync.
+	if (_Tab() != nullptr) _Tab()->RefreshIdentity();
+
 	// Re-assert the app-wide default on whichever session is in front. One
 	// tab today; in phase 3 this is what gives a newly created or switched-to
 	// tab the project directory without the window having to remember to.
@@ -2785,6 +2834,10 @@ void ChatWindow::_NewTab()
 
 void ChatWindow::_SetProjectDir(const std::string& dir)
 {
+	// Kept so the tabs can tell an inherited working directory from a
+	// deliberate one: an override that merely echoed the OLD project root
+	// was following the project in all but name.
+	const std::string previous = fProjectDir;
 	fProjectDir = dir;
 	// The roles are a property of the project, so the cached snapshot is
 	// now for the wrong one. Drop it before anything below re-stamps it
@@ -2818,17 +2871,28 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 	// A window is one project, so every tab in it follows — not just the
 	// one in front. A background tab that auto-saves after this must file
 	// its session under the new project, not the old one.
+	//
+	// The working path follows too. A session's working directory is an
+	// explicit override and empty means "the project root"
+	// (ChatSession::EffectiveWorkingDir), so an override equal to the
+	// previous root was inherited in all but name: clear it and the tab
+	// moves to the new project. A tab deliberately pointed somewhere else
+	// keeps its directory.
+	auto follow = [&](ChatSession* session) {
+		session->SetProjectDir(fProjectDir);
+		if (!previous.empty() && session->WorkingDir() == previous)
+			session->SetWorkingDir(std::string());
+		session->SetAgents(_Agents());
+	};
+
 	if (fTabView != nullptr) {
 		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
 			ChatTabView* tab = fTabView->TabAt(i);
-			if (tab != nullptr && tab->Session() != nullptr) {
-				tab->Session()->SetProjectDir(fProjectDir);
-				tab->Session()->SetAgents(_Agents());
-			}
+			if (tab != nullptr && tab->Session() != nullptr)
+				follow(tab->Session());
 		}
 	} else if (ChatSession* session = _Session()) {
-		session->SetProjectDir(fProjectDir);
-		session->SetAgents(_Agents());
+		follow(session);
 	}
 
 	// The session browser is per-project, so its contents follow this.

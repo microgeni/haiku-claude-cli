@@ -1,12 +1,14 @@
 #ifndef HAIKU_CLAUDE_CLI_BOARD_WINDOW_H
 #define HAIKU_CLAUDE_CLI_BOARD_WINDOW_H
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include <GraphicsDefs.h>
 #include <ListView.h>
+#include <MessageRunner.h>
 #include <Messenger.h>
 #include <TextView.h>
 #include <Window.h>
@@ -47,11 +49,21 @@ struct Person {
 	bool        hasColor = false;
 };
 
+// How far a running task has got. A card that says only "running…" tells
+// you nothing for however long the turn takes, which is the whole reason
+// orchestration feels stalled: the work is happening but the board cannot
+// say so. Elapsed time and a tool count are the two facts the window
+// already knows, and together they distinguish "thinking hard" from "hung".
+struct TaskProgress {
+	bigtime_t started = 0;   // system_time() when the run began
+	int       tools   = 0;   // tool calls finished so far
+};
+
 // One card. Draws as a kanban card: a rounded tile with the title, a
 // running pill, and the faces of who it is for and who it came from.
 class TaskItem : public BListItem {
 public:
-	TaskItem(const board::Task& task, bool running,
+	TaskItem(const board::Task& task, const TaskProgress* progress,
 	         const Person* assignee, const Person* from);
 	~TaskItem() override;
 
@@ -61,6 +73,10 @@ public:
 	const board::Task& Task() const { return fTask; }
 	const std::string& Path() const { return fTask.path; }
 	bool Running() const { return fRunning; }
+
+	// Update the live figures without rebuilding the card, so a tool
+	// finishing does not cost a full board reload.
+	void SetProgress(const TaskProgress* progress);
 
 private:
 	// A face to draw: the person's picture, or their initials on a disc
@@ -78,10 +94,11 @@ private:
 	                      const std::string& fallbackName, float size);
 	static void _DrawFace(BView* owner, BRect rect, const Face& face);
 
-	board::Task fTask;
-	bool        fRunning;
-	Face        fAssignee;
-	Face        fFrom;
+	board::Task  fTask;
+	bool         fRunning;
+	TaskProgress fProgress;
+	Face         fAssignee;
+	Face         fFrom;
 };
 
 // One status column. A list that can start a drag and accept a drop.
@@ -109,11 +126,19 @@ private:
 class BoardWindow : public BWindow {
 public:
 	BoardWindow(BRect frame, const BMessenger& target);
+	~BoardWindow() override;
 
 	// Replace the board's contents. Cheap enough to call whenever the
-	// tasks change; `running` are the paths with a turn in flight.
+	// tasks change; `running` maps the path of each task with a turn in
+	// flight to how far it has got.
 	void SetTasks(const std::vector<board::Task>& tasks,
-	              const std::set<std::string>& running);
+	              const std::map<std::string, TaskProgress>& running);
+
+	// Update just the running cards' figures. Separate from SetTasks
+	// because a tool finishing changes nothing about which tasks exist or
+	// which column they are in: rebuilding for it would throw away the
+	// selection and re-read the whole board several times a turn.
+	void SetProgress(const std::map<std::string, TaskProgress>& running);
 
 	// The people whose faces the cards draw. Set before SetTasks; the
 	// cards are built from whatever roster is current at that moment.
@@ -138,6 +163,10 @@ private:
 	// The roster entry for `name`, or null if nobody by that name is on
 	// the team any more.
 	const Person* _PersonNamed(const std::string& name) const;
+	// Start or stop the once-a-second repaint that advances the elapsed
+	// counters. Runs only while something is actually running, so an idle
+	// board costs nothing.
+	void _UpdatePulse();
 
 	BMessenger   fTarget;          // the ChatWindow that owns the project
 	ColumnView*  fColumns[4] = { nullptr, nullptr, nullptr, nullptr };
@@ -145,6 +174,8 @@ private:
 	BTextView*   fDetail     = nullptr;
 	BButton*     fRunButton  = nullptr;
 	std::vector<Person> fRoster;
+	// Owned; non-null only while at least one card is running.
+	BMessageRunner* fPulse = nullptr;
 };
 
 } // namespace board_ui

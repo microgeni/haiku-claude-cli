@@ -2,12 +2,14 @@
 
 #include "avatar_picker.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <Bitmap.h>
 #include <Button.h>
 #include <LayoutBuilder.h>
 #include <Message.h>
+#include <ScrollBar.h>
 #include <ScrollView.h>
 #include <TranslationUtils.h>
 
@@ -36,7 +38,13 @@ const float kFace = 44.0f;   // face size within the cell, unscaled
 
 AvatarGridView::AvatarGridView(const std::vector<std::string>& files)
 	:
-	BView("avatargrid", B_WILL_DRAW),
+	// B_FRAME_EVENTS is not optional here: without it the app_server never
+	// sends the resize notification, FrameResized() is never called, and
+	// _Reflow() runs only once — from AttachedToWindow(), while the view is
+	// still the layout's unsized placeholder (width -1). That yields one
+	// column for the whole pool and a scroll bar sized against a zero-height
+	// viewport, so the picker shows a single narrow strip of faces.
+	BView("avatargrid", B_WILL_DRAW | B_FRAME_EVENTS),
 	fFiles(files)
 {
 	const float face = ScalePx(kFace);
@@ -62,7 +70,55 @@ AvatarGridView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
 	SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
+	_Reflow();
 }
+
+
+void
+AvatarGridView::FrameResized(float width, float height)
+{
+	BView::FrameResized(width, height);
+	_Reflow();
+}
+
+
+// Fit as many columns as the current width allows, then size the scroll bar
+// to whatever that makes the grid's height.
+//
+// The grid used to be a fixed eight columns and report its whole extent as
+// its minimum size. That works only while the whole grid happens to fit the
+// window: once it does not, the minimum forces the scroll view larger than
+// the window, which leaves the scroll bar with a range of zero — so the rows
+// that do not fit are clipped with no way to reach them, and the columns past
+// the window edge are unreachable too (there is no horizontal bar).
+void
+AvatarGridView::_Reflow()
+{
+	const float cell = ScalePx(kCell);
+	const float w    = Bounds().Width() + 1.0f;
+	// Before the first layout pass the view is still the builder's unsized
+	// placeholder (width -1). Keep the default column count rather than
+	// collapsing to one, in case a Draw() arrives before the first resize.
+	if (w >= cell) {
+		const int32 cols = std::max<int32>(1, static_cast<int32>(w / cell));
+		if (cols != fColumns) {
+			fColumns = cols;
+			Invalidate();
+		}
+	}
+
+	BScrollBar* sb = ScrollBar(B_VERTICAL);
+	if (sb == nullptr) return;
+	const int32 rows =
+		(static_cast<int32>(fFaces.size()) + fColumns - 1) / fColumns;
+	const float content = std::max<int32>(1, rows) * cell;
+	const float visible = Bounds().Height() + 1.0f;
+	sb->SetRange(0.0f, std::max(0.0f, content - visible));
+	sb->SetProportion(content > 0.0f
+		? std::min(1.0f, visible / content) : 1.0f);
+	sb->SetSteps(cell / 2.0f, visible);
+}
+
 
 void
 AvatarGridView::GetPreferredSize(float* width, float* height)
@@ -76,15 +132,19 @@ AvatarGridView::GetPreferredSize(float* width, float* height)
 BSize
 AvatarGridView::MinSize()
 {
-	float w, h;
-	GetPreferredSize(&w, &h);
-	return BSize(w, h);
+	// Deliberately small: the grid reflows, so it can live in whatever
+	// width and height the window gives it. Reporting the full extent here
+	// is what previously forced the window to grow and killed scrolling.
+	const float cell = ScalePx(kCell);
+	return BSize(cell, cell);
 }
 
 BSize
 AvatarGridView::PreferredSize()
 {
-	return MinSize();
+	float w, h;
+	GetPreferredSize(&w, &h);
+	return BSize(w, h);
 }
 
 void

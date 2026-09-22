@@ -74,6 +74,14 @@ constexpr uint32_t MSG_TASK_REOPEN     = 'TKRO'; // tree: back to To do
 constexpr uint32_t MSG_TASK_DELETE     = 'TKDL'; // tree: delete selected task(s)
 constexpr uint32_t MSG_TASK_NEW        = 'TKNW'; // tree: new task for a person; string "person"
 constexpr uint32_t MSG_TASK_FINISHED   = 'TKFN'; // run thread -> window: "path", "result", bool "ok"
+// Delegated turn -> the assignee's tab: the turn started (true) or ended
+// (false). Drives that tab's spinner, which nothing else starts for a turn
+// the user did not type: DelegateSink mutes every streaming callback, so
+// without this the tab sits visibly idle for the whole turn.
+constexpr uint32_t MSG_DELEGATE_BUSY   = 'DLGB'; // bool "busy"
+// Delegated turn -> window: progress inside a running task, for the card's
+// "running" pill. string "path", int32 "tools".
+constexpr uint32_t MSG_TASK_PROGRESS   = 'TKPR';
 // Board window: a card was dragged into a column. string "path",
 // int32 "status" (board::Status).
 constexpr uint32_t MSG_TASK_SET_STATUS = 'TKSS';

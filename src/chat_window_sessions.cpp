@@ -146,13 +146,17 @@ void ChatWindow::_FeedBoardWindow()
 void ChatWindow::_RefreshUnreadCounts()
 {
 	std::map<std::string, int> unread;
-	for (const board::Task& listed : board::List(fProjectDir)) {
-		board::Task task;
-		if (!board::Read(listed.path, task)) continue;
+	// board::List() already carries every field this needs. It used to
+	// follow up with board::Read() per task, which Slurp()s the whole file
+	// — N full file reads on the window thread, on every refresh, purely
+	// to test whether the result note was empty. `completed` answers that
+	// without the read: SetDone is the only writer of the note and the
+	// only writer of that timestamp, so a non-zero one means there is a
+	// reply to read.
+	for (const board::Task& task : board::List(fProjectDir)) {
 		if (!task.readRequest && !task.from.empty())
 			++unread[task.from];
-		// A reply exists only if there is a Done note to read.
-		if (!task.result.empty() && !task.readReply && !task.assignee.empty())
+		if (task.completed != 0 && !task.readReply && !task.assignee.empty())
 			++unread[task.assignee];
 	}
 	fUnreadByPerson = std::move(unread);
@@ -517,7 +521,28 @@ void ChatWindow::_AvatarPicked(const BMessage* msg)
 		ok = avatar::SetPicture(session, file);
 	else if (msg->FindBool("clear", &clear) == B_OK && clear)
 		ok = avatar::ClearPicture(session);
-	if (ok) _RefreshSessionList();
+	if (ok) {
+		_ReloadTabAvatar(session);
+		_RefreshSessionList();
+	}
+}
+
+
+// Tell the tab showing `sessionPath` to re-read the face. The tree and the
+// tab strip are rebuilt wholesale by _RefreshSessionList, but the identity
+// bar is not — it only reloads when told, because nothing it keys off has
+// changed.
+void ChatWindow::_ReloadTabAvatar(const std::string& sessionPath)
+{
+	if (fTabView == nullptr || sessionPath.empty()) return;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		ChatTabView* tab = fTabView->TabAt(i);
+		if (tab != nullptr && tab->Session() != nullptr
+		    && tab->Session()->SessionPath() == sessionPath) {
+			tab->ReloadAvatar();
+			return;
+		}
+	}
 }
 
 void ChatWindow::_PersonPicturePicked(const BMessage* msg)
@@ -538,6 +563,7 @@ void ChatWindow::_PersonPicturePicked(const BMessage* msg)
 		bad->Go();
 		return;
 	}
+	_ReloadTabAvatar(sessionPath);
 	_RefreshSessionList();
 }
 
@@ -546,7 +572,10 @@ void ChatWindow::_ClearPersonPicture()
 	if (fTree == nullptr) return;
 	std::string path, title;
 	if (!fTree->SelectedSession(path, title)) return;
-	if (avatar::ClearPicture(path)) _RefreshSessionList();
+	if (avatar::ClearPicture(path)) {
+		_ReloadTabAvatar(path);
+		_RefreshSessionList();
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,7 +1120,7 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 		return false;
 	}
 
-	fRunningTasks.insert(path);
+	fRunningTasks[path] = { system_time(), 0 };
 	// Already Doing when a drop into In progress is what started this;
 	// rewriting it would touch the file and set the node monitor off for
 	// a change that did not happen.
@@ -1113,7 +1142,8 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 		std::atomic<bool> cancel { false };
 		api::ScopedCancelFlag cancelScope(&cancel);
 		std::string reply, error;
-		const bool ok = target->RunDelegatedTurn(from, request, &reply, &error);
+		const bool ok = target->RunDelegatedTurn(from, request, &reply, &error,
+		                                        path, me);
 		BMessage done(gui::MSG_TASK_FINISHED);
 		done.AddString("path",   path.c_str());
 		done.AddString("result", (ok ? reply : error).c_str());
