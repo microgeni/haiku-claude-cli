@@ -22,17 +22,24 @@ class BStringView;
 // The board as a kanban: one column per status, tasks as cards, drag to
 // move between columns.
 //
-// A window rather than a tab, deliberately. In this GUI a tab IS a
-// conversation — ChatWindow::_Session() resolves through the front tab and
-// is read in ~55 places — so a tab holding something other than a
-// conversation would turn every one of those into a null case. The saved
-// session browser already set the precedent in 1.15.0 by moving out of the
-// sidebar into a window of its own.
+// Split into a view and a window shell so the board can be hosted either
+// way. BoardView holds all the content and behaviour; BoardWindow is a
+// shell that puts one in a window of its own. ChatWindow puts another in a
+// tab, which is the default — the board is usually the thing you want
+// beside a conversation, and a tab is one keystroke away.
 //
-// The window owns no policy. Running a task, marking it done, reassigning
-// and deleting are all things ChatWindow already does, so every action
-// here is posted to it as the same message the tree sends — with the task
-// path carried explicitly, since this window has its own selection.
+// This reverses an earlier decision recorded here, that the board had to be
+// a window because "a tab IS a conversation" and a non-conversation tab
+// would turn every ChatWindow::_Session() call into a null case. That turned
+// out not to be true: ClaudeTabView::FrontTab() and TabAt() already
+// dynamic_cast to ChatTabView and return null for anything else, _Session()
+// already resolves through that null, and every call site was already
+// guarded. A board tab makes the chat chrome inert rather than unsafe.
+//
+// Neither form owns any policy. Running a task, marking it done,
+// reassigning and deleting are all things ChatWindow already does, so every
+// action here is posted to it as the same message the tree sends — with the
+// task path carried explicitly, since the board has its own selection.
 namespace board_ui {
 
 // A team member the board can put a face to.
@@ -108,6 +115,14 @@ public:
 
 	board::Status Status() const { return fStatus; }
 
+	// Retarget the column after construction. A BMessenger to a BView is
+	// only valid once that view is attached to a looper, so BoardView
+	// cannot build one for itself in its constructor — it wires the
+	// columns up from AttachedToWindow() instead. Named SetOwner rather
+	// than SetTarget so it cannot be confused with BInvoker::SetTarget,
+	// which BListView also has and which does something different.
+	void SetOwner(const BMessenger& target) { fTarget = target; }
+
 	bool InitiateDrag(BPoint where, int32 index, bool wasSelected) override;
 	void MessageReceived(BMessage* msg) override;
 	// Right-click opens the card menu; every other button falls through
@@ -123,10 +138,16 @@ private:
 	BMessenger    fTarget;
 };
 
-class BoardWindow : public BWindow {
+// The board's content and all of its behaviour. Hosted either by
+// BoardWindow or directly as a tab in ChatWindow.
+class BoardView : public BView {
 public:
-	BoardWindow(BRect frame, const BMessenger& target);
-	~BoardWindow() override;
+	explicit BoardView(const BMessenger& target);
+	~BoardView() override;
+
+	// Wire the columns and buttons to this view. Deferred from the
+	// constructor because BMessenger(this) needs a looper (see SetOwner).
+	void AttachedToWindow() override;
 
 	// Replace the board's contents. Cheap enough to call whenever the
 	// tasks change; `running` maps the path of each task with a turn in
@@ -144,15 +165,12 @@ public:
 	// cards are built from whatever roster is current at that moment.
 	void SetRoster(const std::vector<Person>& roster);
 
-	// Name the project in the title, so two board windows are telling
-	// apart at a glance.
+	// Remember which project this board is showing. The view only stores
+	// it; BoardWindow puts it in the title, and a tab puts it in its label.
 	void SetProjectName(const std::string& name);
+	const std::string& ProjectName() const { return fProjectName; }
 
 	void MessageReceived(BMessage* msg) override;
-
-	// Hide rather than quit, so the window toggles back with its state
-	// intact — the same behaviour as the session browser.
-	bool QuitRequested() override;
 
 private:
 	// The card selected in whichever column has one, or null.
@@ -173,9 +191,37 @@ private:
 	BStringView* fHeaders[4] = { nullptr, nullptr, nullptr, nullptr };
 	BTextView*   fDetail     = nullptr;
 	BButton*     fRunButton  = nullptr;
+	BButton*     fDeleteButton = nullptr;   // kept only to retarget it
+	std::string  fProjectName;
 	std::vector<Person> fRoster;
 	// Owned; non-null only while at least one card is running.
 	BMessageRunner* fPulse = nullptr;
+};
+
+// A window with nothing in it but a BoardView. Kept so the board can still
+// be opened beside the chat — on a second monitor, or simply to watch cards
+// move while a turn runs in the tab the board would otherwise cover.
+class BoardWindow : public BWindow {
+public:
+	BoardWindow(BRect frame, const BMessenger& target);
+
+	// Forwarded to the inner view, so every existing caller is unaffected
+	// by the split.
+	void SetTasks(const std::vector<board::Task>& tasks,
+	              const std::map<std::string, TaskProgress>& running);
+	void SetProgress(const std::map<std::string, TaskProgress>& running);
+	void SetRoster(const std::vector<Person>& roster);
+	void SetProjectName(const std::string& name);
+
+	void MessageReceived(BMessage* msg) override;
+
+	// Hide rather than quit, so the window toggles back with its state
+	// intact — the same behaviour as the session browser.
+	bool QuitRequested() override;
+
+private:
+	BMessenger fTarget;
+	BoardView* fBoard = nullptr;   // owned by the view hierarchy
 };
 
 } // namespace board_ui

@@ -95,6 +95,10 @@ public:
 	// front-tab pointer would silently address the wrong conversation.
 	ChatTabView* FrontTab() const;
 
+	// The front tab's content view whatever kind it is. FrontTab() casts
+	// and so answers null for the board; this does not.
+	BView* FrontContent() const;
+
 	int32 CountTabs() const;
 
 	// ── Moving a tab between windows (docs/TABS_PLAN.md §7.2 / §7.4a) ────
@@ -116,6 +120,13 @@ public:
 	// join all workers on window close).
 	ChatTabView* TabAt(int32 index) const;
 
+	// The content view of tab `index` whatever it is — a conversation, the
+	// board, anything added later. TabAt() deliberately returns null for a
+	// tab that is not a conversation, which is what keeps the chat chrome
+	// inert rather than unsafe; this is the accessor for code that wants
+	// the tab regardless of kind.
+	BView* ContentAt(int32 index) const;
+
 	// Re-derive every tab's label from its OWN session.
 	//
 	// Deliberately not "set the front tab's label to this string": the
@@ -132,6 +143,11 @@ public:
 	void SetUnreadByPerson(const std::map<std::string, int>& unread);
 
 	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
+	// Give tab `index` the board glyph in place of a face. ClaudeTab is
+	// private to chat_window.cpp, so the tab cannot be reached from the
+	// file that creates the board tab; this is the way in.
+	void MarkBoardTab(int32 index);
+
 	void SelectTabAt(int32 index);
 
 	// Bring the last tab to the front (Cmd-9, browser convention).
@@ -362,9 +378,15 @@ private:
 	void _RefreshRecentMenu();
 	void _ForgetRecentProject(const std::string& path);
 
-	void _ToggleBoardWindow();
-	void _ShowBoardWindow();
-	void _FeedBoardWindow();
+	void _ToggleBoard();
+	void _ShowBoardTab();
+	// The board in a window of its own, so it can be watched beside a
+	// conversation instead of covering it.
+	void _ShowBoardInWindow();
+	// The open board tab and its index, or null / -1. Derived by scanning,
+	// never cached.
+	board_ui::BoardView* _BoardTab(int32* indexOut = nullptr) const;
+	void _FeedBoard();
 	void _ToggleActivityWindow();
 	void _ShowActivityWindow();
 	// The roster the board and the feed draw faces from: everyone in this

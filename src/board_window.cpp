@@ -416,12 +416,15 @@ ColumnView::_Holds(const char* path) const
 
 // ── BoardWindow ────────────────────────────────────────────────────────
 
-BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
+BoardView::BoardView(const BMessenger& target)
 	:
-	BWindow(frame, "Board", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
-	        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
+	BView("board", B_WILL_DRAW | B_FRAME_EVENTS),
 	fTarget(target)
 {
+	// Without this the view draws as whatever was in the card view's
+	// buffer when it is hosted in a tab rather than a window.
+	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+
 	BGroupLayout* columns = new BGroupLayout(B_HORIZONTAL, gui::ScalePx(4));
 
 	BView* columnStrip = new BView("columns", 0);
@@ -429,8 +432,11 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 	columnStrip->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
 	for (int i = 0; i < 4; ++i) {
+		// The messenger and the invoker target are both left unset here
+		// and wired up in AttachedToWindow(): neither can point at a view
+		// that does not belong to a looper yet.
 		fColumns[i] = new ColumnView(ColumnLabel(kStatuses[i]),
-		                             kStatuses[i], BMessenger(this));
+		                             kStatuses[i], BMessenger());
 		// Carry the column's own index rather than relying on the
 		// "source" pointer BInvoker adds: BListView inherits BView and
 		// BInvoker both, so that pointer is the BInvoker subobject and
@@ -439,7 +445,6 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 		selected->AddInt32("column", i);
 		fColumns[i]->SetSelectionMessage(selected);
 		fColumns[i]->SetInvocationMessage(new BMessage(gui::MSG_TASK_RUN));
-		fColumns[i]->SetTarget(this);
 
 		BScrollView* scroll = new BScrollView(
 			(std::string("scroll-") + ColumnLabel(kStatuses[i])).c_str(),
@@ -492,7 +497,7 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 
 	fRunButton = new BButton("run", "Run",
 		new BMessage(gui::MSG_TASK_RUN));
-	BButton* deleteButton = new BButton("delete", "Delete",
+	fDeleteButton = new BButton("delete", "Delete",
 		new BMessage(gui::MSG_TASK_DELETE));
 
 	// A split rather than a plain group: the 3:1 ratio is only a starting
@@ -508,46 +513,54 @@ BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
 		.AddGroup(B_HORIZONTAL, gui::ScalePx(6))
 			.AddGlue()
 			.Add(fRunButton)
-			.Add(deleteButton)
+			.Add(fDeleteButton)
 		.End()
 	.End();
-
-	fRunButton->SetTarget(this);
-	deleteButton->SetTarget(this);
-
-	// The board's own copy of the shortcut that opens it. A menu shortcut
-	// only fires in the window owning the menu, and the View menu belongs
-	// to ChatWindow — so without this the combination is one-way: it
-	// brings the board up and then cannot send it back.
-	AddShortcut('B', B_COMMAND_KEY | B_SHIFT_KEY,
-	            new BMessage(gui::MSG_SHOW_BOARD));
 
 	_ShowDetail(nullptr);
 }
 
 
-BoardWindow::~BoardWindow()
+// Everything that needs a BMessenger to this view, which is only legal once
+// the view belongs to a looper.
+void
+BoardView::AttachedToWindow()
+{
+	BView::AttachedToWindow();
+
+	const BMessenger self(this);
+	for (int i = 0; i < 4; ++i) {
+		if (fColumns[i] == nullptr) continue;
+		fColumns[i]->SetOwner(self);
+		fColumns[i]->SetTarget(this);
+	}
+	if (fRunButton != nullptr)    fRunButton->SetTarget(this);
+	if (fDeleteButton != nullptr) fDeleteButton->SetTarget(this);
+}
+
+
+BoardView::~BoardView()
 {
 	delete fPulse;
 }
 
 
 void
-BoardWindow::SetProjectName(const std::string& name)
+BoardView::SetProjectName(const std::string& name)
 {
-	SetTitle(name.empty() ? "Board" : ("Board: " + name).c_str());
+	fProjectName = name;
 }
 
 
 void
-BoardWindow::SetRoster(const std::vector<Person>& roster)
+BoardView::SetRoster(const std::vector<Person>& roster)
 {
 	fRoster = roster;
 }
 
 
 const Person*
-BoardWindow::_PersonNamed(const std::string& name) const
+BoardView::_PersonNamed(const std::string& name) const
 {
 	if (name.empty()) return nullptr;
 	for (const Person& p : fRoster)
@@ -557,7 +570,7 @@ BoardWindow::_PersonNamed(const std::string& name) const
 
 
 void
-BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
+BoardView::SetTasks(const std::vector<board::Task>& tasks,
                       const std::map<std::string, TaskProgress>& running)
 {
 	// Remember what was selected so a refresh — which happens after every
@@ -614,7 +627,7 @@ BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
 // rebuild would cost a board re-read and drop the user's selection several
 // times a turn.
 void
-BoardWindow::SetProgress(const std::map<std::string, TaskProgress>& running)
+BoardView::SetProgress(const std::map<std::string, TaskProgress>& running)
 {
 	for (int i = 0; i < 4; ++i) {
 		if (fColumns[i] == nullptr) continue;
@@ -637,7 +650,7 @@ BoardWindow::SetProgress(const std::map<std::string, TaskProgress>& running)
 // them. Once a second, and only while a card is actually running — an idle
 // board must not be waking the CPU.
 void
-BoardWindow::_UpdatePulse()
+BoardView::_UpdatePulse()
 {
 	bool anyRunning = false;
 	for (int i = 0; i < 4 && !anyRunning; ++i) {
@@ -661,7 +674,7 @@ BoardWindow::_UpdatePulse()
 
 
 const TaskItem*
-BoardWindow::_Selected() const
+BoardView::_Selected() const
 {
 	for (int i = 0; i < 4; ++i) {
 		const int32 index = fColumns[i]->CurrentSelection();
@@ -675,7 +688,7 @@ BoardWindow::_Selected() const
 
 
 void
-BoardWindow::_ShowDetail(const TaskItem* item)
+BoardView::_ShowDetail(const TaskItem* item)
 {
 	if (fDetail == nullptr) return;
 
@@ -750,7 +763,7 @@ BoardWindow::_ShowDetail(const TaskItem* item)
 // unwrapped here and emitted as monospace runs. Without this a task
 // whose request contains code would show its ``` fences literally.
 void
-BoardWindow::_RenderMarkdown(const std::string& text)
+BoardView::_RenderMarkdown(const std::string& text)
 {
 	fDetail->SetText("");
 
@@ -783,7 +796,7 @@ BoardWindow::_RenderMarkdown(const std::string& text)
 
 
 void
-BoardWindow::_PostForSelection(uint32 what)
+BoardView::_PostForSelection(uint32 what)
 {
 	const TaskItem* item = _Selected();
 	if (item == nullptr) return;
@@ -803,7 +816,7 @@ BoardWindow::_PostForSelection(uint32 what)
 
 
 void
-BoardWindow::MessageReceived(BMessage* msg)
+BoardView::MessageReceived(BMessage* msg)
 {
 	switch (msg->what) {
 		// The once-a-second pulse that advances the elapsed counter on a
@@ -866,9 +879,93 @@ BoardWindow::MessageReceived(BMessage* msg)
 			break;
 
 		default:
-			BWindow::MessageReceived(msg);
+			BView::MessageReceived(msg);
 			break;
 	}
+}
+
+
+// ---------------------------------------------------------------------------
+// BoardWindow — a shell around one BoardView.
+// ---------------------------------------------------------------------------
+
+BoardWindow::BoardWindow(BRect frame, const BMessenger& target)
+	:
+	BWindow(frame, "Board", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
+	        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
+	fTarget(target)
+{
+	fBoard = new BoardView(target);
+	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
+		.Add(fBoard)
+	.End();
+
+	// The board's own copy of the shortcut that opens it. A menu shortcut
+	// only fires in the window owning the menu, and the View menu belongs
+	// to ChatWindow — so without this the combination is one-way: it
+	// brings the board up and then cannot send it back.
+	AddShortcut('B', B_COMMAND_KEY | B_SHIFT_KEY,
+	            new BMessage(gui::MSG_SHOW_BOARD));
+}
+
+
+void
+BoardWindow::SetTasks(const std::vector<board::Task>& tasks,
+                      const std::map<std::string, TaskProgress>& running)
+{
+	if (fBoard != nullptr) fBoard->SetTasks(tasks, running);
+}
+
+
+void
+BoardWindow::SetProgress(const std::map<std::string, TaskProgress>& running)
+{
+	if (fBoard != nullptr) fBoard->SetProgress(running);
+}
+
+
+void
+BoardWindow::SetRoster(const std::vector<Person>& roster)
+{
+	if (fBoard != nullptr) fBoard->SetRoster(roster);
+}
+
+
+void
+BoardWindow::SetProjectName(const std::string& name)
+{
+	if (fBoard != nullptr) fBoard->SetProjectName(name);
+	// Name the project in the title, so two board windows are told apart
+	// at a glance.
+	SetTitle(name.empty() ? "Board" : ("Board: " + name).c_str());
+}
+
+
+// Anything this shell does not handle belongs to the view inside it. The
+// board's own messages arrive addressed to the view once it is attached,
+// but callers that hold only the window (and the shortcut above) still
+// post here.
+void
+BoardWindow::MessageReceived(BMessage* msg)
+{
+	switch (msg->what) {
+		case gui::MSG_TICK:
+		case gui::MSG_SHOW_BOARD:
+		case gui::MSG_BOARD_SELECT:
+		case gui::MSG_TASK_RUN:
+		case gui::MSG_TASK_DONE:
+		case gui::MSG_TASK_REOPEN:
+		case gui::MSG_TASK_DELETE:
+		case gui::MSG_TASK_SET_STATUS:
+			if (fBoard != nullptr) {
+				fBoard->MessageReceived(msg);
+				return;
+			}
+			break;
+		default:
+			break;
+	}
+	BWindow::MessageReceived(msg);
 }
 
 

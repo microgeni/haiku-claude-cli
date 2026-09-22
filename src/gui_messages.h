@@ -86,7 +86,8 @@ constexpr uint32_t MSG_TASK_PROGRESS   = 'TKPR';
 // int32 "status" (board::Status).
 constexpr uint32_t MSG_TASK_SET_STATUS = 'TKSS';
 constexpr uint32_t MSG_BOARD_SELECT    = 'BDSL'; // a card was selected
-constexpr uint32_t MSG_SHOW_BOARD      = 'BDSH'; // View: toggle the board window
+constexpr uint32_t MSG_SHOW_BOARD      = 'BDSH'; // View: toggle the board tab
+constexpr uint32_t MSG_SHOW_BOARD_WIN  = 'BDWN'; // View: the board in its own window
 constexpr uint32_t MSG_RAISE_CHAT      = 'BDRC'; // board: bring the chat window forward
 constexpr uint32_t MSG_SHOW_ACTIVITY   = 'ACSH'; // View: toggle the activity feed
 constexpr uint32_t MSG_ACTIVITY_SELECT = 'ACSL'; // a feed row was selected

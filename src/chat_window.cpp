@@ -218,6 +218,12 @@ public:
 	// one signal, wherever that person appears.
 	void SetUnread(int n);
 
+	// Mark this as the board's tab: a kanban glyph takes the slot a
+	// person's face would use, so the board is picked out of the strip the
+	// same way a person is, rather than being the one unlabelled-looking
+	// tab among faces.
+	void SetBoardGlyph(bool isBoard);
+
 	BSize MaxSize() override;
 	void  DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	                   bool isFront) override;
@@ -225,12 +231,17 @@ public:
 private:
 	float _AvatarWidth() const;
 	float _BadgeWidth() const;
+	// The kanban glyph, drawn rather than shipped as an icon for the same
+	// reason the faces are: it has to stay crisp at whatever height the
+	// tab strip happens to be.
+	static void _DrawBoardGlyph(BView* owner, BRect rect);
 
 	std::string fPerson;
 	std::string fSessionPath;
 	rgb_color   fColor;
 	bool        fHasColor = false;
 	bool        fWaiting  = false;
+	bool        fIsBoard  = false;
 	int         fUnread   = 0;
 	BBitmap*    fPicture  = nullptr;   // owned; null = initials
 };
@@ -276,8 +287,53 @@ float
 ClaudeTab::_AvatarWidth() const
 {
 	// Face plus its gap, or nothing: a plain conversation's tab is
-	// unchanged.
-	return fPerson.empty() ? 0.0f : Bounds().Height() - 4.0f + 4.0f;
+	// unchanged. The board's glyph uses the same slot, so it measures the
+	// same — otherwise the label would be drawn over the top of it.
+	return (fPerson.empty() && !fIsBoard)
+		? 0.0f : Bounds().Height() - 4.0f + 4.0f;
+}
+
+
+void
+ClaudeTab::SetBoardGlyph(bool isBoard)
+{
+	if (isBoard == fIsBoard) return;
+	fIsBoard = isBoard;
+	// Takes width like a face does, so the strip must re-measure rather
+	// than merely repaint.
+	InvalidateLayout();
+	Invalidate();
+}
+
+
+// Three columns of differing depth in a rounded tile — the usual shorthand
+// for a kanban board, and legible down to the smallest tab height because
+// it is three rectangles rather than any kind of detail.
+void
+ClaudeTab::_DrawBoardGlyph(BView* owner, BRect rect)
+{
+	owner->PushState();
+	owner->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	owner->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	owner->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.17f, rect.Height() * 0.17f);
+	const float gap  = inner.Width() * 0.13f;
+	const float colW = (inner.Width() - 2.0f * gap) / 3.0f;
+	// Stacks of different depth, filled from the top, so it reads as
+	// columns holding different amounts of work rather than a bar chart.
+	static const float kDepth[3] = { 1.0f, 0.62f, 0.38f };
+	owner->SetHighColor(255, 255, 255, 235);
+	for (int i = 0; i < 3; ++i) {
+		const float left = inner.left + i * (colW + gap);
+		const float h    = inner.Height() * kDepth[i];
+		if (h <= 0.0f || colW <= 0.0f) continue;
+		owner->FillRect(BRect(left, inner.top, left + colW, inner.top + h));
+	}
+	owner->PopState();
 }
 
 
@@ -371,17 +427,20 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 		owner->SetFont(&bold);
 	}
 
-	if (fPerson.empty()) {
+	if (fPerson.empty() && !fIsBoard) {
 		GTabCloseButton::DrawContents(owner, frame, updateRect, isFront);
 		if (fUnread > 0) owner->SetFont(&previous);
 		return;
 	}
-	// Face on the left, inset a couple of pixels from the tab's top and
-	// bottom, then the label and close button in what remains.
+	// Face (or the board's glyph) on the left, inset a couple of pixels
+	// from the tab's top and bottom, then the label and close button in
+	// what remains.
 	const float side = frame.Height() - 6.0f;
 	const BRect face(frame.left + 6.0f, frame.top + 3.0f,
 	                 frame.left + 6.0f + side, frame.top + 3.0f + side);
-	if (fPicture != nullptr) {
+	if (fIsBoard) {
+		_DrawBoardGlyph(owner, face);
+	} else if (fPicture != nullptr) {
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->DrawBitmap(fPicture, fPicture->Bounds(), face,
 		                  B_FILTER_BITMAP_BILINEAR);
@@ -665,6 +724,18 @@ ClaudeTabView::FrontTab() const
 }
 
 
+BView*
+ClaudeTabView::FrontContent() const
+{
+	BCardView* const cards = CardView();
+	if (cards == nullptr) return nullptr;
+	BCardLayout* const layout = cards->CardLayout();
+	if (layout == nullptr) return nullptr;
+	BLayoutItem* const item = layout->VisibleItem();
+	return item != nullptr ? item->View() : nullptr;
+}
+
+
 ChatTabView*
 ClaudeTabView::TabAt(int32 index) const
 {
@@ -675,6 +746,31 @@ ClaudeTabView::TabAt(int32 index) const
 		return nullptr;
 	BLayoutItem* const item = layout->ItemAt(index);
 	return item != nullptr ? dynamic_cast<ChatTabView*>(item->View()) : nullptr;
+}
+
+
+// As TabAt, but without the cast: the content view whatever kind it is.
+BView*
+ClaudeTabView::ContentAt(int32 index) const
+{
+	BCardView* const cards = CardView();
+	if (cards == nullptr) return nullptr;
+	BCardLayout* const layout = cards->CardLayout();
+	if (layout == nullptr || index < 0 || index >= layout->CountItems())
+		return nullptr;
+	BLayoutItem* const item = layout->ItemAt(index);
+	return item != nullptr ? item->View() : nullptr;
+}
+
+
+// The board tab wears a kanban glyph where a person's tab wears their
+// face, so the strip reads the same way whatever is in it.
+void
+ClaudeTabView::MarkBoardTab(int32 index)
+{
+	if (Container() == nullptr) return;
+	if (ClaudeTab* ct = dynamic_cast<ClaudeTab*>(Container()->TabAt(index)))
+		ct->SetBoardGlyph(true);
 }
 
 
@@ -1006,7 +1102,8 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 	// Seed the token bar's cost estimate from the (possibly restored)
 	// model now that both the bar and final model are known.
-	_Tab()->UpdateTokenBarPrice();
+	if (_Tab() != nullptr)
+		_Tab()->UpdateTokenBarPrice();
 
 	// Register this window as a live remote-control session so the phone
 	// can /sessions list it and /session N route prompts here.
@@ -1017,7 +1114,7 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 	// box so the user can review/edit it; auto-send only if explicitly
 	// requested. Posted (not called inline) so it runs after the window is
 	// shown and the layout has settled.
-	if (!initialPrompt.empty()) {
+	if (!initialPrompt.empty() && _Tab() != nullptr) {
 		_Tab()->SetInputText(initialPrompt);
 		if (autoSend) {
 			BMessage send(gui::MSG_SEND);
@@ -1158,10 +1255,14 @@ void ChatWindow::_BuildMenuBar()
 	viewMenu->AddSeparatorItem();
 	// The docked project tree (conversations now, files later). Marked
 	// while shown; _ToggleSessionList keeps the mark and the split in step.
-	// The board is a window of its own, not a tree branch: a kanban wants
-	// width, and the sidebar is the wrong shape for four columns.
-	viewMenu->AddItem(new BMenuItem("Board" B_UTF8_ELLIPSIS,
+	// The board is a tab: a kanban wants width, and the sidebar is the
+	// wrong shape for four columns, but a tab has the whole window. It can
+	// still be opened as a window, which is the only way to watch cards
+	// move while a turn runs in the conversation the board would cover.
+	viewMenu->AddItem(new BMenuItem("Board",
 		new BMessage(gui::MSG_SHOW_BOARD), 'B', B_SHIFT_KEY));
+	viewMenu->AddItem(new BMenuItem("Board in New Window" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_BOARD_WIN)));
 	// The feed reads the board, so it sits next to it: what the team has
 	// handed to each other, oldest first.
 	viewMenu->AddItem(new BMenuItem("Activity" B_UTF8_ELLIPSIS,
@@ -1371,10 +1472,12 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	// Load persisted prompt history so Up/Down recalls prompts from previous
 	// GUI sessions (a plain-text file, separate from the CLI's libedit
 	// repl_history).
-	_Tab()->LoadPromptHistory(paths::GuiHistoryPath());
+	if (_Tab() != nullptr) {
+		_Tab()->LoadPromptHistory(paths::GuiHistoryPath());
 
-	// Give input focus on startup.
-	_Tab()->FocusInput();
+		// Give input focus on startup.
+		_Tab()->FocusInput();
+	}
 }
 
 void ChatWindow::_PopulateModelMenu()
@@ -1921,7 +2024,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	}
 
 	case gui::MSG_SHOW_BOARD:
-		_ToggleBoardWindow();
+		_ToggleBoard();
+		break;
+
+	case gui::MSG_SHOW_BOARD_WIN:
+		_ShowBoardInWindow();
 		break;
 
 	case gui::MSG_SHOW_ACTIVITY:

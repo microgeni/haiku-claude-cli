@@ -65,27 +65,73 @@ void ChatWindow::_ToggleSessionList()
 // Show or hide the board. Created on first use and then hidden rather
 // than destroyed, so it toggles back with its selection intact — the
 // same lifecycle the session browser uses.
-void ChatWindow::_ToggleBoardWindow()
+// The board tab's view and its index, or null / -1 when no board tab is
+// open. Derived by scanning rather than cached, for the same reason
+// FrontTab() is: a tab can be closed, moved or destroyed without this
+// window being told, and a stale pointer would be used exactly once.
+board_ui::BoardView* ChatWindow::_BoardTab(int32* indexOut) const
 {
-	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
-		const bool visible = !fBoardWindow->IsHidden();
-		if (visible) fBoardWindow->Hide();
-		fBoardWindow->Unlock();
-		// Hiding the board is half a switch: the chat window has to come
-		// forward too, or the shortcut leaves focus on whatever was
-		// behind the board.
-		if (visible) { Activate(true); return; }
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (board_ui::BoardView* board =
+				dynamic_cast<board_ui::BoardView*>(fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return board;
+		}
 	}
-	_ShowBoardWindow();
+	return nullptr;
 }
 
 
-// Ensure the board exists and is in front.
+// View ▸ Board. The board is a tab now, so the toggle is a three-way: open
+// it, bring it forward, or — if it is already the tab you are looking at —
+// close it again. Closing rather than merely switching away is what makes
+// the shortcut a toggle instead of a one-way trip.
+void ChatWindow::_ToggleBoard()
+{
+	int32 index = -1;
+	board_ui::BoardView* const board = _BoardTab(&index);
+	if (board != nullptr && index >= 0) {
+		if (fTabView->FrontContent() == board)
+			fTabView->CloseTabAt(index);
+		else
+			fTabView->SelectTabAt(index);
+		return;
+	}
+	_ShowBoardTab();
+}
+
+
+// Ensure the board tab exists and is in front.
 //
 // Separate from the toggle because posting a task must not close the
 // board it just landed on. Now that tasks are not in the tree, this is
 // also the only feedback that a task was created at all.
-void ChatWindow::_ShowBoardWindow()
+void ChatWindow::_ShowBoardTab()
+{
+	if (fTabView == nullptr) return;
+
+	int32 index = -1;
+	if (_BoardTab(&index) == nullptr) {
+		board_ui::BoardView* board = new board_ui::BoardView(BMessenger(this));
+		board->SetProjectName(paths::Leaf(fProjectDir));
+		fTabView->AddTab("Board", board);
+		index = fTabView->CountTabs() - 1;
+		fTabView->MarkBoardTab(index);
+	}
+	_FeedBoard();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	_SyncChromeToSession();
+}
+
+
+// The board in a window of its own, for watching cards move while a turn
+// runs in a conversation tab — which a tab, by definition, cannot do.
+void ChatWindow::_ShowBoardInWindow()
 {
 	if (fBoardWindow == nullptr) {
 		BRect frame = Frame();
@@ -94,12 +140,12 @@ void ChatWindow::_ShowBoardWindow()
 		frame.bottom = frame.top  + gui::ScalePx(560);
 		fBoardWindow = new board_ui::BoardWindow(frame, BMessenger(this));
 		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
-		_FeedBoardWindow();
+		_FeedBoard();
 		fBoardWindow->Show();
 		return;
 	}
 
-	_FeedBoardWindow();
+	_FeedBoard();
 	if (fBoardWindow->Lock()) {
 		if (fBoardWindow->IsHidden()) fBoardWindow->Show();
 		fBoardWindow->Activate(true);
@@ -110,11 +156,22 @@ void ChatWindow::_ShowBoardWindow()
 
 // Push the current board into the window, if there is one. Called from
 // the same place the tree is rebuilt, so the two never disagree.
-void ChatWindow::_FeedBoardWindow()
+void ChatWindow::_FeedBoard()
 {
-	if (fBoardWindow == nullptr && fActivityWindow == nullptr) return;
+	board_ui::BoardView* const boardTab = _BoardTab();
+	if (fBoardWindow == nullptr && fActivityWindow == nullptr
+	    && boardTab == nullptr)
+		return;
 	const std::vector<board::Task> tasks = board::List(fProjectDir);
 	const std::vector<board_ui::Person> roster = _TeamRoster();
+
+	// The tab lives in this window's looper, so it is fed directly — no
+	// Lock(), which would deadlock on our own thread.
+	if (boardTab != nullptr) {
+		boardTab->SetProjectName(paths::Leaf(fProjectDir));
+		boardTab->SetRoster(roster);
+		boardTab->SetTasks(tasks, fRunningTasks);
+	}
 
 	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
 		fBoardWindow->SetProjectName(paths::Leaf(fProjectDir));
@@ -168,8 +225,8 @@ void ChatWindow::_RefreshUnreadCounts()
 // The team as the board and the feed need it: everyone with a person
 // name, the file their face is stored on, and their role's colour.
 //
-// Built on demand rather than passed in, because _FeedBoardWindow is
-// also called straight from _ShowBoardWindow, where no tree rebuild has
+// Built on demand rather than passed in, because _FeedBoard is
+// also called straight from _ShowBoardTab, where no tree rebuild has
 // just happened.
 std::vector<board_ui::Person> ChatWindow::_TeamRoster() const
 {
@@ -219,12 +276,12 @@ void ChatWindow::_ShowActivityWindow()
 		fActivityWindow = new activity_ui::ActivityWindow(frame,
 			BMessenger(this));
 		fActivityWindow->SetProjectName(paths::Leaf(fProjectDir));
-		_FeedBoardWindow();
+		_FeedBoard();
 		fActivityWindow->Show();
 		return;
 	}
 
-	_FeedBoardWindow();
+	_FeedBoard();
 	if (fActivityWindow->Lock()) {
 		if (fActivityWindow->IsHidden()) fActivityWindow->Show();
 		fActivityWindow->Activate(true);
@@ -290,7 +347,7 @@ void ChatWindow::_RefreshSessionList()
 	// SetTeam rebuilt the rows, so this has to follow it.
 	_RefreshUnreadCounts();
 	// Tasks are not in the tree: the board is its own window (§14).
-	_FeedBoardWindow();
+	_FeedBoard();
 	_SyncTreeOpenState();
 
 	// Rebuilding the tree is also when the set of files worth watching can
@@ -692,9 +749,14 @@ void ChatWindow::_MoveFrontTabTo(ChatWindow* target)
 int32 ChatWindow::_FrontTabIndex() const
 {
 	if (fTabView == nullptr) return -1;
-	ChatTabView* const front = fTabView->FrontTab();
+	// Compared as content views rather than as ChatTabView*. With the
+	// board tab in front FrontTab() answers null, and comparing that null
+	// against TabAt(i) would match the first tab that is not a
+	// conversation instead of the one actually showing.
+	BView* const front = fTabView->FrontContent();
+	if (front == nullptr) return -1;
 	for (int32 i = 0; i < fTabView->CountTabs(); ++i)
-		if (fTabView->TabAt(i) == front) return i;
+		if (fTabView->ContentAt(i) == front) return i;
 	return -1;
 }
 
@@ -956,12 +1018,12 @@ void ChatWindow::_OpenSessionInTab(const std::string& path, bool bringToFront)
 		&& front->Session()->SessionPath().empty()
 		&& front->Session()->Messages().empty();
 
-	// Where to return to if this must not steal the front.
+	// Where to return to if this must not steal the front. Resolved by
+	// content view (see _FrontTabIndex): the board tab makes FrontTab()
+	// null, which would otherwise match the wrong tab here.
 	int32 previous = -1;
-	if (!bringToFront && fTabView != nullptr) {
-		for (int32 i = 0; i < fTabView->CountTabs(); ++i)
-			if (fTabView->TabAt(i) == front) { previous = i; break; }
-	}
+	if (!bringToFront)
+		previous = _FrontTabIndex();
 
 	ChatTabView* target = front;
 	if (!frontIsPristine) {
@@ -1232,6 +1294,6 @@ void ChatWindow::_NewTaskFor(const std::string& person)
 		// Tasks are not in the tree, so the board is where the new task
 		// becomes visible. Without this, posting one looks like nothing
 		// happened.
-		_ShowBoardWindow();
+		_ShowBoardTab();
 	}
 }

@@ -81,8 +81,11 @@ void ChatWindow::_LoadGuiPrefs()
 	if (prefs.FindFloat("zoom", &zoom) == B_OK
 			&& zoom >= 0.6f && zoom <= 2.5f) {
 		// Empty buffer at this point, so this just records the factor and
-		// makes new text arrive pre-scaled.
-		_Tab()->SetZoomFactor(zoom);
+		// makes new text arrive pre-scaled. Guarded like every other
+		// _Tab() use: the front tab is only a conversation when a
+		// conversation is in front, and the board is a tab too.
+		if (_Tab() != nullptr)
+			_Tab()->SetZoomFactor(zoom);
 	}
 
 	// Restore the splitter weight of the sidebar relative to the chat, and
