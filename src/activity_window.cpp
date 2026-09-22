@@ -5,6 +5,10 @@
 #include <sstream>
 
 #include <Bitmap.h>
+#include <Button.h>
+#include <ControlLook.h>
+#include <GroupView.h>
+#include <ScrollBar.h>
 #include <LayoutBuilder.h>
 #include <ScrollView.h>
 #include <StringView.h>
@@ -219,6 +223,38 @@ ActivityView::ActivityView(const BMessenger& target)
 		0, false, true, B_FANCY_BORDER);
 	listScroll->SetExplicitMinSize(BSize(gui::ScalePx(220), gui::ScalePx(120)));
 
+	// The same jump-to-newest button the transcript has, in the same
+	// place relative to its scroll area and sized to the scroll bar so the
+	// two line up. Disabled unless there is something below the fold: on a
+	// fixed-height row a disabled button costs nothing and keeps the row
+	// from changing shape.
+	fJumpBtn = new BButton("feedjump", "\xE2\x86\x93", // ↓
+	                       new BMessage(gui::MSG_ACTIVITY_JUMP));
+	fJumpBtn->SetToolTip("Scroll down to the newest message");
+	fJumpBtn->SetEnabled(false);
+	{
+		float sbW = B_V_SCROLL_BAR_WIDTH;
+		if (be_control_look != nullptr) {
+			const float w = be_control_look->GetScrollBarWidth(B_VERTICAL);
+			if (w > 0.0f) sbW = w;
+		}
+		const float rowH = gui::ScalePx(18.0f);
+		fJumpBtn->SetExplicitSize(BSize(sbW + 1.0f, rowH));
+	}
+
+	// The list and its button travel together as one pane, so the splitter
+	// below still divides "the feed" from "the message".
+	BGroupView* listPane = new BGroupView(B_VERTICAL, 0.0f);
+	BLayoutBuilder::Group<>(listPane)
+		.Add(listScroll, 1.0f)
+		.AddGroup(B_HORIZONTAL, 0.0f)
+			// Glue rather than a weight: the button parks hard right,
+			// under the scroll bar it belongs to.
+			.AddGlue()
+			.Add(fJumpBtn, 0.0f)
+		.End()
+	.End();
+
 	fDetail = new BTextView("detail");
 	fDetail->MakeEditable(false);
 	fDetail->SetStylable(true);
@@ -237,7 +273,7 @@ ActivityView::ActivityView(const BMessenger& target)
 	BLayoutBuilder::Group<>(this, B_VERTICAL, gui::ScalePx(6))
 		.SetInsets(gui::ScalePx(6))
 		.AddSplit(B_VERTICAL, gui::ScalePx(3))
-			.Add(listScroll, 2.0f)
+			.Add(listPane, 2.0f)
 			.Add(detailScroll, 1.0f)
 		.End()
 	.End();
@@ -252,7 +288,48 @@ void
 ActivityView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
-	if (fList != nullptr) fList->SetTarget(this);
+	if (fList != nullptr)    fList->SetTarget(this);
+	if (fJumpBtn != nullptr) fJumpBtn->SetTarget(this);
+	// The list has a size and a scroll range only now, so this is the
+	// first point at which jumping to the newest row can actually work.
+	_ScrollToLatest();
+}
+
+
+// Scroll so the last row sits at the bottom of the viewport.
+//
+// Driven from the scroll bar's range rather than from ItemFrame() and
+// Bounds(): before the first layout pass the list has no height, so the
+// arithmetic yields a negative offset and the feed stays parked at the
+// top — which is exactly what it used to do.
+void
+ActivityView::_ScrollToLatest()
+{
+	if (fList == nullptr || fList->CountItems() <= 0) return;
+	BScrollBar* const sb = fList->ScrollBar(B_VERTICAL);
+	if (sb != nullptr) {
+		float min = 0.0f, max = 0.0f;
+		sb->GetRange(&min, &max);
+		if (max > min) sb->SetValue(max);
+	} else {
+		const BRect last = fList->ItemFrame(fList->CountItems() - 1);
+		const float over = last.bottom - fList->Bounds().Height();
+		if (over > 0.0f) fList->ScrollTo(0.0f, over);
+	}
+	if (fJumpBtn != nullptr) fJumpBtn->SetEnabled(false);
+}
+
+
+bool
+ActivityView::_IsNearBottom() const
+{
+	if (fList == nullptr) return true;
+	const BScrollBar* const sb = fList->ScrollBar(B_VERTICAL);
+	if (sb == nullptr) return true;
+	float min = 0.0f, max = 0.0f;
+	sb->GetRange(&min, &max);
+	// The same tolerance the transcript uses, so the two feel alike.
+	return (max - sb->Value()) < 24.0f;
 }
 
 
@@ -295,6 +372,10 @@ void
 ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 {
 	if (fList == nullptr) return;
+
+	// Whether the reader is at the end, measured BEFORE the rebuild —
+	// afterwards the scroll range has changed and the answer is meaningless.
+	const bool stick = _IsNearBottom();
 
 	// Remember the selection across a refresh, which happens on every
 	// board change — the same reason the board does it.
@@ -363,15 +444,23 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 	if (restore >= 0) {
 		fList->Select(restore);
 	} else {
-		// Newest last, so the end of the list is where the news is.
-		const int32 count = fList->CountItems();
-		if (count > 0) {
-			const BRect last = fList->ItemFrame(count - 1);
-			const float over = last.bottom - fList->Bounds().Height();
-			if (over > 0.0f) fList->ScrollTo(0.0f, over);
+		// Newest last, so the end of the list is where the news is. Follow
+		// it on the first fill, and after that only when the reader was
+		// already at the end — a refresh must not yank them away from an
+		// older message they had scrolled back to.
+		if (!fPopulated || stick) {
+			_ScrollToLatest();
+			// And again once the layout has caught up. On the first fill
+			// the list has no scroll range yet, so the call above is a
+			// no-op; posting one to ourselves runs it after this message
+			// is done and the range exists.
+			BMessenger(this).SendMessage(gui::MSG_ACTIVITY_JUMP);
+		} else if (fJumpBtn != nullptr) {
+			fJumpBtn->SetEnabled(true);   // news below the fold
 		}
 		_ShowDetail(nullptr);
 	}
+	fPopulated = fList->CountItems() > 0;
 }
 
 
@@ -450,6 +539,10 @@ ActivityView::MessageReceived(BMessage* msg)
 			// board's: doing half of it here would leave the two
 			// disagreeing about which window is in front.
 			fTarget.SendMessage(gui::MSG_SHOW_ACTIVITY);
+			break;
+
+		case gui::MSG_ACTIVITY_JUMP:
+			_ScrollToLatest();
 			break;
 
 		case gui::MSG_ACTIVITY_SELECT:

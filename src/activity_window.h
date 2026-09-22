@@ -14,6 +14,7 @@
 #include "board_window.h"   // board_ui::Person — the same roster the cards use
 
 class BBitmap;
+class BButton;
 
 // The activity feed: everything that has passed between team members,
 // oldest first.
@@ -99,14 +100,27 @@ private:
 	void _ShowDetail(EventItem* item);
 	void _UpdateTitle();
 	const board_ui::Person* _PersonNamed(const std::string& name) const;
+	// Put the newest row at the bottom of the viewport. Safe to call
+	// before the list has been laid out — it simply does nothing then,
+	// which is why SetTasks also posts a deferred one.
+	void _ScrollToLatest();
+	// Whether the viewport is already at the end, so a rebuild should
+	// follow the news rather than yank the reader away from an older
+	// message they had scrolled back to.
+	bool _IsNearBottom() const;
 
 	BMessenger  fTarget;
 	BListView*  fList   = nullptr;
 	BTextView*  fDetail = nullptr;
+	BButton*    fJumpBtn = nullptr;
 	std::vector<board_ui::Person> fRoster;
 	std::string fProjectName;
 	std::string fTitle;
 	int         fUnread = 0;
+	// False until the first SetTasks has put rows in. The first fill
+	// always jumps to the newest message; later ones only do when the
+	// reader was already there.
+	bool        fPopulated = false;
 };
 
 // A window with nothing in it but an ActivityView, for watching the feed
