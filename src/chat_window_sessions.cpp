@@ -510,6 +510,32 @@ void ChatWindow::_ScheduleTick()
 		it->second = now;
 
 		const int everyMin = role->schedule;
+
+		// Tell them when they last actually filed, so a check-in cannot
+		// drift on a false premise. This is not bookkeeping: a tech lead
+		// reported three check-ins in a row as filed having never called
+		// the Report tool, and nothing contradicted it, because a
+		// scheduled turn's reply goes nowhere. The filesystem is the only
+		// honest answer to "did I do this", so it is quoted here rather
+		// than trusted to memory the role does not have.
+		std::string sinceLast;
+		if (!fProjectDir.empty()) {
+			const time_t last = reports::LastBy(fProjectDir, session->Person());
+			if (last == 0) {
+				sinceLast = "\n\nYou have never filed a report on this "
+				            "project. If your role says to file one, this "
+				            "is the first.";
+			} else {
+				const long mins = static_cast<long>(now - last) / 60;
+				sinceLast = "\n\nYour last filed report was "
+				          + std::to_string(mins) + " minutes ago. That is "
+				          "read from disk, not from memory: if you believe "
+				          "you filed one more recently than that, you did "
+				          "not \xE2\x80\x94 saying so in a reply is not "
+				          "calling the Report tool.";
+			}
+		}
+
 		const std::string request =
 			"Scheduled check-in. This is the project timer, not a person: "
 			"nobody is waiting on a reply, and it fires every "
@@ -518,7 +544,8 @@ void ChatWindow::_ScheduleTick()
 			"instructions say to do on a schedule. Use your tools. If "
 			"there is genuinely nothing to do since last time, say so in "
 			"one line and stop — an empty check-in is a fine outcome and "
-			"much better than inventing work to justify the slot.";
+			"much better than inventing work to justify the slot."
+			+ sinceLast;
 
 		ChatSession* const target = session;
 		BMessenger me(this);
