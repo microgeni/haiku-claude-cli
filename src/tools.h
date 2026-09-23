@@ -92,6 +92,21 @@ using ReportHandler = std::function<ToolResult(const std::string& title,
                                                const std::string& markdown)>;
 void SetReportHook(ReportHandler report);
 
+// The WriteSkill tool: a role records or corrects a procedure in its own
+// skill library. Installed by the GUI for the same reason Report is — it
+// needs the project directory and the caller's role, and only a live
+// session knows either.
+//
+// Deliberately separate from the Write tool. The roles whose procedures
+// are most worth keeping are the ones denied Write so they cannot touch
+// source; this grants exactly the ability to write a SKILL.md and
+// nothing else.
+using SkillWriter = std::function<ToolResult(const std::string& name,
+                                             const std::string& description,
+                                             const std::string& body,
+                                             bool shared)>;
+void SetSkillHook(SkillWriter write);
+
 // Installs a context for the calling thread for its lifetime, restoring
 // the previous one on destruction (so nested turns / sub-agents nest).
 class ScopedContext {

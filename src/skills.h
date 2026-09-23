@@ -177,6 +177,41 @@ bool InScopeForRole(const Skill& skill, const std::string& role);
 // Returns false when no such skill exists.
 bool SetPinned(const std::string& name, bool pinned);
 
+// ── Authoring ───────────────────────────────────────────────────────
+//
+// Until now the only way to write a skill was the Write tool, which
+// meant a role without Write could not record a procedure even for
+// itself — and the roles whose work is most worth capturing
+// (verification, the tech lead) are exactly the ones deliberately
+// denied Write so they cannot touch source. Save() is the programmatic
+// path, so the capability can be granted on its own.
+
+// <projectRoot>/.claude/skills — the project's skill library. Unlike
+// ProjectSkillsDir(), which is relative to the process working
+// directory, this is derived from an explicit root: a GUI window's
+// project is not necessarily the process cwd.
+std::string SkillsDirFor(const std::string& projectRoot);
+
+// True when `name` is safe to use as a skill directory: non-empty, no
+// path separators, no leading dot, no "..", and nothing but letters,
+// digits, '-' and '_'. A skill name becomes a directory and a slash
+// command, so both have to hold.
+bool ValidName(const std::string& name);
+
+// Write (create or replace) <skillsDir>/<name>/SKILL.md with the given
+// frontmatter and body. `role` empty writes no `role:` key, i.e. a
+// skill everyone sees. Creates directories as needed.
+//
+// Replaces the file wholesale rather than merging: a skill is a short
+// document, the caller has just composed the whole of it, and a partial
+// update would leave a procedure half in one voice and half in another.
+// Supporting files in the directory are left alone.
+//
+// Returns the path written, or "" on failure.
+std::string Save(const std::string& skillsDir, const std::string& name,
+                 const std::string& description, const std::string& role,
+                 const std::string& body);
+
 // Ensure BFS indexes exist for the usage attributes so lifecycle
 // queries are O(1). Safe to call on every launch.
 void EnsureUsageIndexes();

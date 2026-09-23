@@ -79,6 +79,7 @@ RosterProvider g_roster;
 AskHandler     g_ask;
 AskHandler     g_assign;
 ReportHandler  g_report;
+SkillWriter    g_skillWrite;
 }
 
 void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
@@ -91,6 +92,11 @@ void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
 void SetReportHook(ReportHandler report)
 {
 	g_report = std::move(report);
+}
+
+void SetSkillHook(SkillWriter write)
+{
+	g_skillWrite = std::move(write);
 }
 
 std::vector<TeamMember> TeamRoster()
@@ -235,6 +241,71 @@ ToolResult run_report(const json& input)
 	const std::string markdown = input.value("markdown", std::string{});
 	if (markdown.empty()) return {"error: Report requires `markdown`", true};
 	return g_report(title, markdown);
+}
+
+json write_skill_definition()
+{
+	if (!g_skillWrite) return nullptr;
+	return {
+		{"name", "WriteSkill"},
+		{"description",
+			"Record or correct a skill \xE2\x80\x94 a written procedure the "
+			"next person follows \xE2\x80\x94 in this project's skill "
+			"library. Use it when you have finished something non-trivial "
+			"that will be done again, and when you followed a skill that "
+			"turned out to be wrong, stale or missing a step: fix it and "
+			"say you did. Writing an existing skill replaces its body, so "
+			"pass the whole corrected procedure, not just the change. "
+			"By default the skill belongs to your role and only your role "
+			"sees it; you cannot overwrite another role's skill. Only "
+			"write a procedure you have actually run to completion \xE2\x80\x94 "
+			"one describing what ought to work is worse than none, because "
+			"it will be followed."},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", {
+				{"name", {
+					{"type", "string"},
+					{"description",
+						"Skill name: lower-case words joined by hyphens. "
+						"Becomes the directory and the /slash-command."}}},
+				{"description", {
+					{"type", "string"},
+					{"description",
+						"One line, about 60 characters, saying WHEN to reach "
+						"for this. It is loaded into every future session, so "
+						"keep it short and make it a trigger, not a summary."}}},
+				{"body", {
+					{"type", "string"},
+					{"description",
+						"The procedure as Markdown: the steps in order, with "
+						"the real commands, what each one proves, and what a "
+						"failure looks like. Written without frontmatter \xE2\x80\x94 "
+						"that is added for you."}}},
+				{"shared", {
+					{"type", "boolean"},
+					{"description",
+						"True to make it visible to every role instead of "
+						"only yours. Use only for a procedure everyone "
+						"genuinely needs; the default is your role alone."}}},
+			}},
+			{"required", json::array({"name", "description", "body"})},
+		}},
+	};
+}
+
+ToolResult run_write_skill(const json& input)
+{
+	if (!g_skillWrite)
+		return {"error: there is no project skill library in this process", true};
+	const std::string name = input.value("name",        std::string{});
+	const std::string desc = input.value("description", std::string{});
+	const std::string body = input.value("body",        std::string{});
+	const bool       shared = input.value("shared",     false);
+	if (name.empty() || desc.empty() || body.empty())
+		return {"error: WriteSkill requires `name`, `description` and `body`",
+		        true};
+	return g_skillWrite(name, desc, body, shared);
 }
 
 } // namespace
@@ -1909,6 +1980,8 @@ json Definitions() {
 		// the same GUI hook, so it appears and disappears with them.
 		const json report = report_definition();
 		if (!report.is_null()) out.push_back(report);
+		const json writeSkill = write_skill_definition();
+		if (!writeSkill.is_null()) out.push_back(writeSkill);
 	}
 
 	// Plan mode: strip every tool that could mutate state so the model can
@@ -1954,6 +2027,7 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "Ask")       return run_ask(input);
 	if (name == "Assign")    return run_assign(input);
 	if (name == "Report")    return run_report(input);
+	if (name == "WriteSkill") return run_write_skill(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
 #ifdef __HAIKU__
@@ -2051,6 +2125,15 @@ std::string Preview(const std::string& name, const json& input) {
 		const std::string title = input.value("title", std::string{});
 		return "Report" + (title.empty() ? std::string() : " \xE2\x80\x94 " + title)
 		     + ":\n" + body;
+	}
+	if (name == "WriteSkill") {
+		// The whole procedure, capped. A skill is followed by whoever
+		// comes next, so this is worth reading before it is committed.
+		std::string body = input.value("body", std::string{});
+		if (body.size() > 900) body = body.substr(0, 897) + "\xE2\x80\xA6";
+		return "WriteSkill " + input.value("name", std::string{})
+		     + (input.value("shared", false) ? " (shared)" : " (your role)")
+		     + "\n" + input.value("description", std::string{}) + "\n\n" + body;
 	}
 #ifdef __HAIKU__
 	if (name == "WriteAttr") return preview_write_attr(input);

@@ -1108,4 +1108,61 @@ ChatSession::InstallTeamHooks()
 			        + (title.empty() ? std::string("(untitled)") : title)
 			        + "\".", false};
 		});
+
+	// The WriteSkill tool. Role-scoped: a person writes into their own
+	// role's library, or the shared one, and cannot touch another role's
+	// procedure — the guard below is the whole point of routing this
+	// through a hook rather than handing out Write.
+	tools::SetSkillHook(
+		[=](const std::string& name, const std::string& description,
+		    const std::string& body, bool shared) -> tools::ToolResult {
+			ChatSession* writer = tl_current;
+			if (writer == nullptr)
+				return {"error: WriteSkill needs a conversation to write from",
+				        true};
+			if (writer->ProjectDir().empty())
+				return {"error: this window has no project directory, so there "
+				        "is no project skill library to write to", true};
+			if (!skills::ValidName(name))
+				return {"error: \"" + name + "\" is not a usable skill name. "
+				        "Use lower-case words joined by hyphens: letters, "
+				        "digits, '-' and '_' only.", true};
+
+			const std::string myRole = writer->Role();
+
+			// Refuse to overwrite a skill that belongs to somebody else.
+			// Shared skills (no role of their own) are fair game: the
+			// instruction to correct a stale procedure you followed has
+			// to be actionable, and a shared one is nobody's private
+			// property. Another role's is.
+			if (const skills::Skill* existing = skills::Find(name)) {
+				const bool ownedByOther = !existing->role.empty()
+					&& !skills::InScopeForRole(*existing, myRole);
+				if (ownedByOther)
+					return {"error: the skill \"" + name + "\" belongs to the "
+					        + existing->role + " role. Ask them to change it, "
+					        "or write yours under a different name.", true};
+			}
+
+			// `shared` is honoured, but a session with no role of its own
+			// can only write shared skills — there is no role to scope to.
+			const std::string role = (shared || myRole.empty())
+				? std::string() : myRole;
+
+			const std::string dir = skills::SkillsDirFor(writer->ProjectDir());
+			const std::string path = skills::Save(dir, name, description,
+			                                      role, body);
+			if (path.empty())
+				return {"error: could not write the skill", true};
+
+			// Reload so the skill is usable in this same turn rather than
+			// only after a restart. Scoped to this project's directory
+			// rather than the cwd-relative default: a window's project is
+			// not necessarily the process working directory.
+			skills::Load(paths::UserSkillsDir(), dir);
+
+			return {std::string("Saved ") + path + ". Scope: "
+			        + (role.empty() ? "shared (every role)" : role)
+			        + ". It is invocable now as /" + name + ".", false};
+		});
 }

@@ -658,6 +658,76 @@ bool SetPinned(const std::string& name, bool pinned) {
 #endif
 }
 
+std::string SkillsDirFor(const std::string& projectRoot) {
+	if (projectRoot.empty()) return {};
+	std::string base = projectRoot;
+	while (base.size() > 1 && base.back() == '/') base.pop_back();
+	return base + "/.claude/skills";
+}
+
+
+bool ValidName(const std::string& name) {
+	if (name.empty() || name.size() > 64) return false;
+	if (name.front() == '.' || name.front() == '-') return false;
+	if (name.find("..") != std::string::npos) return false;
+	for (unsigned char c : name) {
+		const bool ok = std::isalnum(c) || c == '-' || c == '_';
+		if (!ok) return false;
+	}
+	return true;
+}
+
+
+std::string Save(const std::string& skillsDir, const std::string& name,
+                 const std::string& description, const std::string& role,
+                 const std::string& body) {
+	if (skillsDir.empty() || !ValidName(name) || body.empty()) return {};
+
+	const std::string dir = skillsDir + "/" + name;
+	paths::MkdirP(dir);
+	const std::string path = dir + "/SKILL.md";
+
+	// A value containing a colon, a quote or a newline would not survive
+	// the reader above, which splits on the first ':' and takes the rest
+	// of the line. Fold newlines and quote when in doubt — a description
+	// is one line by definition.
+	auto oneLine = [](const std::string& v) {
+		std::string out;
+		for (char c : v) out += (c == '\n' || c == '\r') ? ' ' : c;
+		// Collapse the runs of spaces that folding may have produced.
+		std::string collapsed;
+		bool prevSpace = false;
+		for (char c : out) {
+			const bool space = (c == ' ' || c == '\t');
+			if (space && prevSpace) continue;
+			collapsed += space ? ' ' : c;
+			prevSpace = space;
+		}
+		while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+		return collapsed;
+	};
+	auto quoted = [&oneLine](const std::string& v) {
+		const std::string one = oneLine(v);
+		if (one.find_first_of(":#\"'") == std::string::npos) return one;
+		std::string out = "\"";
+		for (char c : one) out += (c == '"') ? '\'' : c;   // no unescaping on read
+		return out + "\"";
+	};
+
+	std::ofstream out(path, std::ios::trunc);
+	if (!out) return {};
+	out << "---\n";
+	out << "name: " << name << "\n";
+	if (!description.empty()) out << "description: " << quoted(description) << "\n";
+	if (!role.empty())        out << "role: "        << quoted(role)        << "\n";
+	out << "---\n\n";
+	out << body;
+	if (body.empty() || body.back() != '\n') out << "\n";
+	if (!out) return {};
+	return path;
+}
+
+
 void EnsureUsageIndexes() {
 #ifdef __HAIKU__
 	BVolume    vol;
