@@ -64,7 +64,29 @@ tests/           — shell-based functional tests
 ci_scripts/      — test.sh and release helpers
 docs/            — GIT_WORKFLOW.md, ROADMAP.md, claude.1 man page
 assets/          — claude-icon.hvif (Haiku vector icon)
+.claude/
+  agents/        — the project team (tracked in git)
+  skills/        — project-specific procedures (tracked in git)
+  board/         — transient task cards (ignored)
+  reports/       — generated run reports (ignored)
 ```
+
+
+### Project team and skills
+
+Agent roles and skills are loaded from two places and merged: the user
+library under `~/config/settings/claude-cli/{agents,skills}/` and the
+project's `.claude/{agents,skills}/`. The project copy wins on a name
+collision (`agents::Load()` keeps the last of each name), so a repo can
+tailor a generic role without touching the user's library.
+
+The team lives in the repo so it travels with a clone and is reviewed
+like any other project file. `.gitignore` ignores `.claude/*` and then
+re-includes `agents/` and `skills/`; `board/` and `reports/` stay local
+because they are per-run state, not project definition. If you add a
+new shareable subdirectory, add a matching `!` negation — a bare
+`.claude/` would stop git descending at all, which is why the rule is
+written as `/*` plus negations.
 
 
 ## Code Style
