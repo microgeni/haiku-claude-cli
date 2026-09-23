@@ -389,6 +389,14 @@ ChatSession::_Spawn()
 	std::string        systemPrompt;
 	{
 		api::ScopedPlanMode planScope(planMode);
+		// The skills index and the team block are both emitted during
+		// composition (config::ComposeSystemTiers), and both scopes are
+		// thread_local — so installing them only in the worker below
+		// would be too late AND on the wrong thread. Without them here a
+		// role-scoped skill is written and stored correctly but filters
+		// nothing, and every role sees every other role's procedures.
+		agents::ScopedRegistry agentScope(Agents());
+		skills::ScopedRole     skillScope(fRole);
 		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
 	const BMessenger   target       = Target();
@@ -842,8 +850,20 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	const std::string         model       = fModel;
 	const int                 maxTokens   = fMaxTokens;
 	const std::string         effectiveDir = EffectiveWorkingDir();
-	const std::string         systemPrompt = config::ComposeSystem(
-	                                             _RoleSystemPrompt(), effectiveDir);
+	// Composed under THIS colleague's role, not the asker's. The scopes
+	// are thread_local and we are running on the asker's thread, which
+	// still has THEIR registry and role installed from _Spawn() — so
+	// without shadowing them here the colleague would be handed the
+	// asker's skill index and answer from somebody else's procedures.
+	//
+	// Plan mode is deliberately NOT shadowed: the asker's flag stays in
+	// force, so a user in plan mode cannot have a colleague act for them.
+	std::string               systemPrompt;
+	{
+		agents::ScopedRegistry agentScope(Agents());
+		skills::ScopedRole     skillScope(fRole);
+		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
+	}
 	const std::vector<std::string> allowedTools = _AllowedTools();
 
 	// The request, framed so the colleague knows it is not the user
@@ -883,6 +903,12 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	{
 		tools::ScopedContext toolContext({effectiveDir, &fTodos, allowedTools});
 		ScopedCurrent current(this);
+		// Same shadowing as the prompt above, for the duration of the
+		// turn: any tool the colleague runs (a nested Ask resolving a
+		// role, a Skill invocation) must resolve against THEIR team and
+		// THEIR skills, not the asker's.
+		agents::ScopedRegistry agentScope(Agents());
+		skills::ScopedRole     skillScope(fRole);
 		// The asker's cancel flag stays installed on this thread: Stop in
 		// the asker's tab stops the colleague's turn too, which is what a
 		// user pressing Stop means.

@@ -61,6 +61,13 @@ bool ToolAllowed(const std::string& name)
 {
 	const std::vector<std::string>& allowed = CurrentContext().allowedTools;
 	if (allowed.empty()) return true;
+	// WriteSkill is exempt from the role allow-list. A role's allow-list
+	// exists to stop it touching the work (source, the thing under test);
+	// recording its own procedure is not that, and the roles with the
+	// tightest lists are exactly the ones whose skills were going unwritten.
+	// The skill hook itself is the guard: it scopes the write to the
+	// caller's role and refuses to overwrite another role's skill.
+	if (name == "WriteSkill") return true;
 	for (const std::string& a : allowed) {
 		if (a.size() != name.size()) continue;
 		bool same = true;

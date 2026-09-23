@@ -55,7 +55,8 @@ struct Context {
 	// allow-list (agents.h `tools:`) so a QA person is unable to Edit by
 	// construction, not by request. Enforced twice: Definitions() omits
 	// the rest so the model is never offered them, and Run() refuses them
-	// if a call arrives anyway.
+	// if a call arrives anyway. WriteSkill is always allowed: it is
+	// role-scoped by its own hook, not by this list.
 	std::vector<std::string> allowedTools;
 };
 

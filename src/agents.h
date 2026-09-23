@@ -22,7 +22,9 @@
 //   tools        Optional comma/space-separated allow list. When set,
 //                only these tools are exposed to the subagent. Empty =
 //                inherit all tools. (A subagent named with read-only
-//                intent should list only read-only tools.)
+//                intent should list only read-only tools.) WriteSkill
+//                is always available regardless: a role may record its
+//                own skills, and only its own.
 //   model        Optional model override (e.g. "haiku", "sonnet", or a
 //                full model id). Empty = inherit the parent's model.
 //   color        Optional UI hint, accepted and ignored for parity.

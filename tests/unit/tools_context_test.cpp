@@ -245,6 +245,52 @@ TEST_CASE("plan mode is per-session and filters the advertised tools")
 }
 
 
+// ── Role allow-list vs. WriteSkill ───────────────────────────────────────────
+// A role's `tools:` list must not hide WriteSkill: recording your own
+// procedure is not touching the work, and the hook does the role scoping.
+
+TEST_CASE("WriteSkill survives a role allow-list that does not name it")
+{
+	int hookCalls = 0;
+	tools::SetSkillHook([&](const std::string&, const std::string&,
+	                        const std::string&, bool) -> tools::ToolResult {
+		++hookCalls;
+		return {"saved", false};
+	});
+
+	auto advertises = [](const char* name) {
+		for (const auto& t : tools::Definitions())
+			if (t.value("name", std::string{}) == name) return true;
+		return false;
+	};
+
+	{
+		// A tech-lead-shaped list: read-only tools, no Write, no WriteSkill.
+		tools::ScopedContext ctx({"", nullptr, {"Read", "Grep"}});
+		CHECK(tools::ToolAllowed("WriteSkill"));
+		CHECK_FALSE(tools::ToolAllowed("Write"));
+		CHECK(advertises("WriteSkill"));
+		CHECK_FALSE(advertises("Write"));
+
+		tools::json in;
+		in["name"]        = "my-procedure";
+		in["description"] = "When to do the thing";
+		in["body"]        = "1. Do it.";
+		const tools::ToolResult r = tools::Run("WriteSkill", in);
+		CHECK_FALSE(r.is_error);
+		CHECK(hookCalls == 1);
+
+		// The exemption is WriteSkill only — Write is still refused.
+		tools::json w;
+		w["path"]    = "x.txt";
+		w["content"] = "x";
+		CHECK(tools::Run("Write", w).is_error);
+	}
+
+	tools::SetSkillHook(nullptr);
+}
+
+
 // ── Working-directory precedence (config::ResolveWorkingDir) ─────────────────
 // The session's own directory outranks the app-wide project directory, which
 // outranks the process cwd. Expressed in exactly one place so the system
