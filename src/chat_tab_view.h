@@ -101,6 +101,10 @@ public:
 	// closing a tab or the window (docs/TABS_PLAN.md §9.2).
 	bool IsBusy() const;
 
+	// True while a colleague's Ask is running in this tab's session; see
+	// ChatSession::IsDelegated(). The tab cannot be closed in this state.
+	bool IsDelegated() const;
+
 	// Cancel + join the worker. MUST complete before this view is
 	// destroyed, or the worker streams into a dead handler.
 	void Shutdown();

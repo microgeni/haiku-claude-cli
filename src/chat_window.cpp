@@ -666,14 +666,33 @@ void
 ClaudeTabView::_CloseTab(GTab* tab)
 {
 	if (tab == nullptr) return;
+	auto it = fTabViews.find(tab);
+	ChatTabView* const view = (it != fTabViews.end()) ? it->second : nullptr;
+
+	// Refuse while a colleague is answering an Ask in this tab. That turn
+	// runs on the ASKER's thread inside this session, so Shutdown() cannot
+	// stop it: Cancel() returns early because this session's own worker is
+	// not running, and Join() has no thread to join. Destroying the view
+	// would then free the ChatSession under a live RunDelegatedTurn() call
+	// executing on another thread. Refusing is the only safe answer here —
+	// the turn is short, and the tab closes fine a moment later.
+	if (view != nullptr && view->IsDelegated()) {
+		BAlert* busy = new BAlert("Close Tab",
+		    "A colleague is using this conversation to answer a request.\n\n"
+		    "The tab cannot be closed until they finish.",
+		    "OK", nullptr, nullptr,
+		    B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		busy->Go();
+		return;
+	}
+
 	if (CountTabs() <= 1) {
 		if (Window() != nullptr)
 			Window()->PostMessage(B_QUIT_REQUESTED);
 		return;
 	}
-	auto it = fTabViews.find(tab);
-	if (it != fTabViews.end() && it->second != nullptr)
-		it->second->Shutdown();
+	if (view != nullptr)
+		view->Shutdown();
 	DestroyTabAndView(tab);
 }
 
@@ -1601,6 +1620,18 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_CLOSE_TAB: {
 		if (fTabView == nullptr) break;
 		ChatTabView* const tab = _Tab();
+		// A colleague answering an Ask here cannot be interrupted from
+		// this side; _CloseTab refuses outright. Say so instead of
+		// offering a confirmation that would be declined a moment later.
+		if (tab != nullptr && tab->IsDelegated()) {
+			BAlert* busy = new BAlert("Close Tab",
+			    "A colleague is using this conversation to answer a "
+			    "request.\n\nThe tab cannot be closed until they finish.",
+			    "OK", nullptr, nullptr,
+			    B_WIDTH_AS_USUAL, B_INFO_ALERT);
+			busy->Go();
+			break;
+		}
 		// Confirm only when a turn is actually running (TABS_PLAN §9.2,
 		// decision 3): closing mid-turn discards the reply, and the worker
 		// is cancelled and joined on the way out.

@@ -172,6 +172,13 @@ ChatTabView::IsBusy() const
 }
 
 
+bool
+ChatTabView::IsDelegated() const
+{
+	return fSession && fSession->IsDelegated();
+}
+
+
 // The label shown on the tab.
 //
 // Deliberately NOT ChatSession::Label(): that is the Telegram registry's

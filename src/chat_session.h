@@ -196,6 +196,16 @@ public:
 	// top of one.
 	bool IsBusy() const  { return fWorkerRunning.load() || fDelegated.load(); }
 
+	// True while a COLLEAGUE's turn is running in this session — someone
+	// else's thread is executing RunDelegatedTurn() on this object right
+	// now. Distinct from IsBusy() because the consequence is different:
+	// a session's own turn can be cancelled and joined on the way out,
+	// but a delegated one cannot be stopped from here (it observes the
+	// ASKER's cancel flag, on the asker's thread), so destroying this
+	// session while it is true pulls the object out from under a live
+	// call. The close path must refuse, not confirm.
+	bool IsDelegated() const { return fDelegated.load(); }
+
 	// ── Attention: "waiting on you" ──────────────────────────────────────
 	// Orthogonal to IsBusy(), and deliberately NOT folded into it
 	// (docs/TABS_PLAN.md §13.4a). While a prompt is outstanding the worker
