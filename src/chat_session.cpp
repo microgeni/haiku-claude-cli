@@ -132,7 +132,8 @@ ChatSession::~ChatSession()
 		if (fSink != nullptr) fSink->ReleasePending();
 		fWorker.join();
 	}
-	delete fSink;
+	// As Join(): only the owned heap sink is ours to free.
+	delete fOwnedSink;
 }
 
 
@@ -406,8 +407,9 @@ ChatSession::_Spawn()
 	// Resolved on the owning thread like the prompt above.
 	const std::vector<std::string> allowedTools = _AllowedTools();
 
-	fSink = new gui::GuiSink(target);
-	gui::GuiSink* sink = fSink;
+	fOwnedSink = new gui::GuiSink(target);
+	fSink      = fOwnedSink;
+	gui::GuiSink* sink = fOwnedSink;
 	sink->BeginMessage("assistant");
 
 	// When remote control is active, mirror this locally-typed turn to the
@@ -554,8 +556,14 @@ ChatSession::Join()
 	fAwaiting.store(Awaiting::kNone);
 	fPendingPrompt.MakeEmpty();
 	if (fWorker.joinable()) fWorker.join();
-	delete fSink;
-	fSink = nullptr;
+	// Free only the sink we own. fSink may point at a DelegateSink on
+	// another thread's stack right now — a colleague is answering an Ask
+	// in this session — and that pointer is not ours to free. Leaving it
+	// in place is safe: the delegated turn restores it from fOwnedSink
+	// when it finishes, and finds nullptr there if we got here first.
+	if (fSink == fOwnedSink) fSink = nullptr;
+	delete fOwnedSink;
+	fOwnedSink = nullptr;
 }
 
 
@@ -885,7 +893,6 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	// to deliver the permission reply, so it must point at this sink for
 	// the duration.
 	DelegateSink sink(Target(), progressPath, progressTarget);
-	gui::GuiSink* const prevSink = fSink;
 	fSink = &sink;
 	sink.OnNotice("\xF0\x9F\xA4\x9D " + from + " asks\xE2\x80\xA6");   // 🤝
 
@@ -926,7 +933,14 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 		}
 	}
 
-	fSink = prevSink;
+	// Hand the session back its own sink rather than a value captured on
+	// entry. If the tab was closed while this turn ran, Join() has already
+	// deleted the sink that was active then; writing that stale pointer
+	// back would resurrect it for the next Join() to free a second time.
+	// fOwnedSink is authoritative — it is nullptr exactly when Join() ran.
+	// The guard keeps us from clobbering a newer sink if one appeared.
+	if (fSink == &sink)
+		fSink = fOwnedSink;
 	fDelegated.store(false);
 
 	// Stop the spinner on every exit path below — success, failure and

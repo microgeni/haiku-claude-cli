@@ -377,7 +377,16 @@ private:
 	// of a turn (api::ScopedCancelFlag) so every interruption check inside
 	// api:: resolves to this session rather than the process global.
 	std::atomic<bool>   fCancel { false };
-	gui::GuiSink*       fSink = nullptr;
+	// Two pointers, deliberately. fOwnedSink is the heap GuiSink this
+	// session allocated in _Spawn() and is the ONLY one it may delete.
+	// fSink is merely the sink currently active: during a delegated turn
+	// RunDelegatedTurn() repoints it at a DelegateSink living on the
+	// ASKER's stack, so that the tab delivers permission replies to the
+	// colleague answering here. Deleting whatever fSink happened to point
+	// at is what handed a stack address to free() and killed the app with
+	// "bogus pointer" whenever a colleague's tab was closed mid-answer.
+	gui::GuiSink*       fSink      = nullptr;   // active; may be borrowed
+	gui::GuiSink*       fOwnedSink = nullptr;   // owned; the one to delete
 	nlohmann::json      fWorkerMessages;
 	std::string         fPendingUserText;
 	std::string         fPendingAssistantText;
