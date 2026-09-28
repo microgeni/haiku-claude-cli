@@ -243,6 +243,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/skills.cpp      \
     $(SRCDIR)/sse_parser.cpp  \
     $(SRCDIR)/stats.cpp       \
+    $(SRCDIR)/subagent.cpp    \
     $(SRCDIR)/transcript_export.cpp \
     $(SRCDIR)/tools.cpp
 

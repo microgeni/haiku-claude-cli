@@ -89,6 +89,109 @@ new shareable subdirectory, add a matching `!` negation — a bare
 written as `/*` plus negations.
 
 
+## Tools
+
+The tool registry lives in `src/tools.cpp`. Current tools, grouped by
+what they are trusted to do:
+
+| Tool | Prompts? | Plan-safe | Notes |
+|---|---|---|---|
+| `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch` | no | yes | inspection only |
+| `TodoRead`, `TodoWrite` | no | yes | in-process list |
+| `Task` | no | yes | blocking sub-turn, `include_tools=false` |
+| `StartTask`, `TaskStatus` | no | yes | detached sub-turn + collection |
+| `ReadOnlyShell` | no | yes | argv allowlist, **no shell** |
+| `Skill` | only if body runs shell | yes | `!\`cmd\`` suppressed in Plan Mode |
+| `Query`, `ReadAttr` | no | yes | Haiku BFS, read side |
+| `Bash`, `Write`, `Edit` | **yes** | no | can mutate anything |
+| `WriteAttr` | no | no | gated to the `claude:*` namespace |
+| `IndexAttr` | **yes** | no | mutates volume-wide BFS state |
+| MCP tools | **yes** | no | external, unaudited |
+| `Ask`, `Assign`, `Report`, `WriteSkill` | no | no | GUI-only (hooks live there) |
+
+`IsReadOnly()` is a **positive allowlist** and is what Plan Mode trusts
+to decide what may run unsupervised. Never mark a tool read-only that
+could be talked into mutating something — a bypassable `true` here is
+worse than not having the tool.
+
+### Adding a tool
+
+A new tool must be registered in **seven** places, the first six all in
+`src/tools.cpp`:
+
+1. `Definitions()` — the JSON schema sent as the API `tools` parameter.
+2. `Run()` — dispatch by name.
+3. `RequiresPermission()` — whether the user is prompted.
+4. `IsReadOnly()` — what Plan Mode trusts.
+5. `Preview()` — multi-line "what this would do", shown above the prompt.
+6. `ArgSummary()` — one-line summary for the CLI status row, GUI tool
+   log and Telegram bridge.
+7. The role allow-lists in `.claude/agents/*` (`tools:`) and the table
+   above.
+
+A role with no `tools:` key gets every tool; listing any tool makes the
+list exhaustive for that role.
+
+### ReadOnlyShell: why there is no shell
+
+`ReadOnlyShell` exists so a shell is usable in Plan Mode and without a
+permission prompt. It can only honour that by **never running a shell**:
+the command string is tokenised in-process and `execvp`'d directly.
+
+An allowlist applied to a string handed to `sh -c` cannot be made
+read-only — `$(...)`, backticks, `>`, `;`, `|` all reach arbitrary code,
+and Haiku has no seccomp or sandbox to fall back on. So shell
+metacharacters are **refused** rather than escaped: there is nothing to
+interpret them, and their presence means the caller expected a shell and
+the command would silently not mean what it says.
+
+Two enumerations in `run_readonly_shell` carry the whole guarantee and
+are **load-bearing, not decoration**:
+
+- `kReadOnlyPrograms` — which programs may be exec'd at all.
+- `kFindFlags` — `find`'s permitted flags. `find` is the one entry that
+  is not read-only by itself: it has a built-in exec (`-exec`,
+  `-execdir`, `-ok`, `-okdir`), a built-in delete (`-delete`) and file
+  writers (`-fprintf`, `-fls`, `-fprint`). The list is an *allowlist* so
+  that a future `find` growing a new escape is refused by default.
+
+Adding a program here asserts that **no combination of its flags** can
+write, spawn or escape. `git` was considered for v1 and deliberately
+left out: it is arbitrary code execution before you reach a subcommand
+(`git -c alias.x='!sh -c …' x`, `--exec-path`), so allowing only
+`log`/`status`/`show`/`diff` is not sufficient. `git log` through `Bash`
+is one prompt away.
+
+### StartTask: detached sub-turns
+
+`Task` blocks, and is implemented inline in the `SendWithTools` loop in
+`api.cpp` — it can just call `SendConversation` and wait, because
+stalling the parent turn is the point. `StartTask` cannot, so the
+sub-turn machinery lives in `src/subagent.cpp` where a worker thread can
+reach it. **`Task` is deliberately unchanged.**
+
+Three things there are easy to get wrong:
+
+- **Spawn parameters** (auth, model, system prompt) are thread-local via
+  `subagent::ScopedSpawnParams`, installed by `api::SendWithTools`. A
+  process-wide global would let one GUI tab's `StartTask` run with
+  another tab's model. Installing it in the one function both front-ends
+  funnel through is why `StartTask` works in the CLI *and* the GUI with
+  no front-end code.
+- **`tools::Context` is thread-local**, so a fresh thread inherits
+  nothing and would resolve relative paths against the process cwd — in
+  the GUI, wherever the app was launched from. It is copied explicitly
+  at spawn. `Context::todos` is borrowed from the parent session and is
+  deliberately **not** carried across, since a detached task may outlive
+  it.
+- **Abandonment is documented behaviour.** Worker threads are detached;
+  when the session ends or the user hits Stop, in-flight sub-tasks are
+  dropped, not waited for. A join there would turn tab-close into a
+  hang. Completed results stay retrievable for the life of the process
+  (collecting does not consume), capped at 256 entries with at most 8
+  running.
+
+
 ## Code Style
 
 This project follows the **Haiku Coding Guidelines**:

@@ -28,6 +28,7 @@
 #include "repl.h"
 #include "sse_parser.h"
 #include "stats.h"
+#include "subagent.h"
 #include "terminal_sink.h"
 #include "tools.h"
 #include "tui.h"
@@ -869,6 +870,15 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 		sink_in    = owned_sink.get();
 	}
 	OutputSink& sink = *sink_in;
+
+	// Make this turn's credentials, model and system prompt available to
+	// StartTask, which spawns a sub-turn from a worker thread and so
+	// cannot reach them the way the inline `Task` case below does.
+	// Installed here, in the one function both the CLI and the GUI drive
+	// turns through, so neither front-end needs to know about it. Scoped,
+	// thread-local and restoring — a nested turn (GUI Ask) nests.
+	subagent::ScopedSpawnParams spawn_params(subagent::SpawnParams{
+		auth, model, max_tokens, custom_system});
 
 	SendResult aggregate;
 	aggregate.exit_code = 0;

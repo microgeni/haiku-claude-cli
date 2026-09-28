@@ -1,9 +1,11 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
@@ -26,6 +28,7 @@ extern volatile sig_atomic_t g_interrupted;
 #include "mcp.h"
 #include "paths.h"
 #include "skills.h"
+#include "subagent.h"
 #include "tui.h"
 
 namespace tools {
@@ -207,6 +210,91 @@ ToolResult run_assign(const json& input)
 	if (person.empty() || request.empty())
 		return {"error: Assign requires `person` and `request`", true};
 	return g_assign(person, request);
+}
+
+// ── StartTask / TaskStatus ──────────────────────────────────────────────
+// StartTask is to Task what Assign is to Ask: the sub-agent is spawned and
+// the parent turn carries straight on. Because nobody is blocked waiting
+// for it, the result has to land somewhere retrievable — so StartTask
+// hands back an id and TaskStatus collects it later. The registry and the
+// worker thread live in subagent.{h,cpp}; see the header for why the
+// spawn parameters are thread-local.
+//
+// Unlike Task, this cannot be implemented inline in the api.cpp agent
+// loop: not blocking that loop is the entire point.
+ToolResult run_start_task(const json& input)
+{
+	const std::string prompt = input.value("prompt", std::string{});
+	if (prompt.empty())
+		return {"error: StartTask requires a `prompt` argument", true};
+
+	std::string error;
+	const std::string id = subagent::Start(
+		input.value("description",   std::string{}),
+		prompt,
+		input.value("subagent_type", std::string{}),
+		&error);
+	if (id.empty())
+		return {"error: " + error, true};
+
+	return {"Started " + id + ". It runs in the background; the parent turn "
+	        "is not blocked. Collect the result with TaskStatus(id=\"" + id
+	        + "\") — do not poll in a tight loop, do other useful work first. "
+	          "Results stay retrievable, so reading one does not consume it.",
+	        false};
+}
+
+std::string describe_task(const subagent::Status& s)
+{
+	std::string out = s.id + "  [";
+	switch (s.state) {
+		case subagent::State::Running: out += "running"; break;
+		case subagent::State::Done:    out += "done";    break;
+		case subagent::State::Failed:  out += "failed";  break;
+	}
+	out += "]  " + s.label;
+	char secs[32];
+	snprintf(secs, sizeof(secs), "%.1fs", s.elapsed_seconds);
+	out += "  (" + std::string(secs) + ")";
+	return out;
+}
+
+ToolResult run_task_status(const json& input)
+{
+	const std::string id = input.value("id", std::string{});
+
+	// No id: list everything, so a caller that lost an id can recover it
+	// rather than being told "unknown".
+	if (id.empty()) {
+		const std::vector<subagent::Status> all = subagent::List();
+		if (all.empty())
+			return {"No background tasks have been started in this session.", false};
+		std::string out = "Background tasks:\n";
+		for (const auto& s : all) out += "  " + describe_task(s) + "\n";
+		out += "\nPass `id` to read one task's result.";
+		return {out, false};
+	}
+
+	const subagent::Status s = subagent::Get(id);
+	if (!s.known) {
+		return {"error: no such task `" + id + "`. Call TaskStatus with no "
+		        "arguments to list the tasks this session started.", true};
+	}
+
+	std::string out = describe_task(s) + "\n";
+	if (s.state == subagent::State::Running) {
+		out += "\nStill running. Do something else and check again later.";
+		return {out, false};
+	}
+	if (s.input_tokens > 0 || s.output_tokens > 0) {
+		out += "tokens: " + std::to_string(s.input_tokens) + " in, "
+		     + std::to_string(s.output_tokens) + " out\n";
+	}
+	out += "\n" + s.result;
+	// A failed sub-agent is reported as a normal result, not a tool error:
+	// the failure is the answer to "how did it go", and flagging it as an
+	// error would suggest TaskStatus itself went wrong.
+	return {out, false};
 }
 
 json report_definition()
@@ -1063,41 +1151,63 @@ ToolResult run_webfetch(const json& input) {
 	return {out, false};
 }
 
-ToolResult run_bash(const json& input) {
-	const std::string command  = input.value("command", std::string{});
-	const int         timeout  = (input.contains("timeout_seconds") && input["timeout_seconds"].is_number())
-	                           ? input["timeout_seconds"].get<int>() : 60;
-	if (command.empty()) {
-		return {"error: Bash requires a `command` argument", true};
-	}
+// ── Child-process spawn + capture ───────────────────────────────────────
+// Shared by Bash (which execs `sh -c`) and ReadOnlyShell (which execs a
+// vetted program directly, with no shell anywhere). One copy of the
+// fork/poll/timeout/kill logic means the read-only path inherits the
+// cancellation behaviour that was debugged once for Bash.
+struct CaptureResult {
+	bool        spawn_failed = false;   // could not even start
+	std::string spawn_error;
+	std::string output;
+	bool        interrupted = false;    // Esc / Ctrl+C
+	bool        timed_out   = false;
+	bool        exited      = false;    // WIFEXITED
+	int         exit_code   = 0;
+};
+
+CaptureResult spawn_capture(const std::string& file,
+                           const std::vector<std::string>& argv,
+                           int timeout) {
+	CaptureResult res;
 
 	int pipefd[2];
 	if (pipe(pipefd) != 0) {
-		return {std::string("error: pipe() failed: ") + std::strerror(errno), true};
+		res.spawn_failed = true;
+		res.spawn_error  = std::string("pipe() failed: ") + std::strerror(errno);
+		return res;
 	}
 
-	// Resolved before fork(): RootDir() allocates, and only async-signal-safe
-	// calls are legal in the child of a multi-threaded process.
+	// Resolved/built before fork(): RootDir() and c_str() bookkeeping
+	// allocate, and only async-signal-safe calls are legal in the child of
+	// a multi-threaded process.
 	const std::string root = RootDir();
+	std::vector<char*> cargv;
+	cargv.reserve(argv.size() + 1);
+	for (const auto& a : argv)
+		cargv.push_back(const_cast<char*>(a.c_str()));
+	cargv.push_back(nullptr);
 
 	const pid_t pid = fork();
 	if (pid < 0) {
 		close(pipefd[0]);
 		close(pipefd[1]);
-		return {std::string("error: fork() failed: ") + std::strerror(errno), true};
+		res.spawn_failed = true;
+		res.spawn_error  = std::string("fork() failed: ") + std::strerror(errno);
+		return res;
 	}
 
 	if (pid == 0) {
 		// Put the child in its own process group so we can kill the
 		// whole group (child + any grandchildren) cleanly on cancel.
 		setsid();
-		// Redirect stdin to /dev/null so the child cannot read from
-		// or corrupt the parent's terminal — which could cause the
-		// REPL to see a spurious EOF and exit after the turn.
 		// Run in the session's working directory. Failing closed matters:
 		// silently running a command in the wrong tree is worse than an
 		// error the model can see and correct.
 		if (!root.empty() && chdir(root.c_str()) != 0) _exit(126);
+		// Redirect stdin to /dev/null so the child cannot read from or
+		// corrupt the parent's terminal — which could cause the REPL to
+		// see a spurious EOF and exit after the turn.
 		const int devnull = ::open("/dev/null", O_RDONLY);
 		if (devnull >= 0) {
 			dup2(devnull, STDIN_FILENO);
@@ -1107,27 +1217,24 @@ ToolResult run_bash(const json& input) {
 		if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
 		if (dup2(pipefd[1], STDERR_FILENO) < 0) _exit(126);
 		close(pipefd[1]);
-		const char* argv[] = { "sh", "-c", command.c_str(), nullptr };
-		execvp("sh", const_cast<char* const*>(argv));  // flawfinder: ignore
+		execvp(file.c_str(), cargv.data());  // flawfinder: ignore
 		_exit(127);
 	}
 
 	close(pipefd[1]);
 
-	// Deadline for the timeout (0 means no timeout enforced).
-	const auto start_time = std::chrono::steady_clock::now();
+	const auto start_time  = std::chrono::steady_clock::now();
 	const bool has_timeout = (timeout > 0);
 
-	std::string output;
-	char        buf[4096];
-	bool        killed = false;
+	char buf[4096];
+	bool killed = false;
 
-	// Poll the read end in short bursts so we can react to
-	// g_interrupted (Esc / Ctrl+C) or a timeout without blocking
-	// indefinitely in read().
+	// Poll the read end in short bursts so we can react to g_interrupted
+	// (Esc / Ctrl+C) or a timeout without blocking indefinitely in read().
 	while (true) {
 		if (g_interrupted) {
 			killed = true;
+			res.interrupted = true;
 			break;
 		}
 		if (has_timeout) {
@@ -1135,6 +1242,7 @@ ToolResult run_bash(const json& input) {
 				std::chrono::steady_clock::now() - start_time).count();
 			if (elapsed >= static_cast<double>(timeout)) {
 				killed = true;
+				res.timed_out = true;
 				break;
 			}
 		}
@@ -1152,7 +1260,7 @@ ToolResult run_bash(const json& input) {
 		if (!(pfd.revents & POLLIN)) break; // HUP / ERR — child closed pipe
 		const ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
 		if (n <= 0) break; // EOF
-		output.append(buf, static_cast<size_t>(n));
+		res.output.append(buf, static_cast<size_t>(n));
 	}
 
 	close(pipefd[0]);
@@ -1169,23 +1277,237 @@ ToolResult run_bash(const json& input) {
 	int status = 0;
 	waitpid(pid, &status, 0);
 
-	if (killed && g_interrupted) {
+	res.exited = WIFEXITED(status);
+	if (res.exited) res.exit_code = WEXITSTATUS(status);
+	return res;
+}
+
+ToolResult run_bash(const json& input) {
+	const std::string command  = input.value("command", std::string{});
+	const int         timeout  = (input.contains("timeout_seconds") && input["timeout_seconds"].is_number())
+	                           ? input["timeout_seconds"].get<int>() : 60;
+	if (command.empty()) {
+		return {"error: Bash requires a `command` argument", true};
+	}
+
+	CaptureResult cap = spawn_capture("sh", {"sh", "-c", command}, timeout);
+	if (cap.spawn_failed) {
+		return {"error: " + cap.spawn_error, true};
+	}
+	if (cap.interrupted) {
 		return {"[interrupted]", true};
 	}
-	if (killed) {
-		// Timeout path.
-		return {"error: command timed out after " + std::to_string(timeout) + "s\n" + output, true};
+	if (cap.timed_out) {
+		return {"error: command timed out after " + std::to_string(timeout) + "s\n"
+		        + cap.output, true};
 	}
 
-	output = CapOutput("bash", std::move(output));
+	std::string output = CapOutput("bash", std::move(cap.output));
 
-	if (!WIFEXITED(status)) {
+	if (!cap.exited) {
 		return {"error: shell terminated abnormally (output: " + output + ")", true};
 	}
-	const int code = WEXITSTATUS(status);
-	if (code != 0) {
-		return {"exit " + std::to_string(code) + "\n" + output, true};
+	if (cap.exit_code != 0) {
+		return {"exit " + std::to_string(cap.exit_code) + "\n" + output, true};
 	}
+	return {output.empty() ? "(no output)" : output, false};
+}
+
+// ── ReadOnlyShell ───────────────────────────────────────────────────────
+// A shell-shaped tool that is honestly read-only, and therefore needs no
+// permission prompt and is usable in Plan Mode.
+//
+// THERE IS NO SHELL HERE. The command string is split into argv in-process
+// and exec'd directly. That is not a stylistic preference: an allowlist
+// applied to a string handed to `sh -c` cannot be made read-only, because
+// `$(...)`, backticks, `>`, `;`, `|` and `find -exec` all reach arbitrary
+// code, and Haiku offers no seccomp or sandbox to fall back on. A tool
+// that reports IsReadOnly() == true while being bypassable is worse than
+// no tool at all, because IsReadOnly() is precisely the predicate Plan
+// Mode trusts to decide what may run unsupervised.
+//
+// ⚠️  THE ENUMERATIONS BELOW ARE LOAD-BEARING, NOT DECORATION. They are
+// allowlists: anything not named is refused. Adding a program here is an
+// assertion that NO combination of its flags can write to the filesystem,
+// spawn another program, or otherwise escape — and if it has any such
+// flag you must police it the way kFindFlags polices find's. Denylisting
+// the dangerous flags you happen to remember is how this gets broken.
+//
+// `git` was considered for v1 and deliberately left out. It is arbitrary
+// code execution *before* you reach a subcommand, so permitting only
+// log/status/show/diff is not sufficient: `git -c alias.x='!sh -c …' x`
+// gets a shell, and --exec-path relocates the binaries git trusts.
+// Adding it would require refusing the pre-subcommand options -c,
+// --exec-path, -C, --git-dir and --work-tree, and pinning GIT_PAGER=cat
+// so it cannot hand control to a pager. Do not add it without all of
+// that; `git log` through the ordinary Bash tool is one prompt away.
+namespace {
+
+// Programs that may be exec'd. Read-only by construction.
+const char* const kReadOnlyPrograms[] = {
+	"find", "ls", "cat", "head", "tail", "wc", "file", "stat", "df",
+	"uname",
+	// Haiku BFS query/attribute readers. On other platforms execvp
+	// simply fails, which surfaces as a normal command error.
+	"listattr", "catattr", "query",
+};
+
+// find's flag allowlist. find is the one entry that is NOT read-only by
+// itself: it has a built-in exec (-exec/-execdir/-ok/-okdir), a built-in
+// delete (-delete) and built-in file writers (-fprintf/-fls/-fprint/
+// -fprint0). Allowlisting the flags we want means a future find version
+// that grows a new escape is refused by default instead of passed
+// through, which a denylist would not give us.
+const char* const kFindFlags[] = {
+	"-name", "-iname", "-type", "-path", "-ipath",
+	"-maxdepth", "-mindepth", "-size", "-empty",
+	"-newer", "-mtime", "-mmin",
+	"-print", "-print0",
+	"-not", "-a", "-o", "-prune", "-depth",
+};
+
+bool in_list(const char* const* list, size_t n, const std::string& s) {
+	for (size_t i = 0; i < n; i++)
+		if (s == list[i]) return true;
+	return false;
+}
+
+// `-5` in `find -mtime -5` is an operand, not a flag, so it must not be
+// checked against the flag allowlist. Matches [+-]?digits with an
+// optional unit suffix (find's -size takes k/M/G/c/w/b).
+bool is_numeric_operand(const std::string& t) {
+	size_t i = (t.size() > 1 && (t[0] == '-' || t[0] == '+')) ? 1 : 0;
+	if (i >= t.size() || !isdigit(static_cast<unsigned char>(t[i]))) return false;
+	while (i < t.size() && isdigit(static_cast<unsigned char>(t[i]))) i++;
+	while (i < t.size() && isalpha(static_cast<unsigned char>(t[i]))) i++;
+	return i == t.size();
+}
+
+// Split on whitespace, honouring single and double quotes as grouping
+// only. There is no escape processing and no variable/glob expansion,
+// because there is nothing here that would do the expanding — quotes
+// exist purely so `find . -name '*.cpp'` can pass a literal `*.cpp`
+// through as one argument.
+bool tokenize_argv(const std::string& cmd, std::vector<std::string>* out,
+                   std::string* error) {
+	std::string cur;
+	bool in_tok = false;
+	char quote  = '\0';
+	for (size_t i = 0; i < cmd.size(); i++) {
+		const char c = cmd[i];
+		if (quote != '\0') {
+			if (c == quote) quote = '\0';
+			else            cur += c;
+			continue;
+		}
+		if (c == '\'' || c == '"') {
+			quote  = c;
+			in_tok = true;
+			continue;
+		}
+		if (isspace(static_cast<unsigned char>(c))) {
+			if (in_tok) { out->push_back(cur); cur.clear(); in_tok = false; }
+			continue;
+		}
+		cur += c;
+		in_tok = true;
+	}
+	if (quote != '\0') {
+		*error = "unterminated quote";
+		return false;
+	}
+	if (in_tok) out->push_back(cur);
+	return true;
+}
+
+} // namespace
+
+ToolResult run_readonly_shell(const json& input) {
+	const std::string command = input.value("command", std::string{});
+	const int timeout = (input.contains("timeout_seconds")
+	                     && input["timeout_seconds"].is_number())
+	                  ? input["timeout_seconds"].get<int>() : 30;
+	if (command.empty())
+		return {"error: ReadOnlyShell requires a `command` argument", true};
+
+	// Refuse shell metacharacters outright. There is no shell to interpret
+	// them, so their presence means the model expected one and the command
+	// would silently not mean what it says. Refusing is strictly better
+	// than running something subtly different from what was intended.
+	for (const char c : command) {
+		if (std::strchr(";|&><$`(){}\n", c) != nullptr) {
+			return {std::string("error: ReadOnlyShell does not run a shell, so `")
+			        + c + "` cannot be used (no pipes, redirection, "
+			        "substitution, grouping or chaining). Run one program at a "
+			        "time, or use the Bash tool, which prompts for permission.",
+			        true};
+		}
+	}
+
+	std::vector<std::string> argv;
+	std::string tok_error;
+	if (!tokenize_argv(command, &argv, &tok_error))
+		return {"error: ReadOnlyShell: " + tok_error, true};
+	if (argv.empty())
+		return {"error: ReadOnlyShell requires a `command` argument", true};
+
+	const std::string& prog = argv[0];
+	if (!in_list(kReadOnlyPrograms,
+	             sizeof(kReadOnlyPrograms) / sizeof(kReadOnlyPrograms[0]), prog)) {
+		std::string allowed;
+		for (const char* p : kReadOnlyPrograms) {
+			if (!allowed.empty()) allowed += ", ";
+			allowed += p;
+		}
+		return {"error: ReadOnlyShell will not run `" + prog
+		        + "`. Permitted programs: " + allowed
+		        + ". Anything else needs the Bash tool, which prompts for "
+		          "permission.", true};
+	}
+
+	if (prog == "find") {
+		for (size_t i = 1; i < argv.size(); i++) {
+			const std::string& t = argv[i];
+			if (t.empty() || t[0] != '-')      continue;  // path or operand
+			if (is_numeric_operand(t))         continue;  // e.g. -mtime -5
+			if (in_list(kFindFlags,
+			            sizeof(kFindFlags) / sizeof(kFindFlags[0]), t)) continue;
+			return {"error: ReadOnlyShell refuses `find " + t
+			        + "`: only an explicit allowlist of find flags is "
+			          "permitted, because find can execute (-exec) and delete "
+			          "(-delete). Use the Bash tool if you need it.", true};
+		}
+	}
+
+	// Not a security rule: `tail -f` would simply sit there until the
+	// timeout expires, which reads as a hang. Refuse it with an
+	// explanation instead.
+	if (prog == "tail") {
+		for (size_t i = 1; i < argv.size(); i++)
+			if (argv[i] == "-f" || argv[i] == "--follow" || argv[i] == "-F")
+				return {"error: ReadOnlyShell will not follow a file (`"
+				        + argv[i] + "`): it would block until the timeout.",
+				        true};
+	}
+
+	CaptureResult cap = spawn_capture(prog, argv, timeout);
+	if (cap.spawn_failed)
+		return {"error: " + cap.spawn_error, true};
+	if (cap.interrupted)
+		return {"[interrupted]", true};
+	if (cap.timed_out)
+		return {"error: command timed out after " + std::to_string(timeout)
+		        + "s\n" + cap.output, true};
+
+	std::string output = CapOutput("readonlyshell", std::move(cap.output));
+
+	if (!cap.exited)
+		return {"error: `" + prog + "` terminated abnormally (output: "
+		        + output + ")", true};
+	if (cap.exit_code == 127)
+		return {"error: `" + prog + "` not found on this system", true};
+	if (cap.exit_code != 0)
+		return {"exit " + std::to_string(cap.exit_code) + "\n" + output, true};
 	return {output.empty() ? "(no output)" : output, false};
 }
 
@@ -1426,6 +1748,89 @@ json builtin_definitions() {
 					}},
 				}},
 				{"required", json::array({"prompt"})},
+			}},
+		},
+		{
+			{"name", "StartTask"},
+			{"description",
+				"Start a sub-agent in the background and return immediately "
+				"with a task id \xE2\x80\x94 the non-blocking sibling of Task, "
+				"as Assign is to Ask. Use it when the sub-task is slow and you "
+				"have other useful work to do meanwhile; use Task when you need "
+				"the answer before you can continue. Collect the result later "
+				"with TaskStatus, which keeps it retrievable for the rest of "
+				"the session. Background tasks are abandoned if the session "
+				"ends or you stop the turn, so do not start one whose result "
+				"you will not come back for."},
+			{"input_schema", {
+				{"type", "object"},
+				{"properties", {
+					{"description", {
+						{"type", "string"},
+						{"description", "Short label for the sub-task (displayed to the user)."},
+					}},
+					{"prompt", {
+						{"type", "string"},
+						{"description", "Full task prompt sent to the sub-agent."},
+					}},
+					{"subagent_type", {
+						{"type", "string"},
+						{"description", "Optional name of a configured subagent to delegate to."},
+					}},
+				}},
+				{"required", json::array({"prompt"})},
+			}},
+		},
+		{
+			{"name", "TaskStatus"},
+			{"description",
+				"Check on sub-agents started with StartTask. With an `id`, "
+				"reports whether that task is still running, finished or "
+				"failed, and returns its output once it has finished. Without "
+				"an `id`, lists every task this session started. Reading a "
+				"result does not consume it \xE2\x80\x94 it stays retrievable. "
+				"Do not call this in a tight loop waiting for a result; do "
+				"other work between checks."},
+			{"input_schema", {
+				{"type", "object"},
+				{"properties", {
+					{"id", {
+						{"type", "string"},
+						{"description", "Task id returned by StartTask. Omit to list all tasks."},
+					}},
+				}},
+				{"required", json::array()},
+			}},
+		},
+		{
+			{"name", "ReadOnlyShell"},
+			{"description",
+				"Run one read-only command with no permission prompt, and "
+				"usable in Plan Mode. There is NO SHELL: the command is split "
+				"into arguments and the program is run directly, so pipes, "
+				"redirection, command substitution, globbing and chaining "
+				"(| > < ; & $ ` () {}) are all refused rather than "
+				"misinterpreted. Only these programs may be run: find, ls, "
+				"cat, head, tail, wc, file, stat, df, uname, listattr, "
+				"catattr, query. find is restricted to search flags (-name, "
+				"-type, -maxdepth, -size, -mtime \xE2\x80\xA6); -exec and "
+				"-delete are refused. Quote an argument to keep it whole, e.g. "
+				"find . -name '*.cpp' \xE2\x80\x94 the pattern reaches find "
+				"literally because nothing expands it first. For anything "
+				"else, use Bash, which prompts for permission."},
+			{"input_schema", {
+				{"type", "object"},
+				{"properties", {
+					{"command", {
+						{"type", "string"},
+						{"description", "The command to run, e.g. \"find . -name '*.h' -maxdepth 2\"."},
+					}},
+					{"timeout_seconds", {
+						{"type", "integer"},
+						{"description", "Kill the command after this many seconds (default 30)."},
+					}},
+				}},
+				{"required", json::array({"command"})},
 			}},
 		},
 		{
@@ -2037,6 +2442,9 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "WriteSkill") return run_write_skill(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
+	if (name == "StartTask")  return run_start_task(input);
+	if (name == "TaskStatus") return run_task_status(input);
+	if (name == "ReadOnlyShell") return run_readonly_shell(input);
 #ifdef __HAIKU__
 	if (name == "Query")     return run_query(input);
 	if (name == "ReadAttr")  return run_read_attr(input);
@@ -2076,6 +2484,10 @@ int EditedLine(const std::string& name, const json& input) {
 
 bool RequiresPermission(const std::string& name, const json& input) {
 	if (name == "Bash" || name == "Write" || name == "Edit") return true;
+	// ReadOnlyShell deliberately does NOT prompt — that is the reason it
+	// exists. The guarantee rests entirely on run_readonly_shell's program
+	// and flag allowlists, so if you loosen those, revisit this line.
+	if (name == "ReadOnlyShell") return false;
 	// Skill: loading instructions is harmless, but expanding a body that
 	// contains !`cmd` executes shell. Typing /skill-name is explicit
 	// consent; the model calling the tool is not, so gate that case.
@@ -2101,6 +2513,14 @@ bool IsReadOnly(const std::string& name) {
 	    || name == "WebFetch" || name == "WebSearch"
 	    || name == "Task" || name == "TodoRead" || name == "TodoWrite")
 		return true;
+	// StartTask/TaskStatus spawn and read a sub-turn that is sent with
+	// include_tools == false: it can only produce text, so it cannot
+	// mutate anything. Same standing as Task.
+	if (name == "StartTask" || name == "TaskStatus") return true;
+	// ReadOnlyShell: honestly read-only, because it never runs a shell and
+	// only execs programs from an allowlist whose flags are policed. See
+	// run_readonly_shell — that enumeration is what this claim rests on.
+	if (name == "ReadOnlyShell") return true;
 	// Skill is plan-safe: run_skill suppresses !`cmd` execution while
 	// plan mode is active, so loading a skill only ever returns text.
 	if (name == "Skill") return true;
@@ -2141,6 +2561,33 @@ std::string Preview(const std::string& name, const json& input) {
 		return "WriteSkill " + input.value("name", std::string{})
 		     + (input.value("shared", false) ? " (shared)" : " (your role)")
 		     + "\n" + input.value("description", std::string{}) + "\n\n" + body;
+	}
+	if (name == "StartTask") {
+		// StartTask does not prompt (see RequiresPermission), but a
+		// front-end that shows a preview in its tool log wants the same
+		// detail Ask/Assign give: who is being asked, and what for.
+		std::string req = input.value("prompt", std::string{});
+		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
+		const std::string who = input.value("subagent_type", std::string{});
+		return "StartTask (background)"
+		     + (who.empty() ? std::string() : " \xE2\x86\x92 " + who)
+		     + "\n" + input.value("description", std::string{}) + "\n\n" + req;
+	}
+	if (name == "ReadOnlyShell") {
+		// Show the command as it will actually be executed: one argument
+		// per line, after tokenizing. This is the preview worth having,
+		// because the interesting failure mode is quoting that did not
+		// mean what the caller thought it meant — there is no shell to
+		// reinterpret it later.
+		std::vector<std::string> argv;
+		std::string err;
+		if (!tokenize_argv(input.value("command", std::string{}), &argv, &err))
+			return "ReadOnlyShell: " + err;
+		if (argv.empty()) return {};
+		std::string out = "runs directly (no shell):\n";
+		for (size_t i = 0; i < argv.size(); i++)
+			out += "  argv[" + std::to_string(i) + "] = " + argv[i] + "\n";
+		return out;
 	}
 #ifdef __HAIKU__
 	if (name == "WriteAttr") return preview_write_attr(input);
@@ -2271,6 +2718,11 @@ std::string ArgSummary(const std::string& name, const json& input,
 	std::string out;
 	if (name == "Bash") {
 		out = str("command");
+	} else if (name == "ReadOnlyShell") {
+		out = str("command");
+	} else if (name == "TaskStatus") {
+		out = str("id");
+		if (out.empty()) out = "(all tasks)";
 	} else if (name == "Skill") {
 		out = str("name");
 		if (const std::string a = str("args"); !a.empty()) out += " " + a;
@@ -2294,6 +2746,10 @@ std::string ArgSummary(const std::string& name, const json& input,
 		if (!attr.empty()) out += out.empty() ? attr : (" [" + attr + "]");
 	} else if (name == "Task") {
 		out = str("description");
+	} else if (name == "StartTask") {
+		out = str("description");
+		if (const std::string t = str("subagent_type"); !t.empty())
+			out = t + ": " + out;
 	}
 
 	// Fall back to a compact JSON dump when no field matched.
