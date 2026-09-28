@@ -2,7 +2,7 @@
 name: tech-lead
 title: Tech lead
 description: Plans work, delegates to the team with Ask, integrates and reports
-model: claude-fable-5-1
+model: claude-opus-5
 color: purple
 tools: Ask, Assign, Read, Grep, Glob, TodoWrite, TodoRead
 ---
