@@ -37,6 +37,13 @@ std::string ProjectMemoryPath(const std::string& root);
 // in a title, menu or tree, where the full path is too wide. Tolerates a
 // trailing slash; empty in, empty out.
 std::string Leaf(const std::string& dir);
+// True when a and b name the same project root. The same project reaches
+// us spelled more than one way — `-w /x/Proj/` keeps the slash, Open
+// Project (BPath) never has one — so compare the resolved path (realpath
+// when the directory exists, trailing slashes dropped otherwise), never
+// the string. Empty matches nothing: a session filed under no project
+// belongs to none, it is not a wildcard.
+bool SameProject(const std::string& a, const std::string& b);
 std::string SessionsDir();             // <ConfigDir>/sessions  (GUI)
 std::string GuiPrefsPath();            // <ConfigDir>/gui_prefs.msg  (GUI)
 std::string GuiHistoryPath();          // <ConfigDir>/gui_history    (GUI prompt history)

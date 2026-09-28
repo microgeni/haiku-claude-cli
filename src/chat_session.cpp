@@ -989,8 +989,7 @@ ChatSession::InstallTeamHooks()
 		std::vector<session::SessionInfo> people;
 		for (const session::SessionInfo& s : session::List()) {
 			if (s.person.empty()) continue;
-			if (!projectDir.empty() && !s.project.empty() && s.project != projectDir)
-				continue;
+			if (!paths::SameProject(s.project, projectDir)) continue;
 			people.push_back(s);
 		}
 		return people;
@@ -1009,14 +1008,17 @@ ChatSession::InstallTeamHooks()
 		[=]() {
 			std::vector<tools::TeamMember> roster;
 			std::set<std::string> seen;   // by session path
+			const ChatSession* asker = tl_current;
+			const std::string projectDir = asker ? asker->ProjectDir() : std::string();
+			// Live tabs count only if they are in the asker's project: a
+			// colleague open in another project's window is not this team.
 			for (ChatSession* s : AllLive()) {
 				if (s->Person().empty()) continue;
+				if (!paths::SameProject(s->ProjectDir(), projectDir)) continue;
 				seen.insert(s->SessionPath());
 				roster.push_back({ s->Person(), jobOf(s->Role()) });
 			}
-			const ChatSession* asker = tl_current;
-			for (const session::SessionInfo& p
-			     : onDisk(asker ? asker->ProjectDir() : std::string())) {
+			for (const session::SessionInfo& p : onDisk(projectDir)) {
 				if (seen.count(p.path)) continue;
 				roster.push_back({ p.person, jobOf(p.role) });
 			}
@@ -1025,6 +1027,11 @@ ChatSession::InstallTeamHooks()
 		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
 			ChatSession* asker = tl_current;
 			ChatSession* target = FindByPersonOrRole(who);
+			// Same rule as the roster: a live tab in another project is
+			// not on this team, however well its name matches.
+			if (target != nullptr && asker != nullptr
+			    && !paths::SameProject(target->ProjectDir(), asker->ProjectDir()))
+				target = nullptr;
 
 			if (target == nullptr && asker != nullptr) {
 				// Not open: find them on disk by name, role id or title,
@@ -1093,7 +1100,8 @@ ChatSession::InstallTeamHooks()
 			const std::string want = lower(who);
 			std::string person;
 			for (ChatSession* s : AllLive())
-				if (!s->Person().empty() && lower(s->Person()) == want)
+				if (!s->Person().empty() && lower(s->Person()) == want
+				    && paths::SameProject(s->ProjectDir(), asker->ProjectDir()))
 					{ person = s->Person(); break; }
 			if (person.empty())
 				for (const session::SessionInfo& p : onDisk(asker->ProjectDir()))

@@ -613,6 +613,12 @@ $(UNIT_BUILDDIR)/image_util_test: tests/unit/image_util_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -o $@ \
 	    tests/unit/image_util_test.cpp src/image_util.cpp
 
+# paths::SameProject — links the pure paths.cpp TU.
+$(UNIT_BUILDDIR)/paths_project_test: tests/unit/paths_project_test.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/paths_project_test.cpp src/paths.cpp
+
 # tools context / sandbox test — tools.cpp is not a pure TU (curl, mcp,
 # skills, tui), so this links against the CLI object set minus main.o.
 TOOLS_TEST_OBJS := $(filter-out $(BUILDDIR)/main.o,$(OBJS))
@@ -625,6 +631,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \
+             $(UNIT_BUILDDIR)/paths_project_test \
              $(UNIT_BUILDDIR)/tools_context_test
 
 # GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).

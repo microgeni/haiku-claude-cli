@@ -247,9 +247,7 @@ std::vector<board_ui::Person> ChatWindow::_TeamRoster() const
 	std::vector<board_ui::Person> roster;
 	for (const session::SessionInfo& s : session::List()) {
 		if (s.person.empty()) continue;
-		if (!fProjectDir.empty() && !s.project.empty()
-		    && s.project != fProjectDir)
-			continue;
+		if (!paths::SameProject(s.project, fProjectDir)) continue;
 		board_ui::Person p;
 		p.name        = s.person;
 		p.sessionPath = s.path;
@@ -588,8 +586,12 @@ void ChatWindow::_RefreshSessionList()
 
 	std::vector<session::SessionInfo> shown;
 	for (const session::SessionInfo& s : session::List()) {
+		// Unfiled chats (no project) stay browsable in any window; a person
+		// is shown only under their own project — the tree is the team.
 		if (!fProjectDir.empty() && !s.project.empty()
-		    && s.project != fProjectDir)
+		    && !paths::SameProject(s.project, fProjectDir))
+			continue;
+		if (!s.person.empty() && !paths::SameProject(s.project, fProjectDir))
 			continue;
 		shown.push_back(s);
 	}
@@ -702,9 +704,7 @@ bool ChatWindow::_PersonNameTaken(const std::string& name,
 	}
 	for (const session::SessionInfo& s : session::List()) {
 		if (s.person.empty() || s.path == exceptPath) continue;
-		if (!fProjectDir.empty() && !s.project.empty()
-		    && s.project != fProjectDir)
-			continue;
+		if (!paths::SameProject(s.project, fProjectDir)) continue;
 		if (lower(s.person) == want) {
 			if (holder) *holder = s;
 			return true;

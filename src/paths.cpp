@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <sys/stat.h>
 
@@ -52,6 +53,18 @@ std::string Leaf(const std::string& dir) {
 	while (d.size() > 1 && d.back() == '/') d.pop_back();
 	const size_t slash = d.find_last_of('/');
 	return (slash == std::string::npos) ? d : d.substr(slash + 1);
+}
+static std::string NormalProject(const std::string& dir) {
+	char resolved[PATH_MAX];
+	if (!dir.empty() && realpath(dir.c_str(), resolved) != nullptr)
+		return resolved;
+	std::string d = dir;
+	while (d.size() > 1 && d.back() == '/') d.pop_back();
+	return d;
+}
+bool SameProject(const std::string& a, const std::string& b) {
+	if (a.empty() || b.empty()) return false;
+	return a == b || NormalProject(a) == NormalProject(b);
 }
 std::string SessionsDir()       { return ConfigDir() + "/sessions"; }
 std::string GuiPrefsPath()      { return ConfigDir() + "/gui_prefs.msg"; }
