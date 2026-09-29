@@ -665,6 +665,23 @@ void ChatWindow::_RefreshSessionList()
 	fTree->SetProjectName(paths::Leaf(fProjectDir));
 	fTree->SetTeam(roles, shown);
 
+	// Benches, from the project's .claude/benches. Re-read on every tree
+	// refresh — the node monitor already watches .claude/ for the team
+	// file — so adding a bench or fixing a host takes effect at once. The
+	// monitor starts on first sight of a list and is only fed afterwards;
+	// a project without the file never starts one.
+	const std::vector<bench::Bench> benches = bench::Load(fProjectDir);
+	if (!benches.empty() && !fBenchMonitor) {
+		BMessenger self(this);
+		fBenchMonitor = std::make_unique<bench::Monitor>([self] {
+			self.SendMessage(gui::MSG_BENCH_STATUS);
+		});
+	}
+	if (fBenchMonitor) {
+		fBenchMonitor->SetBenches(benches);
+		fTree->SetBenches(fBenchMonitor->Snapshot());
+	}
+
 	// Unread board messages per person, so the tree answers "who is
 	// waiting to be read" without the feed being open. Counted from the
 	// sender's side, the way a chat client's contact list does it: a

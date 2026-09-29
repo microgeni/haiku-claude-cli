@@ -39,6 +39,7 @@
 #include "board_window.h"
 #include "reports_window.h"
 #include "dir_watch.h"
+#include "bench.h"
 #include "chat_session.h"
 #include "chat_tab_view.h"
 #include "gtab/GTabView.h"
@@ -374,6 +375,12 @@ private:
 	std::unique_ptr<watch::Watcher> fWatcher;
 	// One-shot debounce timer; non-null only while a refresh is pending.
 	std::unique_ptr<BMessageRunner> fRefreshRunner;
+
+	// The project's test benches (<project>/.claude/benches), probed on a
+	// thread of its own. Created on first sight of a bench list; the list
+	// is re-read with the tree, so editing the file (watched with the
+	// team file) takes effect like any other project change.
+	std::unique_ptr<bench::Monitor> fBenchMonitor;
 
 	// Arm (or re-arm) the watches for the current project.
 	// Open (or bring forward) a window for `projectDir`, and record it as

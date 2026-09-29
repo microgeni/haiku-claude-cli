@@ -185,6 +185,12 @@ constexpr uint32_t MSG_RESTART         = 'RSTR';
 // chat window; string "path".
 constexpr uint32_t MSG_NEW_BUILD       = 'NBLD';
 
+// ── Benches (bench.h) ─────────────────────────────────────────────────────
+// A probe round finished on the bench monitor's thread; the window reads
+// the results with Monitor::Snapshot(). And "check now", from the tree.
+constexpr uint32_t MSG_BENCH_STATUS    = 'BNST';
+constexpr uint32_t MSG_BENCH_REFRESH   = 'BNRF';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H

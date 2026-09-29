@@ -1144,6 +1144,9 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 
 ChatWindow::~ChatWindow()
 {
+	// First: its thread posts to this window and runs ssh children; stop
+	// it (it kills any probe in flight) before anything else goes away.
+	fBenchMonitor.reset();
 	// Stop and join any surviving worker HERE, in the destructor body — not
 	// in ~ChatSession. The session is owned by the tab, which is a child
 	// view destroyed by ~BWindow, i.e. AFTER this body has run and after
@@ -2448,6 +2451,17 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// board changed on disk. Coalesce — one save can produce several
 		// of these.
 		_ScheduleTreeRefresh();
+		break;
+
+	case gui::MSG_BENCH_STATUS:
+		// A probe round finished (bench monitor thread). Rows update in
+		// place; nothing else in the tree moves.
+		if (fBenchMonitor && fTree != nullptr)
+			fTree->SetBenches(fBenchMonitor->Snapshot());
+		break;
+
+	case gui::MSG_BENCH_REFRESH:
+		if (fBenchMonitor) fBenchMonitor->Refresh();
 		break;
 
 	case gui::MSG_TREE_REFRESH:

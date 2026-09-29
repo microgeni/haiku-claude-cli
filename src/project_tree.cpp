@@ -3,6 +3,7 @@
 #include "project_tree.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -13,6 +14,8 @@
 #include <MenuItem.h>
 #include <Message.h>
 #include <PopUpMenu.h>
+#include <String.h>
+#include <ToolTip.h>
 #include <Window.h>
 
 #include "avatar.h"
@@ -30,6 +33,7 @@ const uint32 kLevelBranch      = 1;   // Team, Views, Unassigned
 const uint32 kLevelRole        = 2;   // one per role
 const uint32 kLevelRoleSession = 3;   // conversations in a role
 const uint32 kLevelView        = 2;   // Board, Activity under Views
+const uint32 kLevelBench       = 2;   // one per bench under Benches
 const uint32 kLevelBucket      = 2;   // date buckets under Unassigned
 const uint32 kLevelLooseSession = 3;  // conversations under a bucket
 
@@ -466,6 +470,21 @@ ProjectTreeView::MouseDown(BPoint where)
 		return;
 	}
 
+	// A bench row: right-click offers a re-check. Nothing else — the view
+	// is read-only by design; claims are taken with bench-claim itself.
+	const bool benchHeading = dynamic_cast<TreeGroupItem*>(item) != nullptr
+		&& std::string(static_cast<BStringItem*>(item)->Text()) == "Benches";
+	if (dynamic_cast<BenchTreeItem*>(item) != nullptr
+	    || (benchHeading && secondary)) {
+		if (secondary) {
+			BPopUpMenu* menu = new BPopUpMenu("benchctx", false, false);
+			menu->AddItem(new BMenuItem("Check benches now",
+				new BMessage(gui::MSG_BENCH_REFRESH)));
+			popup(menu);
+		}
+		return;
+	}
+
 	// Any other heading toggles its branch wherever it is clicked, not
 	// only on the latch. It is never selected. The Team heading also
 	// offers "New role…" on right-click — the only way to create one.
@@ -622,6 +641,15 @@ ProjectTreeView::_Rebuild()
 	AddItem(new ViewTreeItem("Reports", kLevelView, gui::MSG_SHOW_REPORTS,
 	                         ViewTreeItem::kReportsGlyph));
 
+	// Benches: the project's shared test machines, when it lists any
+	// (.claude/benches). After the views — they are about the project's
+	// infrastructure, not its people — and before the orphan pile.
+	if (!fBenches.empty()) {
+		heading("Benches", kLevelBranch);
+		for (const bench::Status& b : fBenches)
+			AddItem(new BenchTreeItem(b, kLevelBench));
+	}
+
 	// Unassigned: no role, or a role whose definition is gone. Shown only
 	// when it has something in it.
 	//
@@ -652,4 +680,139 @@ ProjectTreeView::_Rebuild()
 		}
 		addSession(s, kLevelLooseSession, nullptr);
 	}
+}
+
+
+// ── Benches ──────────────────────────────────────────────────────────
+
+namespace {
+
+// Dot colour per state. Traffic-light where it is a decision (free / taken
+// / broken), neutral where it is only reachability.
+rgb_color BenchColor(bench::State s)
+{
+	switch (s) {
+	case bench::State::Idle:    return make_color(0x3a, 0xa8, 0x4a);
+	case bench::State::InUse:   return make_color(0xe0, 0x8a, 0x1e);
+	case bench::State::Yours:   return make_color(0x2f, 0x7f, 0xd6);
+	case bench::State::Stale:   return make_color(0xd9, 0xc0, 0x2a);
+	case bench::State::Clock:   return make_color(0xd0, 0x3a, 0x30);
+	case bench::State::Online:  return make_color(0x90, 0x90, 0x90);
+	case bench::State::Offline:
+	case bench::State::Unknown: break;
+	}
+	return make_color(0x90, 0x90, 0x90);
+}
+
+}  // namespace
+
+
+BenchTreeItem::BenchTreeItem(const bench::Status& status, uint32 level)
+	:
+	BStringItem(status.name.c_str(), level, false),
+	fStatus(status)
+{
+}
+
+
+void
+BenchTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
+{
+	const rgb_color bg = ui_color(B_LIST_BACKGROUND_COLOR);
+	owner->SetHighColor(bg);
+	owner->SetLowColor(bg);
+	owner->FillRect(frame);
+
+	// The dot sits where a person's face or a view's glyph does, so the
+	// columns line up. Offline and not-yet-checked are hollow: there is
+	// no state to colour, only its absence.
+	const float d = std::floor(frame.Height() * 0.45f);
+	const float cx = frame.left + 2.0f + (frame.Height() - 2.0f) / 2.0f;
+	const float cy = frame.top + frame.Height() / 2.0f;
+	const BRect dot(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2);
+	owner->SetDrawingMode(B_OP_ALPHA);
+	owner->SetHighColor(BenchColor(fStatus.state));
+	const bool hollow = fStatus.state == bench::State::Offline
+	                 || fStatus.state == bench::State::Unknown;
+	if (hollow) {
+		owner->SetPenSize(1.5f);
+		owner->StrokeEllipse(dot);
+		owner->SetPenSize(1.0f);
+	} else {
+		owner->FillEllipse(dot);
+	}
+	owner->SetDrawingMode(B_OP_COPY);
+
+	const float textLeft = frame.left + frame.Height() + 4.0f;
+	const float baseline = BaselineIn(frame, *be_plain_font);
+	owner->SetHighColor(ui_color(B_LIST_ITEM_TEXT_COLOR));
+	owner->MovePenTo(textLeft, baseline);
+	owner->DrawString(fStatus.name.c_str());
+
+	// State and summary after the name, dimmed, truncated to the row.
+	std::string info = bench::StateName(fStatus.state);
+	if (!fStatus.summary.empty())
+		info += " \xE2\x80\x94 " + fStatus.summary;   // —
+	const float x = owner->PenLocation().x + 8.0f;
+	BString text(info.c_str());
+	be_plain_font->TruncateString(&text, B_TRUNCATE_END,
+	                              std::max(0.0f, frame.right - 4.0f - x));
+	owner->SetHighColor(tint_color(ui_color(B_LIST_ITEM_TEXT_COLOR),
+	                               B_LIGHTEN_1_TINT));
+	owner->MovePenTo(x, baseline);
+	owner->DrawString(text.String());
+}
+
+
+ProjectTreeView::~ProjectTreeView()
+{
+	if (fBenchTip != nullptr) fBenchTip->ReleaseReference();
+}
+
+
+void
+ProjectTreeView::SetBenches(const std::vector<bench::Status>& benches)
+{
+	bool sameNames = benches.size() == fBenches.size();
+	for (size_t i = 0; sameNames && i < benches.size(); ++i)
+		sameNames = benches[i].name == fBenches[i].name;
+	fBenches = benches;
+	if (!sameNames) {
+		_Rebuild();
+		return;
+	}
+	// Same benches: repaint their rows only.
+	size_t next = 0;
+	for (int32 i = 0; i < FullListCountItems() && next < fBenches.size(); ++i) {
+		BenchTreeItem* row = dynamic_cast<BenchTreeItem*>(FullListItemAt(i));
+		if (row == nullptr) continue;
+		row->SetStatus(fBenches[next++]);
+		const int32 visible = IndexOf(row);
+		if (visible >= 0) InvalidateItem(visible);
+	}
+}
+
+
+bool
+ProjectTreeView::GetToolTipAt(BPoint point, BToolTip** tip)
+{
+	const int32 index = IndexOf(point);
+	const BenchTreeItem* row = index >= 0
+		? dynamic_cast<const BenchTreeItem*>(ItemAt(index)) : nullptr;
+	if (row == nullptr) return BOutlineListView::GetToolTipAt(point, tip);
+
+	const bench::Status& s = row->Status();
+	std::string text = s.detail.empty() ? std::string(bench::StateName(s.state))
+	                                    : s.detail;
+	if (s.checked != 0) {
+		char when[32];
+		struct tm tm {};
+		localtime_r(&s.checked, &tm);
+		strftime(when, sizeof(when), "%H:%M:%S", &tm);
+		text += std::string("\nchecked ") + when;
+	}
+	if (fBenchTip == nullptr) fBenchTip = new BTextToolTip(text.c_str());
+	else                      fBenchTip->SetText(text.c_str());
+	*tip = fBenchTip;
+	return true;
 }

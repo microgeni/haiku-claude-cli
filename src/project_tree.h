@@ -4,6 +4,8 @@
 #include <map>
 #include <set>
 #include <string>
+
+#include "bench.h"
 #include <vector>
 
 #include <OutlineListView.h>
@@ -12,6 +14,8 @@
 #include "session_store.h"
 
 class BBitmap;
+class BTextToolTip;
+class BToolTip;
 
 // ProjectTreeView — the docked left sidebar of a project window, in the
 // shape of Genio's project tree. One root per window (the window IS the
@@ -147,9 +151,34 @@ private:
 	Glyph  fGlyph;
 };
 
+// One test bench and whether it is free (bench.h): a coloured dot, the
+// name, and a short summary ("In use — Maja Rosén · T139 · 28 min left").
+// The full bench-claim line is the row's tooltip. Read-only: nothing here
+// takes or releases a claim. Never drawn selected, like a view row.
+class BenchTreeItem : public BStringItem {
+public:
+	BenchTreeItem(const bench::Status& status, uint32 level);
+	void SetStatus(const bench::Status& status) { fStatus = status; }
+	const bench::Status& Status() const { return fStatus; }
+	void DrawItem(BView* owner, BRect frame, bool complete) override;
+
+private:
+	bench::Status fStatus;
+};
+
 class ProjectTreeView : public BOutlineListView {
 public:
 	explicit ProjectTreeView(BHandler* target);
+	~ProjectTreeView() override;
+
+	// The project's benches (.claude/benches) and their last-known state.
+	// Updates rows in place when the same benches are listed — a probe
+	// round every minute must not disturb selection or scroll — and
+	// rebuilds only when the list itself changed. Empty = no Benches branch.
+	void SetBenches(const std::vector<bench::Status>& benches);
+
+	// The bench-claim line of a bench row, as its tooltip.
+	bool GetToolTipAt(BPoint point, BToolTip** tip) override;
 
 	// The root label. The window passes the project's leaf name, or empty
 	// when no project is set (the root then reads "No project").
@@ -200,6 +229,8 @@ private:
 	std::vector<session::SessionInfo> fSessions;
 	std::set<std::string>             fOpen;
 	std::string                       fFront;
+	std::vector<bench::Status>        fBenches;
+	BTextToolTip*                     fBenchTip = nullptr;
 };
 
 #endif // HAIKU_CLAUDE_CLI_PROJECT_TREE_H

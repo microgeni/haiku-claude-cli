@@ -124,6 +124,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/build_watch.cpp       \
     $(SRCDIR)/app_identity.cpp      \
+    $(SRCDIR)/bench.cpp             \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
@@ -284,6 +285,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/build_watch.cpp       \
     $(SRCDIR)/app_identity.cpp      \
+    $(SRCDIR)/bench.cpp             \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
@@ -697,6 +699,11 @@ $(UNIT_BUILDDIR)/tools_context_test: tests/unit/tools_context_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
 	    tests/unit/tools_context_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
 
+$(UNIT_BUILDDIR)/bench_test: tests/unit/bench_test.cpp src/bench.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -I$(SRCDIR) -o $@ \
+	    tests/unit/bench_test.cpp src/bench.cpp
+
 # Links the real subagent.cpp the same way (it reaches api:: and tools::).
 $(UNIT_BUILDDIR)/subagent_system_test: tests/unit/subagent_system_test.cpp \
         $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
@@ -705,6 +712,7 @@ $(UNIT_BUILDDIR)/subagent_system_test: tests/unit/subagent_system_test.cpp \
 
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/subagent_system_test \
+             $(UNIT_BUILDDIR)/bench_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \
