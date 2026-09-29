@@ -1564,6 +1564,10 @@ void ChatTabView::RunSkill(const std::string& name)
 {
 	if (fSession->IsBusy()) return;
 
+	// Resolve and expand against this conversation's project — the set
+	// the menu was built from — not the process-wide default.
+	skills::ScopedSkills scope(skills::ForProject(fSession->ProjectDir()));
+
 	// A skill whose body runs shell gets an explicit confirmation here.
 	// Typing /skill-name in the CLI is itself the consent; picking a menu
 	// item is a weaker signal, and the commands are worth seeing first.

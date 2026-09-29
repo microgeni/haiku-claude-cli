@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_SKILLS_H
 #define HAIKU_CLAUDE_CLI_SKILLS_H
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,20 +61,52 @@ struct Skill {
 
 // ── Thread safety ───────────────────────────────────────────────────
 //
-// Every function here may be called from any thread. The loaded set is
+// Every function here may be called from any thread. A loaded set is
 // an immutable snapshot, replaced whole by Load() and by the telemetry
-// and lifecycle mutators, never edited in place — so nothing handed out
+// and lifecycle mutators (which update the skill in every set holding
+// it — the user library is in all of them), never edited in place — so nothing handed out
 // can change or dangle under its reader. That is why All() and Find()
 // return COPIES: a reference into the set would be exactly the bug this
 // replaced, a worker's WriteSkill reloading the vector under another
 // conversation's prompt.
 //
-// Scope is still process-wide: the last Load() wins for every window.
-// Per-project snapshots like agents::Registry are a separate change.
+// ── Which set: per project ──────────────────────────────────────────
+//
+// A loaded set is the user library merged with one project's skills.
+// Sets are cached per project skills directory, and every function below
+// reads the set INSTALLED ON THE CALLING THREAD (ScopedSkills), else the
+// process default — the last Load(). The CLI never installs one, so it
+// sees exactly what it always did. The GUI installs its project's set
+// for each turn and for window-side lookups, so two project windows no
+// longer see whichever of them loaded last. Mirrors agents::Registry.
+struct Snapshot;
+using SnapshotPtr = std::shared_ptr<const Snapshot>;
 
 // (Re)scan the user and project skill directories and publish the
-// result as the new snapshot. Safe to call repeatedly, from any thread.
-void Load(const std::string& userDir, const std::string& projectDir);
+// result: cached for `projectDir` and made the process default. Safe to
+// call repeatedly, from any thread. If this thread has a set installed
+// for the same project, it is moved to the new one too — a turn that
+// writes a skill can use it in the same turn.
+SnapshotPtr Load(const std::string& userDir, const std::string& projectDir);
+
+// The cached set for a project ROOT (its .claude/skills plus the user
+// library), scanning it on first use. Empty root = the user library
+// alone — never "whatever was loaded last".
+SnapshotPtr ForProject(const std::string& projectRoot);
+
+// Install `set` on this thread for a scope, restoring the previous one
+// on exit. Mirrors agents::ScopedRegistry: a worker installs its
+// project's set for the length of a turn.
+class ScopedSkills {
+public:
+	explicit ScopedSkills(SnapshotPtr set);
+	~ScopedSkills();
+	ScopedSkills(const ScopedSkills&)            = delete;
+	ScopedSkills& operator=(const ScopedSkills&) = delete;
+
+private:
+	SnapshotPtr fPrev;
+};
 
 // All loaded skills, sorted by name. A copy of the current snapshot.
 std::vector<Skill> All();

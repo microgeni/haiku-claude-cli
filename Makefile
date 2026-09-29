@@ -456,6 +456,15 @@ DEV_CONFIG_DIR ?= $(HOME)/config/settings/claude-cli-dev
 
 .PHONY: run-dev
 run-dev: $(GUI_BIN) $(BIN)
+	@# B_SINGLE_LAUNCH is per executable file: launching build/Claude while
+	@# one is already running hands our argv to THAT instance and exits —
+	@# and it may be running on the real profile. Refuse rather than
+	@# silently not isolating anything (measured 2026-09-29).
+	@if ps | grep -q "^[^ ]*$(GUI_BIN) \|^[^ ]*$(GUI_BIN)$$"; then \
+	    echo "run-dev: $(GUI_BIN) is already running; a second launch would"; \
+	    echo "         join it, ignoring the dev profile. Quit it first."; \
+	    exit 1; \
+	fi
 	@mkdir -p "$(DEV_CONFIG_DIR)"
 	@if [ ! -f "$(DEV_CONFIG_DIR)/credentials.json" ] && [ -z "$$ANTHROPIC_API_KEY" ]; then \
 	    echo "run-dev: the dev profile has no credentials yet. Once:"; \

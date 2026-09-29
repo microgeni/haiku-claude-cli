@@ -1,7 +1,7 @@
 # Smart reloading: developing against a live GUI
 
 Design note, architect (Signe Löfgren), for Filip Blom.
-Status: design written 2026-09-29 05:54. Items 1–5 of §6 are now done
+Status: design written 2026-09-29 05:54. Items 1–6 of §6 are now done
 (see the "Progress" note under §6); the rest is still design only.
 Verified against `dev` at the time of writing; line references are
 indicative, not load-bearing.
@@ -354,17 +354,28 @@ one". Items 7–9 are what make it feel designed rather than tolerated.
 - 3 — done. `install-gui` installs `.Claude.new`, stamps it, runs
   `mimeset -f`, then `mv` (one `rename()`).
 - 4 — done in 31ee596: `fAgents` is guarded by `fIdentityMutex`.
-- 5 — done, the race half. Skills are an immutable snapshot published
-  under a lock; `Load()` and the telemetry/lifecycle mutators build a
-  new one and swap it in; `All()`/`Find()` return copies. A stress test
-  (`skills_role_test`) that reloads under four reader threads gets
-  ~6000 bad reads per run on the old code and none now. **Not done:**
-  per-project snapshots like `agents::Registry` — the set is still
-  process-wide, last `Load()` wins, and the GUI still loads the
-  cwd-relative `ProjectSkillsDir()`. That is a behaviour change with its
-  own design (what the CLI sees, which window's project a worker uses)
-  and should come with item 6.
-- 6–11 — not started.
+- 5 — done. Skills are immutable snapshots, one per project skills
+  directory (`skills::Load` / `ForProject`), installed per turn with
+  `skills::ScopedSkills` beside `agents::ScopedRegistry`; window-side
+  lookups (Skills menu, pin, run) scope to the window's project. The
+  telemetry/lifecycle mutators update a skill in every set holding it.
+  The CLI never installs a set and sees the last `Load()`, as before.
+  A stress test that reloads under four reader threads gets ~6000 bad
+  reads per run on the old code and none now.
+- 6 — done. `_RearmWatches()` watches the user and project skills roots
+  and, with files, each skill directory — a skill is a directory, so the
+  root alone never sees `SKILL.md` edited in place. Measured with the real
+  `watch::Watcher`: in-place edit, temp+rename save, new skill and
+  deleted skill each produce node-monitor messages. `_RefreshSessionList()`
+  reloads the project's set and rebuilds the menu; a running turn keeps
+  the set it started with. **Not verified end to end in a live GUI**:
+  `hey` got no reply from the test instance, so the menu could not be
+  read back.
+- **run-dev gotcha (measured):** `B_SINGLE_LAUNCH` is per file, so
+  launching `build/Claude` while one is running — possibly on the real
+  profile — hands the argv to it and exits; the dev profile is silently
+  ignored. `make run-dev` now refuses in that case.
+- 7–11 — not started.
 
 ## 7. To be checked on real Haiku, not reasoned about
 

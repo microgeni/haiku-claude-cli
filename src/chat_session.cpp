@@ -428,6 +428,9 @@ ChatSession::_Spawn()
 		// role-scoped skill is written and stored correctly but filters
 		// nothing, and every role sees every other role's procedures.
 		agents::ScopedRegistry agentScope(Agents());
+		// This project's skills, not whichever window loaded last
+		// (skills.h, "Which set").
+		skills::ScopedSkills   skillSet(skills::ForProject(ProjectDir()));
 		skills::ScopedRole     skillScope(Role());
 		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
@@ -474,6 +477,9 @@ ChatSession::_Spawn()
 		// SystemBlock(). Without it they would fall back to the process
 		// default and could see another project's team.
 		agents::ScopedRegistry agentScope(Agents());
+		// This project's skills, not whichever window loaded last
+		// (skills.h, "Which set").
+		skills::ScopedSkills   skillSet(skills::ForProject(ProjectDir()));
 		// Scope the skills index to this person's role, so a Developer's
 		// procedures do not clutter a Designer's prompt. Shared skills (no
 		// role of their own) stay visible to everyone.
@@ -1021,6 +1027,9 @@ ChatSession::_DelegatedTurn(const std::string& from,
 	std::string               systemPrompt;
 	{
 		agents::ScopedRegistry agentScope(Agents());
+		// This project's skills, not whichever window loaded last
+		// (skills.h, "Which set").
+		skills::ScopedSkills   skillSet(skills::ForProject(ProjectDir()));
 		skills::ScopedRole     skillScope(Role());
 		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
@@ -1067,6 +1076,9 @@ ChatSession::_DelegatedTurn(const std::string& from,
 		// role, a Skill invocation) must resolve against THEIR team and
 		// THEIR skills, not the asker's.
 		agents::ScopedRegistry agentScope(Agents());
+		// This project's skills, not whichever window loaded last
+		// (skills.h, "Which set").
+		skills::ScopedSkills   skillSet(skills::ForProject(ProjectDir()));
 		skills::ScopedRole     skillScope(Role());
 		// The asker's cancel flag stays installed on this thread: Stop in
 		// the asker's tab stops the colleague's turn too, which is what a
@@ -1373,7 +1385,9 @@ ChatSession::InstallTeamHooks()
 			// Reload so the skill is usable in this same turn rather than
 			// only after a restart. Scoped to this project's directory
 			// rather than the cwd-relative default: a window's project is
-			// not necessarily the process working directory.
+			// not necessarily the process working directory. Load() moves
+			// this thread's installed set along with it (same project),
+			// and the window's node monitor picks the new file up too.
 			skills::Load(paths::UserSkillsDir(), dir);
 
 			return {std::string("Saved ") + path + ". Scope: "

@@ -7,6 +7,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -26,7 +27,10 @@ namespace skills {
 
 namespace {
 
-// The loaded skills, as an immutable snapshot.
+} // namespace
+
+// A loaded skill set: the user library merged with one project's
+// .claude/skills. Immutable once published.
 //
 // This used to be a plain vector that Load() cleared and refilled in
 // place, while All() and Find() handed out references into it. Other
@@ -37,21 +41,39 @@ namespace {
 // §0(b)). Same fix as agents::Registry: a snapshot is never modified
 // after it is published, only replaced, and readers hold a reference to
 // the one they started with.
-struct State {
+struct Snapshot {
 	std::vector<Skill> skills;
-	// The directories Load() last scanned. Kept so CollectGarbage can
-	// refuse to delete a root: a skill whose dir had somehow become the
-	// root itself would take every other skill with it.
+	// The directories Load() scanned. Kept so CollectGarbage can refuse
+	// to delete a root: a skill whose dir had somehow become the root
+	// itself would take every other skill with it.
 	std::string userRoot;
 	std::string projectRoot;
 };
-using StatePtr = std::shared_ptr<const State>;
 
-// Guards the g_state POINTER only: copying a shared_ptr is not atomic
-// against assigning it (std::atomic<shared_ptr> is C++20). Held for a
-// pointer copy, never across I/O.
+namespace {
+
+using State    = Snapshot;
+using StatePtr = SnapshotPtr;
+
+std::string Key(std::string dir) {
+	while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+	return dir;
+}
+
+// Guards the published pointers only — g_default and g_byDir: copying a
+// shared_ptr is not atomic against assigning it (std::atomic<shared_ptr>
+// is C++20). Held for pointer copies, never across I/O.
 std::mutex g_stateMutex;
-StatePtr   g_state = std::make_shared<const State>();
+// What a thread with nothing installed sees: the last Load(). This is
+// the CLI's whole world, unchanged from before.
+StatePtr   g_default = std::make_shared<const State>();
+// Every loaded set, by project skills directory. A GUI window is one
+// project, so each window — and each turn, which installs its project's
+// set — sees its own project's skills, not whichever window loaded last.
+std::map<std::string, StatePtr> g_byDir;
+
+// The set installed on this thread for a turn (ScopedSkills), if any.
+thread_local StatePtr tl_installed;
 
 // Serialises writers — Load and the telemetry/lifecycle mutators — over
 // their whole read-copy-modify-publish, so two of them cannot each copy
@@ -59,24 +81,54 @@ StatePtr   g_state = std::make_shared<const State>();
 // change. Readers never take it.
 std::mutex g_writeMutex;
 
-StatePtr Snapshot() {
+StatePtr current_set() {
+	if (tl_installed) return tl_installed;
 	std::lock_guard<std::mutex> lock(g_stateMutex);
-	return g_state;
+	return g_default;
 }
 
-void Publish(StatePtr next) {
+// The freshest published copy of the skill living in `dir`, from any
+// set. A thread's installed set can be older than the cache (it is held
+// for a whole turn), so mutators compute from this, not from it, or two
+// uses in one turn would each write uses+1 of the same starting count.
+bool latest_by_dir(const std::string& dir, Skill& out) {
 	std::lock_guard<std::mutex> lock(g_stateMutex);
-	g_state = std::move(next);
+	for (const auto& [key, st] : g_byDir)
+		for (const Skill& s : st->skills)
+			if (s.dir == dir) { out = s; return true; }
+	for (const Skill& s : g_default->skills)
+		if (s.dir == dir) { out = s; return true; }
+	return false;
+}
+
+// Apply per-skill changes to EVERY published set holding that skill —
+// the user library appears in all of them — replacing the entry, or
+// dropping it when the change is nullopt. Sets not holding any of the
+// skills are left as they are. Caller holds g_writeMutex.
+void republish(const std::map<std::string, std::optional<Skill>>& byDir) {
+	auto patch = [&](const StatePtr& st) -> StatePtr {
+		bool touched = false;
+		for (const Skill& s : st->skills)
+			if (byDir.count(s.dir)) { touched = true; break; }
+		if (!touched) return st;
+		auto next = std::make_shared<State>(*st);
+		std::vector<Skill> kept;
+		kept.reserve(next->skills.size());
+		for (Skill& s : next->skills) {
+			const auto it = byDir.find(s.dir);
+			if (it == byDir.end())  kept.push_back(std::move(s));
+			else if (it->second)    kept.push_back(*it->second);
+		}
+		next->skills = std::move(kept);
+		return next;
+	};
+	std::lock_guard<std::mutex> lock(g_stateMutex);
+	g_default = patch(g_default);
+	for (auto& [key, st] : g_byDir) st = patch(st);
 }
 
 const Skill* find_in(const State& st, const std::string& name) {
 	for (const auto& s : st.skills)
-		if (s.name == name) return &s;
-	return nullptr;
-}
-
-Skill* find_in(State& st, const std::string& name) {
-	for (auto& s : st.skills)
 		if (s.name == name) return &s;
 	return nullptr;
 }
@@ -409,25 +461,63 @@ void scan_dir(const std::string& root, std::vector<Skill>& out) {
 
 } // namespace
 
-void Load(const std::string& userDir, const std::string& projectDir) {
+SnapshotPtr Load(const std::string& userDir, const std::string& projectDir) {
 	// Built off to the side and published whole: a reader sees the old
 	// set or the new one, never a half-scanned one.
 	auto next = std::make_shared<State>();
-	next->userRoot    = userDir;
-	next->projectRoot = projectDir;
+	next->userRoot    = Key(userDir);
+	next->projectRoot = Key(projectDir);
 	std::lock_guard<std::mutex> writer(g_writeMutex);
 	// User first, project second so project entries override.
 	scan_dir(userDir, next->skills);
 	scan_dir(projectDir, next->skills);
 	std::sort(next->skills.begin(), next->skills.end(),
 		[](const Skill& a, const Skill& b) { return a.name < b.name; });
-	Publish(std::move(next));
+	StatePtr published = std::move(next);
+	{
+		std::lock_guard<std::mutex> lock(g_stateMutex);
+		g_default = published;
+		g_byDir[published->projectRoot] = published;
+	}
+	// A turn that reloads its OWN project (WriteSkill) must see the result
+	// for the rest of the turn — "usable now" is the promise that tool
+	// makes. Only this thread's view moves; ScopedSkills restores the
+	// previous one when the turn ends.
+	if (tl_installed && tl_installed->projectRoot == published->projectRoot)
+		tl_installed = published;
+	return published;
 }
 
-std::vector<Skill> All() { return Snapshot()->skills; }
+SnapshotPtr ForProject(const std::string& projectRoot) {
+	// No project = the user library alone (cached under the empty key).
+	// Not the process default: that is whatever was loaded last, which is
+	// exactly the cross-window leak this function exists to prevent.
+	const std::string dir = SkillsDirFor(projectRoot);
+	{
+		std::lock_guard<std::mutex> lock(g_stateMutex);
+		const auto it = g_byDir.find(dir);
+		if (it != g_byDir.end()) return it->second;
+	}
+	// First sight of this project: scan it. Note Load() also makes it the
+	// process default, as any Load() does.
+	return Load(paths::UserSkillsDir(), dir);
+}
+
+ScopedSkills::ScopedSkills(SnapshotPtr set)
+	: fPrev(tl_installed)
+{
+	tl_installed = std::move(set);
+}
+
+ScopedSkills::~ScopedSkills()
+{
+	tl_installed = std::move(fPrev);
+}
+
+std::vector<Skill> All() { return current_set()->skills; }
 
 std::vector<std::string> Names() {
-	const StatePtr st = Snapshot();
+	const StatePtr st = current_set();
 	std::vector<std::string> out;
 	out.reserve(st->skills.size());
 	for (const auto& s : st->skills) out.push_back(s.name);
@@ -435,13 +525,13 @@ std::vector<std::string> Names() {
 }
 
 std::optional<Skill> Find(const std::string& name) {
-	const StatePtr st = Snapshot();
+	const StatePtr st = current_set();
 	if (const Skill* s = find_in(*st, name)) return *s;
 	return std::nullopt;
 }
 
 bool BodyRunsShell(const std::string& name) {
-	const StatePtr st = Snapshot();
+	const StatePtr st = current_set();
 	const Skill* s = find_in(*st, name);
 	return s != nullptr && body_runs_shell(s->body);
 }
@@ -492,7 +582,7 @@ bool InScopeForRole(const Skill& skill, const std::string& role) {
 std::string SystemBlock() {
 	std::string block;
 	bool anyRunsShell = false;
-	const StatePtr st = Snapshot();   // one consistent set for the whole block
+	const StatePtr st = current_set();   // one consistent set for the whole block
 	for (const auto& s : st->skills) {
 		if (s.disableModelInvocation) continue;
 		if (s.description.empty()) continue;
@@ -579,9 +669,18 @@ void RecordUse(const std::string& name) {
 	// Copy, change, publish — never touch the live snapshot, which other
 	// threads may be reading.
 	std::lock_guard<std::mutex> writer(g_writeMutex);
-	auto next = std::make_shared<State>(*Snapshot());
-	Skill* target = find_in(*next, name);
-	if (!target) return;
+	// The name is resolved in this thread's set (the project the caller
+	// is working in); the counts come from the freshest copy anywhere.
+	std::string dir;
+	{
+		const StatePtr st = current_set();
+		const Skill* found = find_in(*st, name);
+		if (!found) return;
+		dir = found->dir;
+	}
+	Skill updated;
+	if (!latest_by_dir(dir, updated)) return;
+	Skill* target = &updated;
 
 	BNode node(skill_file(*target).c_str());
 	if (node.InitCheck() != B_OK) return;
@@ -604,7 +703,7 @@ void RecordUse(const std::string& name) {
 			kStateActive, std::strlen(kStateActive) + 1);
 		target->state = kStateActive;
 	}
-	Publish(std::move(next));
+	republish({ { dir, updated } });
 #else
 	(void)name;
 #endif
@@ -622,8 +721,11 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
 	int changed = 0;
 
 	std::lock_guard<std::mutex> writer(g_writeMutex);
-	auto next = std::make_shared<State>(*Snapshot());
-	for (auto& s : next->skills) {
+	std::map<std::string, std::optional<Skill>> updates;
+	const StatePtr st = current_set();
+	for (const Skill& inSet : st->skills) {
+		Skill s;
+		if (!latest_by_dir(inSet.dir, s)) s = inSet;
 		// Pinned skills opt out of all automatic transitions.
 		if (s.pinned) continue;
 
@@ -649,9 +751,10 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
 
 		write_state_attr(s, want);
 		s.state = want;
+		updates[s.dir] = s;
 		++changed;
 	}
-	if (changed > 0) Publish(std::move(next));
+	if (changed > 0) republish(updates);
 	return changed;
 #else
 	(void)staleAfterDays; (void)archiveAfterDays; (void)garbageAfterDays;
@@ -672,7 +775,8 @@ std::vector<std::string> CollectGarbage() {
 	std::vector<std::string> removed;
 #ifdef __HAIKU__
 	std::lock_guard<std::mutex> writer(g_writeMutex);
-	const StatePtr current = Snapshot();
+	const StatePtr current = current_set();
+	std::map<std::string, std::optional<Skill>> removedDirs;
 	for (const auto& s : current->skills) {
 		if (s.state != kStateGarbage) continue;
 		if (s.pinned) continue;
@@ -684,22 +788,15 @@ std::vector<std::string> CollectGarbage() {
 		if (s.dir.empty() || s.name.empty()) continue;
 		if (s.dir == current->userRoot || s.dir == current->projectRoot) continue;
 
-		if (remove_directory_tree(s.dir)) removed.push_back(s.name);
+		if (remove_directory_tree(s.dir)) {
+			removed.push_back(s.name);
+			removedDirs[s.dir] = std::nullopt;   // gone from every set
+		}
 	}
 
 	// Anything removed is gone from disk, so the in-memory registry now
 	// lies. Drop the entries rather than making every caller re-Load().
-	if (!removed.empty()) {
-		auto next = std::make_shared<State>(*current);
-		next->skills.erase(
-			std::remove_if(next->skills.begin(), next->skills.end(),
-				[&removed](const Skill& s) {
-					return std::find(removed.begin(), removed.end(), s.name)
-					    != removed.end();
-				}),
-			next->skills.end());
-		Publish(std::move(next));
-	}
+	if (!removedDirs.empty()) republish(removedDirs);
 #endif
 	return removed;
 }
@@ -707,9 +804,11 @@ std::vector<std::string> CollectGarbage() {
 bool SetPinned(const std::string& name, bool pinned) {
 #ifdef __HAIKU__
 	std::lock_guard<std::mutex> writer(g_writeMutex);
-	auto next = std::make_shared<State>(*Snapshot());
-	for (auto& s : next->skills) {
-		if (s.name != name) continue;
+	const StatePtr st = current_set();
+	for (const Skill& inSet : st->skills) {
+		if (inSet.name != name) continue;
+		Skill s;
+		if (!latest_by_dir(inSet.dir, s)) s = inSet;
 		BNode node(skill_file(s).c_str());
 		if (node.InitCheck() != B_OK) return false;
 		node.WriteAttr(kAttrPinned, B_BOOL_TYPE, 0, &pinned, sizeof(pinned));
@@ -721,7 +820,7 @@ bool SetPinned(const std::string& name, bool pinned) {
 			write_state_attr(s, kStateActive);
 			s.state = kStateActive;
 		}
-		Publish(std::move(next));
+		republish({ { s.dir, s } });
 		return true;
 	}
 	return false;

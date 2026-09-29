@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <dirent.h>
 #include <algorithm>
 #include <set>
 #include <thread>
@@ -41,6 +42,7 @@
 #include "project_tree.h"
 #include "role_dialog.h"
 #include "session_store.h"
+#include "skills.h"
 #include "team.h"
 
 // ---------------------------------------------------------------------------
@@ -622,6 +624,15 @@ void ChatWindow::_RefreshSessionList()
 	// the same snapshot to its worker thread.
 	fAgents = agents::Load(paths::UserAgentsDir(),
 	                       paths::ProjectAgentsDir(fProjectDir));
+
+	// Skills too, for the same reason and by the same route: an edited or
+	// new SKILL.md reaches this refresh through the node monitor
+	// (_RearmWatches), and the project's cached set is replaced. Open
+	// conversations pick it up on their next turn — a running turn keeps
+	// the set it started with (skills::ScopedSkills), so no reply obeys
+	// two versions of one procedure.
+	skills::Load(paths::UserSkillsDir(), skills::SkillsDirFor(fProjectDir));
+	_RefreshSkillMenu(false);
 	// Push the fresh snapshot onto every tab, so an edited or deleted role
 	// takes effect in conversations already open rather than only in ones
 	// started afterwards.
@@ -1224,6 +1235,28 @@ void ChatWindow::_RearmWatches()
 		// is on the team must show in the tree like any other change.
 		const std::string teamFile = team::Path(fProjectDir);
 		withFiles.push_back(teamFile.substr(0, teamFile.rfind('/')));
+	}
+
+	// Skills. A skill is a DIRECTORY holding SKILL.md, so watching the
+	// skills root alone would see skills appear and vanish but never one
+	// edited in place — its file is a level down. Each skill directory is
+	// therefore watched with its files too. Skills number in the tens.
+	std::vector<std::string> skillRoots = { paths::UserSkillsDir() };
+	if (!fProjectDir.empty())
+		skillRoots.push_back(skills::SkillsDirFor(fProjectDir));
+	for (const std::string& root : skillRoots) {
+		withFiles.push_back(root);
+		if (DIR* d = opendir(root.c_str())) {
+			while (const dirent* e = readdir(d)) {
+				const std::string name = e->d_name;
+				if (name == "." || name == ".." || name[0] == '.') continue;
+				const std::string sub = root + "/" + name;
+				struct stat st;
+				if (stat(sub.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
+					withFiles.push_back(sub);
+			}
+			closedir(d);
+		}
 	}
 
 	fWatcher->Watch(dirsOnly, withFiles);

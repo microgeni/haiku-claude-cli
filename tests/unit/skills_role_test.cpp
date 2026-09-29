@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
+#include "paths.h"
 #include "skills.h"
 
 namespace {
@@ -329,3 +330,109 @@ TEST_CASE("reloading while other threads read the set is safe")
 	for (std::thread& th : readers) th.join();
 	CHECK(bad.load() == 0);
 }
+
+namespace {
+
+// A throwaway profile and two projects. ForProject() takes the user
+// library from ConfigDir()/skills, so the profile is what keeps these
+// tests off the real one.
+struct TwoProjects {
+	std::string base, profile, projA, projB;
+
+	TwoProjects()
+	{
+		char tmpl[] = "/tmp/claude-skillproj-XXXXXX";
+		const char* made = mkdtemp(tmpl);
+		base    = made ? made : "";
+		profile = base + "/profile";
+		projA   = base + "/a";
+		projB   = base + "/b";
+		setenv("CLAUDE_CONFIG_DIR", profile.c_str(), 1);
+		Write(profile + "/skills", "shared-lib", "From the user library");
+		Write(projA + "/.claude/skills", "only-a", "Project A's own");
+		Write(projB + "/.claude/skills", "only-b", "Project B's own");
+	}
+
+	~TwoProjects()
+	{
+		unsetenv("CLAUDE_CONFIG_DIR");
+		if (!base.empty())
+			std::system(("rm -rf '" + base + "' 2>/dev/null").c_str());
+	}
+
+	static void Write(const std::string& root, const std::string& name,
+	                  const std::string& description)
+	{
+		std::system(("mkdir -p '" + root + "/" + name + "'").c_str());
+		std::ofstream f(root + "/" + name + "/SKILL.md");
+		f << "---\nname: " << name << "\ndescription: " << description
+		  << "\n---\n\nDo it.\n";
+	}
+};
+
+bool Has(const std::string& name) { return Find(name).has_value(); }
+
+} // namespace
+
+
+TEST_CASE("each project sees its own skills plus the user library")
+{
+	TwoProjects p;
+	const skills::SnapshotPtr a = skills::ForProject(p.projA);
+	const skills::SnapshotPtr b = skills::ForProject(p.projB);
+
+	{
+		skills::ScopedSkills in(a);
+		CHECK(Has("only-a"));
+		CHECK_FALSE(Has("only-b"));
+		CHECK(Has("shared-lib"));
+		CHECK(skills::SystemBlock().find("only-a") != std::string::npos);
+	}
+	{
+		skills::ScopedSkills in(b);
+		CHECK(Has("only-b"));
+		CHECK_FALSE(Has("only-a"));
+		CHECK(Has("shared-lib"));
+	}
+	// B was loaded last, so it is the default for threads with nothing
+	// installed — but installing A still means A, which is the bug fixed:
+	// the last window to load no longer decides for every window.
+	CHECK(Has("only-b"));
+	// Cached: asking again does not rescan into a different object.
+	CHECK(skills::ForProject(p.projA) == a);
+}
+
+TEST_CASE("a reload of the installed project is visible in the same turn")
+{
+	TwoProjects p;
+	skills::ScopedSkills turn(skills::ForProject(p.projA));
+	CHECK_FALSE(Has("brand-new"));
+
+	// What WriteSkill does mid-turn: save, then reload the project.
+	TwoProjects::Write(p.projA + "/.claude/skills", "brand-new", "Just written");
+	skills::Load(paths::UserSkillsDir(), skills::SkillsDirFor(p.projA));
+	CHECK(Has("brand-new"));
+
+	// Reloading ANOTHER project does not move this turn's view.
+	skills::Load(paths::UserSkillsDir(), skills::SkillsDirFor(p.projB));
+	CHECK(Has("brand-new"));
+	CHECK_FALSE(Has("only-b"));
+}
+
+#ifdef __HAIKU__
+TEST_CASE("pinning a user-library skill shows in every project's set")
+{
+	TwoProjects p;
+	const skills::SnapshotPtr a = skills::ForProject(p.projA);
+	skills::ForProject(p.projB);
+	{
+		skills::ScopedSkills in(a);
+		REQUIRE(skills::SetPinned("shared-lib", true));
+	}
+	// Read through fresh lookups: B was cached before the pin.
+	skills::ScopedSkills in(skills::ForProject(p.projB));
+	const std::optional<skills::Skill> s = Find("shared-lib");
+	REQUIRE(s.has_value());
+	CHECK(s->pinned);
+}
+#endif

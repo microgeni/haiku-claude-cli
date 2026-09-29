@@ -2470,6 +2470,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		bool pinned = true;
 		if (msg->FindString("skill", &name) != B_OK || name == nullptr) break;
 		msg->FindBool("pinned", &pinned);
+		// Resolve the name in this window's project, as the menu did.
+		skills::ScopedSkills scope(skills::ForProject(fProjectDir));
 		if (skills::SetPinned(name, pinned) && _Tab() != nullptr) {
 			_Tab()->AppendNotice(std::string(name)
 				+ (pinned ? " pinned \xE2\x80\x94 it will not be collected\n"
@@ -2633,8 +2635,13 @@ void ChatWindow::_RefreshSkillMenu(bool reload)
 	// new one written, the collector having run). A tab switch only
 	// changes which role is looking, so it rebuilds from what is already
 	// loaded rather than scanning on every MSG_TAB_STATE.
-	if (reload)
-		skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
+	//
+	// This window's project, never the process-wide default: that is
+	// whichever window loaded last. With no project, the user library.
+	const skills::SnapshotPtr set = reload
+		? skills::Load(paths::UserSkillsDir(), skills::SkillsDirFor(fProjectDir))
+		: skills::ForProject(fProjectDir);
+	skills::ScopedSkills scope(set);
 	const auto& all = skills::All();
 
 	if (all.empty()) {
@@ -2981,7 +2988,6 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 	// written skill appear without a restart — gating this on `learn` was
 	// correct only while /learn was the sole way one could appear.
 	(void)learn;
-	_RefreshSkillMenu();
 
 	// Keep the project tree current: the title or turn count may have
 	// changed, or this may be a brand-new session file that should now
