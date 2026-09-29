@@ -21,6 +21,7 @@
 #ifndef TEAM_H
 #define TEAM_H
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,22 @@ std::string SessionPath(const Member& m);
 // The member whose session is `sessionPath`, or nullptr.
 const Member* FindBySession(const std::vector<Member>& members,
                             const std::string& sessionPath);
+
+// Everyone `who` could mean, best match first: people whose NAME matches,
+// then people whose role id matches, then people whose role title
+// (`titleOf(role)`) matches. Case-insensitive, whitespace-trimmed; each
+// member appears at most once. Returns indices into `members`. A name
+// always beats a role, so a person called "Developer" is not shadowed by
+// the developer role, and "ask the developer" yields every developer so
+// the caller can pick one who is free.
+std::vector<size_t> Match(const std::vector<Member>& members,
+                          const std::string& who,
+                          const std::function<std::string(const std::string&)>&
+                              titleOf);
+
+// Remove the member whose session is `sessionPath`, keeping every other
+// line byte for byte. False if no such member or on I/O error.
+bool Remove(const std::string& projectDir, const std::string& sessionPath);
 
 // Append a line. Creates .claude/ and the file if needed. False on I/O error
 // or empty projectDir.

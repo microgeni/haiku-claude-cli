@@ -15,6 +15,7 @@
 
 #include "gui_messages.h"
 #include "gui_scale.h"
+#include "paths.h"
 
 using gui::ScalePx;
 
@@ -216,8 +217,13 @@ RoleDialog::_BuildLayout(const agents::Agent* existing,
 		"My library  (follows me between projects)", nullptr);
 	// An existing role stays where it is; a new one defaults to the
 	// project when there is one, else the library.
+	// Compared against the directory the loader scans, not the raw project
+	// root: a root spelled with a trailing slash would otherwise not be a
+	// prefix of the role's path, and the role would be saved to the library.
+	const std::string projectAgents = paths::ProjectAgentsDir(fProjectDir);
 	const bool inProject = existing
-		? (!fProjectDir.empty() && existing->path.rfind(fProjectDir, 0) == 0)
+		? (!fProjectDir.empty()
+		   && existing->path.rfind(projectAgents + "/", 0) == 0)
 		: !fProjectDir.empty();
 	(inProject ? fInProject : fInLibrary)->SetValue(B_CONTROL_ON);
 	if (existing != nullptr) {
@@ -317,8 +323,10 @@ RoleDialog::_Save()
 	out.AddString("model",       Marked(fModelMenu, kInheritLabel).c_str());
 	out.AddString("tools",       fTools->Text());
 	out.AddString("prompt",      prompt.c_str());
+	// The same spelling the loader scans, so the saved file is recognised
+	// as the one that was opened rather than as a second copy of it.
 	out.AddString("dir", (fInProject->Value() == B_CONTROL_ON
-		? fProjectDir + "/.claude/agents" : fUserDir).c_str());
+		? paths::ProjectAgentsDir(fProjectDir) : fUserDir).c_str());
 	out.AddString("original_path", fOriginalPath.c_str());
 	if (fTarget != nullptr) fTarget->PostMessage(&out);
 	PostMessage(B_QUIT_REQUESTED);

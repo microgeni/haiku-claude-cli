@@ -677,7 +677,18 @@ ClaudeTabView::_CloseTab(GTab* tab)
 	// would then free the ChatSession under a live RunDelegatedTurn() call
 	// executing on another thread. Refusing is the only safe answer here —
 	// the turn is short, and the tab closes fine a moment later.
-	if (view != nullptr && view->IsDelegated()) {
+	//
+	// Retire() makes that check atomic with the claim a worker takes: a
+	// plain IsDelegated() test could pass and then lose the race to an Ask
+	// claiming the session a microsecond later.
+	if (CountTabs() <= 1) {
+		// The window's QuitRequested retires every tab, this one included.
+		if (Window() != nullptr)
+			Window()->PostMessage(B_QUIT_REQUESTED);
+		return;
+	}
+	if (view != nullptr && view->Session() != nullptr
+	    && !view->Session()->Retire()) {
 		BAlert* busy = new BAlert("Close Tab",
 		    "A colleague is using this conversation to answer a request.\n\n"
 		    "The tab cannot be closed until they finish.",
@@ -687,11 +698,6 @@ ClaudeTabView::_CloseTab(GTab* tab)
 		return;
 	}
 
-	if (CountTabs() <= 1) {
-		if (Window() != nullptr)
-			Window()->PostMessage(B_QUIT_REQUESTED);
-		return;
-	}
 	if (view != nullptr)
 		view->Shutdown();
 	DestroyTabAndView(tab);
@@ -2477,6 +2483,28 @@ bool ChatWindow::sAppQuitting = false;
 
 bool ChatWindow::QuitRequested()
 {
+	// Every tab's session is about to be destroyed. Retire them all first,
+	// all-or-nothing: a colleague's Ask running a turn in any one of them
+	// holds a pointer to it on another thread, and freeing it would crash
+	// that thread. Refuse the whole close instead; it succeeds a moment
+	// later, once they finish. Asynchronous alert: during an app quit this
+	// runs on the application thread with this window locked.
+	if (fTabView != nullptr) {
+		std::vector<ChatSession*> sessions;
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i)
+			if (ChatTabView* tab = fTabView->TabAt(i))
+				sessions.push_back(tab->Session());
+		if (!ChatSession::RetireAll(sessions)) {
+			BAlert* busy = new BAlert("Close Window",
+			    "A colleague is using a conversation in this window to "
+			    "answer a request.\n\nThe window cannot be closed until "
+			    "they finish.", "OK", nullptr, nullptr,
+			    B_WIDTH_AS_USUAL, B_INFO_ALERT);
+			busy->Go(nullptr);
+			return false;
+		}
+	}
+
 	// Persist the layout before tearing down, dropping THIS window from
 	// it: closing one window of several should remove it from what comes
 	// back. When the whole application is quitting that is wrong — every

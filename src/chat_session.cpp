@@ -33,7 +33,7 @@
 
 namespace {
 
-// Every live session, for the Ask tool (see ChatSession::AllLive).
+// Every live session, for Ask and the board (see ChatSession::ClaimLive).
 std::mutex                g_liveMutex;
 std::vector<ChatSession*> g_live;
 
@@ -171,8 +171,8 @@ ChatSession::Settings() const
 	s.systemPrompt = fSystemPrompt;
 	s.workingDir   = fWorkingDir;
 	s.projectDir   = fProjectDir;
-	s.role         = fRole;
-	s.person       = fPerson;
+	s.role         = Role();
+	s.person       = Person();
 	s.maxTokens    = fMaxTokens;
 	return s;
 }
@@ -187,8 +187,11 @@ ChatSession::ApplySettings(const session::SessionSettings& s)
 	// Role is applied unconditionally: an empty saved role means the
 	// conversation is unassigned, which must not be masked by whatever
 	// role the tab happened to inherit before the file was loaded.
-	fRole   = s.role;
-	fPerson = s.person;
+	{
+		std::lock_guard<std::mutex> lock(fIdentityMutex);
+		fRole   = s.role;
+		fPerson = s.person;
+	}
 	if (s.maxTokens > 0)         fMaxTokens    = s.maxTokens;
 }
 
@@ -199,7 +202,8 @@ ChatSession::Label() const
 	// A person is labelled by who they are, not what was last discussed:
 	// the tab strip is narrow and the name is what tells two developers
 	// apart. The topic still shows in the tree row beside the name.
-	if (!fPerson.empty()) return fPerson;
+	const std::string person = Person();
+	if (!person.empty()) return person;
 	if (!fConvTopic.empty()) return fConvTopic;
 	return "GUI session " + std::to_string(fRegistrySessionId);
 }
@@ -230,7 +234,7 @@ ChatSession::Reset()
 	}
 	fWorkerMessages = nlohmann::json::array();
 	fConvTopic.clear();
-	fSessionPath.clear();
+	SetSessionPath(std::string());
 	fPendingImages.clear();
 	fPendingUserText.clear();
 	fPendingAssistantText.clear();
@@ -377,6 +381,31 @@ ChatSession::StartLearn(const std::string& request)
 void
 ChatSession::_Spawn()
 {
+	// Reserve the session for this worker under the live-list lock, the
+	// same one Claim() takes. The tab checked IsBusy() before calling in,
+	// but a colleague's Ask on another thread can claim the session in
+	// between; two turns in one session would share (and free) one sink.
+	// If that happened, refuse this turn cleanly: nothing was sent, so
+	// nothing is recorded, and MSG_WORKER_DONE returns the tab to idle.
+	{
+		std::lock_guard<std::mutex> lock(g_liveMutex);
+		if (!fDelegated.load())
+			fWorkerRunning.store(true);
+	}
+	if (!fWorkerRunning.load()) {
+		fPendingUserText.clear();
+		fPendingAssistantText.clear();
+		fWorkerMessages = nlohmann::json::array();
+		fCompactPending = false;
+		fLearnPending   = false;
+		const BMessenger target = Target();
+		gui::GuiSink notice(target);
+		notice.OnError("A colleague is using this conversation right now, so "
+		               "this was not sent. Try again when they finish.");
+		target.SendMessage(gui::MSG_WORKER_DONE);
+		return;
+	}
+
 	const config::Auth auth         = fAuth;
 	const std::string  model        = fModel;
 	const int          maxTokens    = fMaxTokens;
@@ -399,7 +428,7 @@ ChatSession::_Spawn()
 		// role-scoped skill is written and stored correctly but filters
 		// nothing, and every role sees every other role's procedures.
 		agents::ScopedRegistry agentScope(Agents());
-		skills::ScopedRole     skillScope(fRole);
+		skills::ScopedRole     skillScope(Role());
 		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
 	const BMessenger   target       = Target();
@@ -448,7 +477,7 @@ ChatSession::_Spawn()
 		// Scope the skills index to this person's role, so a Developer's
 		// procedures do not clutter a Designer's prompt. Shared skills (no
 		// role of their own) stay visible to everyone.
-		skills::ScopedRole skillScope(fRole);
+		skills::ScopedRole skillScope(Role());
 		// Plan mode gates which tools are even advertised to the model, so
 		// it must be this session's value on the worker too.
 		api::ScopedPlanMode planScope(planMode);
@@ -636,19 +665,20 @@ ChatSession::Save()
 	// An empty conversation is not worth a file — except a person, who
 	// exists from the moment they are created: they must appear in the
 	// tree and be restored on relaunch before their first turn.
-	if (fMessages.empty() && fPerson.empty()) return;
+	const std::string person = Person();
+	if (fMessages.empty() && person.empty()) return;
 	const std::string saved = session::Save(
-		fSessionPath,
+		SessionPath(),
 		// A person with nothing discussed yet is filed under their name,
 		// which also seeds a readable filename slug.
-		fConvTopic.empty() ? (fPerson.empty() ? "Untitled" : fPerson)
+		fConvTopic.empty() ? (person.empty() ? "Untitled" : person)
 		                   : fConvTopic,
 		fModel,
 		fTurnCount,
 		fMessages,
 		Settings());
 	if (!saved.empty())
-		fSessionPath = saved;
+		SetSessionPath(saved);
 }
 
 
@@ -675,8 +705,68 @@ ChatSession::Load(const std::string& path)
 	if (session::LoadSettings(path, settings))
 		ApplySettings(settings);
 
-	fSessionPath = path;
+	SetSessionPath(path);
 	return true;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────
+// Identity — read cross-thread, so copied out under fIdentityMutex
+// ─────────────────────────────────────────────────────────────────────────
+
+std::string
+ChatSession::Role() const
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	return fRole;
+}
+
+
+void
+ChatSession::SetRole(const std::string& r)
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	fRole = r;
+}
+
+
+std::string
+ChatSession::Person() const
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	return fPerson;
+}
+
+
+void
+ChatSession::SetPerson(const std::string& p)
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	fPerson = p;
+}
+
+
+std::string
+ChatSession::SessionPath() const
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	return fSessionPath;
+}
+
+
+void
+ChatSession::SetSessionPath(const std::string& p)
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	fSessionPath = p;
+}
+
+
+void
+ChatSession::SetAgents(agents::RegistryPtr r)
+{
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
+	fAgents = std::move(r);
 }
 
 
@@ -747,18 +837,21 @@ ChatSession::_RoleSystemPrompt() const
 	// longer resolves (definition deleted) degrades to the plain prompt
 	// rather than failing the turn.
 	std::string out;
-	if (!fPerson.empty()) {
-		out = "Your name is " + fPerson + ".";
-		std::string job = fRole;
-		if (const agents::Agent* a = fRole.empty() ? nullptr : Agents()->Find(fRole))
+	const std::string person = Person();
+	const std::string role   = Role();
+	const agents::RegistryPtr registry = Agents();
+	if (!person.empty()) {
+		out = "Your name is " + person + ".";
+		std::string job = role;
+		if (const agents::Agent* a = role.empty() ? nullptr : registry->Find(role))
 			if (!a->title.empty()) job = a->title;
 		if (!job.empty())
 			out += " You are the " + job + " on this project's team.";
 		out += " Colleagues and the user address you by name; answer as "
 		       "yourself, not as an assistant.";
 	}
-	if (!fRole.empty()) {
-		if (const agents::Agent* agent = Agents()->Find(fRole))
+	if (!role.empty()) {
+		if (const agents::Agent* agent = registry->Find(role))
 			if (!agent->prompt.empty())
 				out += (out.empty() ? "" : "\n\n") + agent->prompt;
 	}
@@ -774,6 +867,7 @@ ChatSession::_RoleSystemPrompt() const
 agents::RegistryPtr
 ChatSession::Agents() const
 {
+	std::lock_guard<std::mutex> lock(fIdentityMutex);
 	if (!fAgents)
 		fAgents = agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
 	return fAgents;
@@ -783,8 +877,10 @@ ChatSession::Agents() const
 std::vector<std::string>
 ChatSession::_AllowedTools() const
 {
-	if (fRole.empty()) return {};
-	const agents::Agent* agent = Agents()->Find(fRole);
+	const std::string role = Role();
+	if (role.empty()) return {};
+	const agents::RegistryPtr registry = Agents();   // keeps `agent` alive
+	const agents::Agent* agent = registry->Find(role);
 	return agent != nullptr ? agents::ToolAllowList(*agent)
 	                        : std::vector<std::string>{};
 }
@@ -794,11 +890,61 @@ ChatSession::_AllowedTools() const
 // Team: delegated turns and the Ask tool
 // ─────────────────────────────────────────────────────────────────────────
 
-std::vector<ChatSession*>
-ChatSession::AllLive()
+bool
+ChatSession::Claim()
 {
 	std::lock_guard<std::mutex> lock(g_liveMutex);
-	return g_live;
+	if (fRetired || fWorkerRunning.load()) return false;
+	bool expected = false;
+	return fDelegated.compare_exchange_strong(expected, true);
+}
+
+
+// Find and claim in ONE critical section. Returning an unclaimed pointer
+// and claiming it afterwards is the bug this replaces: between the two,
+// the owning window could close the tab and free the session.
+ChatSession*
+ChatSession::ClaimLive(const std::string& sessionPath, bool* busy)
+{
+	if (busy != nullptr) *busy = false;
+	if (sessionPath.empty()) return nullptr;
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	for (ChatSession* s : g_live) {
+		if (s->fRetired || s->SessionPath() != sessionPath) continue;
+		bool expected = false;
+		if (!s->fWorkerRunning.load()
+		    && s->fDelegated.compare_exchange_strong(expected, true))
+			return s;
+		if (busy != nullptr) *busy = true;
+		return nullptr;
+	}
+	return nullptr;
+}
+
+
+bool
+ChatSession::Retire()
+{
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	if (fDelegated.load()) return false;
+	fRetired = true;
+	g_live.erase(std::remove(g_live.begin(), g_live.end(), this), g_live.end());
+	return true;
+}
+
+
+bool
+ChatSession::RetireAll(const std::vector<ChatSession*>& sessions)
+{
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	for (const ChatSession* s : sessions)
+		if (s != nullptr && s->fDelegated.load()) return false;
+	for (ChatSession* s : sessions) {
+		if (s == nullptr) continue;
+		s->fRetired = true;
+		g_live.erase(std::remove(g_live.begin(), g_live.end(), s), g_live.end());
+	}
+	return true;
 }
 
 
@@ -809,36 +955,6 @@ ChatSession::CurrentOnThread()
 }
 
 
-// Match by person name first, then by role — "ask the architect" reaches
-// whoever holds that role (the first one, if several). Case-insensitive,
-// because the model will write "anna lindqvist" as readily as not.
-ChatSession*
-ChatSession::FindByPersonOrRole(const std::string& who)
-{
-	auto lower = [](std::string s) {
-		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-		return s;
-	};
-	const std::string want = lower(who);
-	const std::vector<ChatSession*> live = AllLive();
-	for (ChatSession* s : live)
-		if (!s->Person().empty() && lower(s->Person()) == want) return s;
-	for (ChatSession* s : live)
-		if (!s->Person().empty() && !s->Role().empty() && lower(s->Role()) == want)
-			return s;
-	// A role's title ("Developer") is what the tree shows, so accept it too.
-	for (ChatSession* s : live) {
-		if (s->Person().empty() || s->Role().empty()) continue;
-		// That session's own registry: the title being matched belongs to
-		// the colleague's project, which is the same one in practice but
-		// should not depend on whose turn happens to be installed here.
-		if (const agents::Agent* a = s->Agents()->Find(s->Role()))
-			if (!a->title.empty() && lower(a->title) == want) return s;
-	}
-	return nullptr;
-}
-
-
 bool
 ChatSession::RunDelegatedTurn(const std::string& from,
                               const std::string& request,
@@ -846,12 +962,46 @@ ChatSession::RunDelegatedTurn(const std::string& from,
                               const std::string& progressPath,
                               BMessenger progressTarget)
 {
+	// The claim is the caller's (see the header). Running unclaimed would
+	// let the owning window free this session mid-turn, so refuse loudly
+	// rather than proceed on a pointer nothing protects.
+	if (!fDelegated.load()) {
+		if (error) *error = "internal error: delegated turn was not claimed";
+		config::LogLine("RunDelegatedTurn called without a claim");
+		return false;
+	}
+
+	// Copied before the claim is released: after Release the window may
+	// destroy this session at once, so the idle notice below must not
+	// read anything through `this`.
+	const BMessenger target = Target();
+	const bool ok = _DelegatedTurn(from, request, reply, error, progressPath,
+	                               progressTarget);
+
+	// Stop the spinner on every exit path — success, failure and
+	// exception alike. Sent while still claimed so the tab cannot have
+	// been torn down; the message itself does not depend on `this`.
+	BMessage idle(gui::MSG_DELEGATE_BUSY);
+	idle.AddBool("busy", false);
+	target.SendMessage(&idle);
+
+	// Release is the last touch of `this`.
+	fDelegated.store(false);
+	return ok;
+}
+
+
+bool
+ChatSession::_DelegatedTurn(const std::string& from,
+                            const std::string& request,
+                            std::string* reply, std::string* error,
+                            const std::string& progressPath,
+                            BMessenger progressTarget)
+{
 	auto fail = [&](const std::string& why) {
 		if (error) *error = why;
 		return false;
 	};
-	if (IsBusy() || fDelegated.exchange(true))
-		return fail(Label() + " is in the middle of something; try again shortly.");
 
 	// Everything a normal turn resolves on the owning thread is resolved
 	// here on the asker's thread instead; the session's fields are not
@@ -871,7 +1021,7 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	std::string               systemPrompt;
 	{
 		agents::ScopedRegistry agentScope(Agents());
-		skills::ScopedRole     skillScope(fRole);
+		skills::ScopedRole     skillScope(Role());
 		systemPrompt = config::ComposeSystem(_RoleSystemPrompt(), effectiveDir);
 	}
 	const std::vector<std::string> allowedTools = _AllowedTools();
@@ -917,7 +1067,7 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 		// role, a Skill invocation) must resolve against THEIR team and
 		// THEIR skills, not the asker's.
 		agents::ScopedRegistry agentScope(Agents());
-		skills::ScopedRole     skillScope(fRole);
+		skills::ScopedRole     skillScope(Role());
 		// The asker's cancel flag stays installed on this thread: Stop in
 		// the asker's tab stops the colleague's turn too, which is what a
 		// user pressing Stop means.
@@ -943,15 +1093,6 @@ ChatSession::RunDelegatedTurn(const std::string& from,
 	// The guard keeps us from clobbering a newer sink if one appeared.
 	if (fSink == &sink)
 		fSink = fOwnedSink;
-	fDelegated.store(false);
-
-	// Stop the spinner on every exit path below — success, failure and
-	// exception alike all pass through here.
-	{
-		BMessage idle(gui::MSG_DELEGATE_BUSY);
-		idle.AddBool("busy", false);
-		Target().SendMessage(&idle);
-	}
 
 	if (threw || result.exit_code != 0 || result.assistant_text.empty())
 		return fail(Label() + " could not answer (request failed).");
@@ -1011,77 +1152,117 @@ ChatSession::InstallTeamHooks()
 			return roster;
 		},
 		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
+			// Ask. Resolution goes through the team file and ends at a
+			// session FILE, never at a live pointer found by name: live
+			// names can be stale (the file is authoritative) and can
+			// belong to another project's window. The live session is then
+			// found and claimed by that path in one step (ClaimLive), so
+			// no window can free it between being found and being used.
 			ChatSession* asker = tl_current;
-			ChatSession* target = FindByPersonOrRole(who);
-			// Same rule as the roster: a live tab counts only if its
-			// conversation is one the asker's team file names.
-			if (target != nullptr && (asker == nullptr
-			    || team::FindBySession(onDisk(asker->ProjectDir()),
-			                           target->SessionPath()) == nullptr))
-				target = nullptr;
+			if (asker == nullptr)
+				return {"error: Ask needs a conversation to ask from", true};
+			if (tl_chain.size() >= kMaxAskDepth)
+				return {"error: delegation is already " + std::to_string(kMaxAskDepth)
+				        + " deep; do this yourself.", true};
 
-			if (target == nullptr && asker != nullptr) {
-				// Not open: find them on disk by name, role id or title,
-				// ask the window to open their tab, and wait for the
-				// session to come live. The window's looper is free (we
-				// are on a worker thread), so this is a short wait.
-				const std::string want = lower(who);
-				std::string path;
-				for (const team::Member& p : onDisk(asker->ProjectDir())) {
-					if (lower(p.name) == want || lower(p.role) == want
-					    || lower(jobOf(p.role)) == want) {
-						path = team::SessionPath(p);
-						if (path.empty() || access(path.c_str(), F_OK) != 0)
-							return {"error: " + p.name + " is on the team but "
-							        "has no conversation file (" + (path.empty()
-							        ? std::string("none named in .claude/team")
-							        : path) + "). Tell the user; do not improvise.",
-							        true};
-						break;
-					}
-				}
-				if (!path.empty()) {
-					BMessage open(gui::MSG_OPEN_PERSON);
-					open.AddString("path", path.c_str());
-					asker->Target().SendMessage(&open);
-					for (int i = 0; i < 80 && target == nullptr; ++i) {   // ≤ 8 s
-						snooze(100000);
-						for (ChatSession* s : AllLive())
-							if (s->SessionPath() == path) { target = s; break; }
-					}
-				}
-			}
-
-			if (target == nullptr) {
+			const std::vector<team::Member> members = onDisk(asker->ProjectDir());
+			const std::vector<size_t> candidates = team::Match(members, who, jobOf);
+			if (candidates.empty()) {
 				std::string names;
-				for (const tools::TeamMember& m : tools::TeamRoster())
+				for (const team::Member& m : members)
 					names += (names.empty() ? "" : ", ") + m.name
-					      + (m.role.empty() ? "" : " (" + m.role + ")");
+					      + (m.role.empty() ? "" : " (" + jobOf(m.role) + ")");
 				return {"error: no team member matches \"" + who + "\". "
 				        "Team: " + (names.empty() ? "(none)" : names)
 				        + ". If the role you need has nobody in it, say so "
 				        "and stop — do not improvise.", true};
 			}
-			if (target == asker)
-				return {"error: that is you. Ask someone else, or just do it.", true};
-			if (tl_chain.size() >= kMaxAskDepth)
-				return {"error: delegation is already " + std::to_string(kMaxAskDepth)
-				        + " deep; do this yourself.", true};
-			for (const std::string& n : tl_chain)
-				if (n == target->Person())
-					return {"error: " + target->Person() + " is already waiting on "
-					        "this chain of requests (cycle). Answer them instead.", true};
 
-			const std::string from = (asker && !asker->Person().empty())
-				? asker->Person() : (asker ? asker->Label() : "a colleague");
+			const std::string myPath = asker->SessionPath();
+			ChatSession* target = nullptr;
+			const team::Member* chosen = nullptr;
+			bool askedSelf = false;
+			std::string busyName, missing;
 
-			tl_chain.push_back(target->Person());
+			// Cycle guard by name, before anything is claimed.
+			auto onChain = [&](const std::string& name) {
+				for (const std::string& n : tl_chain)
+					if (lower(n) == lower(name)) return true;
+				return false;
+			};
+
+			// First choice: someone already open and free.
+			for (size_t i : candidates) {
+				const team::Member& m = members[i];
+				const std::string path = team::SessionPath(m);
+				if (path.empty()) continue;
+				if (path == myPath) { askedSelf = true; continue; }
+				if (onChain(m.name)) { busyName = m.name; continue; }
+				bool busy = false;
+				if (ChatSession* s = ClaimLive(path, &busy)) {
+					target = s; chosen = &m; break;
+				}
+				if (busy && busyName.empty()) busyName = m.name;
+			}
+
+			// Otherwise open the first one who is not open yet, and wait
+			// for their tab to come live. The window's looper is free (we
+			// are on a worker thread), so this is a short wait.
+			for (size_t i = 0; target == nullptr && i < candidates.size(); ++i) {
+				const team::Member& m = members[candidates[i]];
+				const std::string path = team::SessionPath(m);
+				if (path == myPath || onChain(m.name)) continue;
+				if (path.empty() || access(path.c_str(), F_OK) != 0) {
+					if (missing.empty())
+						missing = m.name + " is on the team but has no "
+						    "conversation file (" + (path.empty()
+						    ? std::string("none named in .claude/team")
+						    : path) + ")";
+					continue;
+				}
+				bool busy = false;
+				ClaimLive(path, &busy);   // never claims here: pass 1 failed
+				if (busy) continue;       // open but busy: already reported
+
+				BMessage open(gui::MSG_OPEN_PERSON);
+				open.AddString("path", path.c_str());
+				asker->Target().SendMessage(&open);
+				for (int tick = 0; tick < 80; ++tick) {   // ≤ 8 s
+					snooze(100000);
+					busy = false;
+					if (ChatSession* s = ClaimLive(path, &busy)) {
+						target = s; chosen = &m; break;
+					}
+					if (busy) { if (busyName.empty()) busyName = m.name; break; }
+				}
+				if (target == nullptr && !busy && missing.empty())
+					missing = m.name + "'s conversation could not be opened ("
+					        + path + ")";
+			}
+
+			if (target == nullptr) {
+				if (!busyName.empty())
+					return {"error: " + busyName + " is in the middle of "
+					        "something (or already waiting on this chain of "
+					        "requests); try again shortly, or do it yourself.",
+					        true};
+				if (askedSelf)
+					return {"error: that is you. Ask someone else, or just do it.",
+					        true};
+				return {"error: " + missing + ". Tell the user; do not "
+				        "improvise.", true};
+			}
+
+			const std::string from = !asker->Person().empty()
+				? asker->Person() : asker->Label();
+
+			tl_chain.push_back(chosen->name);
 			std::string reply, error;
 			const bool ok = target->RunDelegatedTurn(from, request, &reply, &error);
 			tl_chain.pop_back();
 
 			if (!ok) return {"error: " + error, true};
-			return {target->Person() + " replies:\n\n" + reply, false};
+			return {chosen->name + " replies:\n\n" + reply, false};
 		},
 		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
 			// Assign: resolve the person the same way Ask does, but only to
@@ -1090,12 +1271,10 @@ ChatSession::InstallTeamHooks()
 			ChatSession* asker = tl_current;
 			if (asker == nullptr)
 				return {"error: Assign needs a conversation to assign from", true};
-			const std::string want = lower(who);
-			std::string person;
-			for (const team::Member& p : onDisk(asker->ProjectDir()))
-				if (lower(p.name) == want || lower(p.role) == want
-				    || lower(jobOf(p.role)) == want)
-					{ person = p.name; break; }
+			const std::vector<team::Member> members = onDisk(asker->ProjectDir());
+			const std::vector<size_t> hits = team::Match(members, who, jobOf);
+			const std::string person = hits.empty() ? std::string()
+			                                        : members[hits.front()].name;
 			if (person.empty()) {
 				std::string names;
 				for (const tools::TeamMember& m : tools::TeamRoster())

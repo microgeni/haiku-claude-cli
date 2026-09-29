@@ -3,6 +3,7 @@
 
 #include "paths.h"
 
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -55,7 +56,15 @@ bool ReadAll(const std::string& path, std::string& out)
 	return true;
 }
 
-// Rewrite the line whose session resolves to sessionPath via `edit`.
+std::string Lower(std::string s)
+{
+	for (char& c : s)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return s;
+}
+
+// Rewrite the line whose session resolves to sessionPath via `edit`, which
+// returns false to drop the line altogether.
 template <typename Edit>
 bool EditBySession(const std::string& projectDir, const std::string& sessionPath,
                    Edit edit)
@@ -69,9 +78,9 @@ bool EditBySession(const std::string& projectDir, const std::string& sessionPath
 	while (std::getline(in, line)) {
 		Member m;
 		if (!found && ParseLine(line, m) && SessionPath(m) == sessionPath) {
-			edit(m);
-			line = Format(m);
 			found = true;
+			if (!edit(m)) continue;
+			line = Format(m);
 		}
 		out += line + "\n";
 	}
@@ -141,6 +150,42 @@ const Member* FindBySession(const std::vector<Member>& members,
 }
 
 
+std::vector<size_t> Match(const std::vector<Member>& members,
+                          const std::string& who,
+                          const std::function<std::string(const std::string&)>&
+                              titleOf)
+{
+	std::vector<size_t> out;
+	const std::string want = Lower(Trim(who));
+	if (want.empty()) return out;
+	std::vector<bool> taken(members.size(), false);
+	auto pass = [&](auto matches) {
+		for (size_t i = 0; i < members.size(); ++i)
+			if (!taken[i] && matches(members[i])) {
+				taken[i] = true;
+				out.push_back(i);
+			}
+	};
+	pass([&](const Member& m) { return Lower(m.name) == want; });
+	pass([&](const Member& m) { return !m.role.empty() && Lower(m.role) == want; });
+	if (titleOf) {
+		pass([&](const Member& m) {
+			if (m.role.empty()) return false;
+			const std::string title = titleOf(m.role);
+			return !title.empty() && Lower(title) == want;
+		});
+	}
+	return out;
+}
+
+
+bool Remove(const std::string& projectDir, const std::string& sessionPath)
+{
+	return EditBySession(projectDir, sessionPath,
+	                     [](Member&) { return false; });
+}
+
+
 bool Append(const std::string& projectDir, const Member& m)
 {
 	const std::string path = Path(projectDir);
@@ -165,7 +210,7 @@ bool SetName(const std::string& projectDir, const std::string& sessionPath,
              const std::string& name)
 {
 	return EditBySession(projectDir, sessionPath,
-	                     [&](Member& m) { m.name = name; });
+	                     [&](Member& m) { m.name = name; return true; });
 }
 
 
@@ -173,7 +218,7 @@ bool SetRole(const std::string& projectDir, const std::string& sessionPath,
              const std::string& role)
 {
 	return EditBySession(projectDir, sessionPath,
-	                     [&](Member& m) { m.role = role; });
+	                     [&](Member& m) { m.role = role; return true; });
 }
 
 }  // namespace team

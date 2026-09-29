@@ -452,7 +452,13 @@ public:
 	{
 		ChatWindow::SaveAllWindowPrefs(nullptr);
 		ChatWindow::SetAppQuitting(true);
-		return BApplication::QuitRequested();
+		// A window may refuse (a colleague is mid-answer in one of its
+		// tabs). The quit is then abandoned and the app lives on, so the
+		// flag must drop again or later window closes would stop
+		// recording the layout.
+		const bool quit = BApplication::QuitRequested();
+		if (!quit) ChatWindow::SetAppQuitting(false);
+		return quit;
 	}
 
 	void MessageReceived(BMessage* msg) override

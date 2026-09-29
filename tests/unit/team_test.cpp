@@ -100,3 +100,53 @@ TEST_CASE("append creates .claude/team with a header; edits keep other lines")
 	CHECK(team::FindBySession(m, "") == nullptr);
 	CHECK(Slurp(team::Path(p)).rfind("# Team:", 0) == 0);   // header kept
 }
+
+TEST_CASE("match: name beats role beats title; case-insensitive; no duplicates")
+{
+	const auto m = team::Parse(
+		"Anna Berg   | developer | s-anna\n"
+		"Developer   | designer  | s-dev-person\n"
+		"Johan Nordin| developer | s-johan\n"
+		"Signe Lind  | tech-lead | s-signe\n");
+	auto titleOf = [](const std::string& role) {
+		return role == "tech-lead" ? std::string("Tech Lead") : role;
+	};
+
+	// A person literally called "Developer" comes first; then everyone in
+	// the developer role, in file order, so Ask can pick a free one.
+	const auto dev = team::Match(m, "  DEVELOPER ", titleOf);
+	REQUIRE(dev.size() == 3);
+	CHECK(dev[0] == 1);
+	CHECK(dev[1] == 0);
+	CHECK(dev[2] == 2);
+
+	const auto lead = team::Match(m, "tech lead", titleOf);
+	REQUIRE(lead.size() == 1);
+	CHECK(m[lead[0]].name == "Signe Lind");
+
+	const auto byName = team::Match(m, "johan nordin", titleOf);
+	REQUIRE(byName.size() == 1);
+	CHECK(byName[0] == 2);
+
+	CHECK(team::Match(m, "nobody", titleOf).empty());
+	CHECK(team::Match(m, "   ", titleOf).empty());
+	CHECK(team::Match(m, "tech lead", nullptr).empty());   // no titles known
+}
+
+TEST_CASE("remove drops exactly one member and keeps comments")
+{
+	const std::string p = MakeProject("remove");
+	REQUIRE(team::Append(p, { "Alva", "developer", "s-alva" }));
+	REQUIRE(team::Append(p, { "Johan", "developer", "s-johan" }));
+	auto m = team::Load(p);
+	REQUIRE(m.size() == 2);
+
+	REQUIRE(team::Remove(p, team::SessionPath(m[0])));
+	CHECK_FALSE(team::Remove(p, team::SessionPath(m[0])));   // already gone
+	CHECK_FALSE(team::Remove(p, ""));
+
+	m = team::Load(p);
+	REQUIRE(m.size() == 1);
+	CHECK(m[0].name == "Johan");
+	CHECK(Slurp(team::Path(p)).rfind("# Team:", 0) == 0);
+}

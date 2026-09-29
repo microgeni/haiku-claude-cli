@@ -15,6 +15,8 @@
 #include <set>
 #include <thread>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include <Alert.h>
@@ -502,6 +504,13 @@ void ChatWindow::_ScheduleTick()
 		if (now - it->second < static_cast<time_t>(role->schedule) * 60)
 			continue;
 
+		// Claim the session for the timer's turn here, on the window
+		// thread where the pointer is known good; the detached thread
+		// below runs with that claim, so the tab cannot be closed under
+		// it (Retire refuses). Losing the race to a colleague's Ask just
+		// means trying again next tick.
+		if (!session->Claim()) continue;
+
 		// Claim the slot before the turn starts. The turn runs detached
 		// and takes minutes; leaving the timestamp until it finished
 		// would let the next tick start a second one on top of it.
@@ -617,11 +626,27 @@ void ChatWindow::_RefreshSessionList()
 	// takes effect in conversations already open rather than only in ones
 	// started afterwards.
 	if (fTabView != nullptr) {
+		bool relabel = false;
 		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
 			ChatTabView* tab = fTabView->TabAt(i);
-			if (tab != nullptr && tab->Session() != nullptr)
-				tab->Session()->SetAgents(fAgents);
+			if (tab == nullptr || tab->Session() == nullptr) continue;
+			ChatSession* session = tab->Session();
+			session->SetAgents(fAgents);
+			// The team file is authoritative for a member's name and
+			// role; the session file only mirrors them. Push the file's
+			// values onto open tabs, so the name a person answers to in
+			// their system prompt is the one Ask and the tree use — and
+			// an edit to .claude/team takes effect without reopening.
+			if (const team::Member* m = team::FindBySession(members,
+					session->SessionPath())) {
+				if (session->Person() != m->name) {
+					session->SetPerson(m->name);
+					relabel = true;
+				}
+				if (session->Role() != m->role) session->SetRole(m->role);
+			}
 		}
+		if (relabel) fTabView->RefreshTabLabels();
 	}
 	std::vector<RoleInfo> roles;
 	for (const agents::Agent& a : fAgents->All())
@@ -763,7 +788,24 @@ void ChatWindow::_NewSessionInRole(const std::string& role)
 	file = file.substr(file.rfind('/') + 1);
 	if (file.size() > 8 && file.compare(file.size() - 8, 8, ".session") == 0)
 		file.resize(file.size() - 8);
-	team::Append(fProjectDir, { name, role, file });
+	// The team file is the only record that this person exists. Either
+	// failure leaves a conversation nobody can see or reach, so say so
+	// rather than letting the new person silently vanish on refresh.
+	std::string failure;
+	if (session->SessionPath().empty())
+		failure = "Their conversation could not be saved to "
+		          + paths::SessionsDir() + ".";
+	else if (!team::Append(fProjectDir, { name, role, file }))
+		failure = "They could not be added to " + team::Path(fProjectDir)
+		          + ".";
+	if (!failure.empty()) {
+		BAlert* a = new BAlert("New person", (name + " was not added to the "
+			"team. " + failure + "\n\nThe conversation stays open in its "
+			"tab, but is not on the team.").c_str(), "OK", nullptr, nullptr,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go(nullptr);
+		session->SetPerson(std::string());
+	}
 	// The face is initials in the role colour by default (nothing stored);
 	// Choose picture… offers the pool and the user's own images.
 	_SyncChromeToSession();
@@ -821,14 +863,24 @@ void ChatWindow::_RenamePerson()
 		return;
 	}
 
-	if (session::SetPerson(path, name)) {
-		team::SetName(fProjectDir, path, name);
-		if (openTab != nullptr && openTab->Session() != nullptr) {
-			openTab->Session()->SetPerson(name);
-			fTabView->RefreshTabLabels();
-		}
-		_RefreshSessionList();
+	// The team file is where the name is read from (tree, Ask, board), so
+	// it is written first and its failure is the one that counts; the
+	// session file's own attribute is a mirror kept for old readers.
+	if (!team::SetName(fProjectDir, path, name)) {
+		BAlert* a = new BAlert("Rename Person",
+			("Could not rename them in " + team::Path(fProjectDir)
+			 + ": this conversation is not on the team file, or the "
+			 "file could not be written.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
 	}
+	session::SetPerson(path, name);
+	if (openTab != nullptr && openTab->Session() != nullptr) {
+		openTab->Session()->SetPerson(name);
+		fTabView->RefreshTabLabels();
+	}
+	_RefreshSessionList();
 }
 
 void ChatWindow::_ChoosePersonPicture()
@@ -1162,6 +1214,10 @@ void ChatWindow::_RearmWatches()
 	if (!fProjectDir.empty()) {
 		withFiles.push_back(paths::ProjectAgentsDir(fProjectDir));
 		withFiles.push_back(board::Dir(fProjectDir));
+		// <project>/.claude itself, for the team file: hand-editing who
+		// is on the team must show in the tree like any other change.
+		const std::string teamFile = team::Path(fProjectDir);
+		withFiles.push_back(teamFile.substr(0, teamFile.rfind('/')));
 	}
 
 	fWatcher->Watch(dirsOnly, withFiles);
@@ -1267,8 +1323,18 @@ void ChatWindow::_SaveRole(const BMessage* msg)
 	}
 	// The dialog locks id and location on edit, so this only fires if a
 	// future change lets them move; kept so the old file cannot linger.
-	if (!original.empty() && original != written)
-		agents::Delete(original);
+	// Remove the old file only when the save really moved the role. Compared
+	// by identity, not by string: the same file can be spelled two ways
+	// (a doubled or trailing slash, a relative path), and deleting the
+	// "original" then deletes the file just written — the role vanishes
+	// and everyone in it drops to Unassigned.
+	if (!original.empty() && original != written) {
+		struct stat a, b;
+		const bool sameFile = stat(original.c_str(), &a) == 0
+			&& stat(written.c_str(), &b) == 0
+			&& a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+		if (!sameFile) agents::Delete(original);
+	}
 	_RefreshSessionList();
 }
 
@@ -1347,6 +1413,11 @@ void ChatWindow::_DeleteSelectedSession()
 
 	for (const std::string& path : paths) {
 		if (!session::Delete(path)) continue;
+		// A deleted person leaves the team with their conversation. Left
+		// in the team file they would be a ghost: gone from the tree (no
+		// file to list) yet still offered to Ask and Assign, which then
+		// fail on the missing file. No-op for a plain chat.
+		team::Remove(fProjectDir, path);
 		// A deleted session may be open in ANY tab, not only the front
 		// one. Detach each so the next save makes a fresh file rather
 		// than resurrecting the one just deleted.
@@ -1436,40 +1507,50 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 	if (!board::Read(path, task) || task.status == board::Status::Done)
 		return false;
 
-	// Find or open the assignee. Empty assignee = the front tab's person
-	// (or the front tab, if it is not a person) — "anyone" means "you".
+	// Find or open the assignee, and CLAIM them before anything else: the
+	// turn runs on a detached thread, and the claim is what stops their
+	// tab being closed under it. Resolved through the team file to a
+	// session file, not by scanning live tabs for a name — a live name can
+	// be stale, and can belong to another project's window.
+	// Empty assignee = the front tab (the one you are looking at).
 	ChatSession* target = nullptr;
+	bool busy = false;
 	if (!task.assignee.empty()) {
-		target = ChatSession::FindByPersonOrRole(task.assignee);
-		// A live tab only counts if this project's team file names it.
-		if (target != nullptr && team::FindBySession(team::Load(fProjectDir),
-		                                             target->SessionPath()) == nullptr)
-			target = nullptr;
-		if (target == nullptr) {
-			for (const team::Member& m : team::Load(fProjectDir)) {
-				if (m.name == task.assignee && !team::SessionPath(m).empty()) {
-					_OpenSessionInTab(team::SessionPath(m), /*bringToFront=*/false);
-					target = ChatSession::FindByPersonOrRole(task.assignee);
-					break;
-				}
+		const std::vector<team::Member> members = team::Load(fProjectDir);
+		const agents::RegistryPtr registry = _Agents();
+		auto titleOf = [&](const std::string& role) {
+			const agents::Agent* a = registry ? registry->Find(role) : nullptr;
+			return (a && !a->title.empty()) ? a->title : role;
+		};
+		for (size_t i : team::Match(members, task.assignee, titleOf)) {
+			const std::string sessionPath = team::SessionPath(members[i]);
+			if (sessionPath.empty()) continue;
+			bool thisBusy = false;
+			target = ChatSession::ClaimLive(sessionPath, &thisBusy);
+			if (target == nullptr && !thisBusy
+			    && access(sessionPath.c_str(), F_OK) == 0) {
+				// Not open anywhere: open it here (synchronously — the
+				// tab loads the file on this thread) and claim it.
+				_OpenSessionInTab(sessionPath, /*bringToFront=*/false);
+				target = ChatSession::ClaimLive(sessionPath, &thisBusy);
 			}
+			if (target != nullptr) break;
+			busy = busy || thisBusy;
 		}
-	} else {
+	} else if (_Session() != nullptr) {
 		target = _Session();
+		busy = !target->Claim();
+		if (busy) target = nullptr;
 	}
 	if (target == nullptr) {
 		if (!quiet) {
-			BAlert* a = new BAlert("Board",
-				("Nobody on the team is called \"" + task.assignee + "\".").c_str(),
-				"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-			a->Go();
-		}
-		return false;
-	}
-	if (target->IsBusy()) {
-		if (!quiet) {
-			BAlert* a = new BAlert("Board",
-				(target->Label() + " is busy; try again when their turn ends.").c_str(),
+			const std::string text = busy
+				? (task.assignee.empty() ? std::string("This conversation")
+				                         : task.assignee)
+				  + " is busy; try again when their turn ends."
+				: "Nobody on the team is called \"" + task.assignee
+				  + "\", or their conversation file is missing.";
+			BAlert* a = new BAlert("Board", text.c_str(),
 				"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 			a->Go();
 		}
@@ -1490,8 +1571,8 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 		  "is left, briefly: your reply becomes the task's record.";
 	BMessenger me(this);
 	// Detached: the thread owns nothing the window frees. The target
-	// session cannot be closed meanwhile — IsBusy() covers a delegated
-	// turn and CloseTab refuses a busy tab.
+	// session cannot be closed meanwhile — it is claimed (above), so
+	// Retire() refuses, and RunDelegatedTurn releases it when done.
 	std::thread([target, from, request, path, me]() {
 		// A cancel flag for this thread: the target's own turn would
 		// otherwise consult whatever flag the previous scope left.
@@ -1527,10 +1608,26 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 		board::SetStatus(path, board::Status::Blocked);
 	}
 
-	// Deliver to whoever posted it, if they are a live person: they hear
-	// on their next turn rather than being interrupted now.
-	if (!task.from.empty()) {
-		if (ChatSession* poster = ChatSession::FindByPersonOrRole(task.from)) {
+	// Deliver to whoever posted it, if they are open in THIS window: they
+	// hear on their next turn rather than being interrupted now. Looked up
+	// through this project's team file and this window's own tabs — a
+	// same-named person in another project's window is somebody else, and
+	// their notes are drained on that window's thread, not this one.
+	if (!task.from.empty() && fTabView != nullptr) {
+		std::string posterPath;
+		for (const team::Member& m : team::Load(fProjectDir)) {
+			std::string a = m.name, b = task.from;
+			for (char& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			for (char& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (a == b) { posterPath = team::SessionPath(m); break; }
+		}
+		ChatSession* poster = nullptr;
+		for (int32 i = 0; !posterPath.empty() && i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab && tab->Session() && tab->Session()->SessionPath() == posterPath)
+				poster = tab->Session();
+		}
+		if (poster != nullptr) {
 			std::string note = (task.assignee.empty() ? "Someone" : task.assignee)
 				+ (ok ? " finished \"" : " could not do \"") + task.title + "\": "
 				+ (result ? result : "");

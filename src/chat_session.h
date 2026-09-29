@@ -78,15 +78,21 @@ public:
 	// SystemPrompt stays the user's extra instructions, not a copy of the
 	// role text — a role can be re-edited and every conversation in it
 	// picks the change up on its next turn.
-	const std::string& Role() const           { return fRole; }
-	void  SetRole(const std::string& r)       { fRole = r; }
+	//
+	// Role, Person and SessionPath are read from OTHER threads (a
+	// colleague's Ask, the board runner) while the window thread may be
+	// renaming or re-filing the session, so they are returned by value
+	// under fIdentityMutex rather than as references into a string that
+	// can be reallocated mid-read.
+	std::string Role() const;
+	void  SetRole(const std::string& r);
 
 	// The team member this conversation IS. A person is a long-lived
 	// conversation held in a role: their memory is this transcript. Empty
 	// for a conversation that is not a person (unassigned, or in a role
 	// but started before people existed).
-	const std::string& Person() const         { return fPerson; }
-	void  SetPerson(const std::string& p)     { fPerson = p; }
+	std::string Person() const;
+	void  SetPerson(const std::string& p);
 
 	// ── Team: delegated turns ────────────────────────────────────────────
 	// Run one turn in THIS session on behalf of another team member, on
@@ -94,7 +100,12 @@ public:
 	// persona, model, sandbox and allow-list. Permission prompts appear in
 	// this session's tab; the finished exchange is appended to its history
 	// and rendered there, marked as coming from `from`. Returns false with
-	// `error` set if this session is busy or the request failed.
+	// `error` set if the request failed.
+	//
+	// The caller MUST have claimed the session first (Claim() or
+	// ClaimLive()); the claim is what keeps the session alive while this
+	// runs on a thread that does not own it. RunDelegatedTurn releases the
+	// claim as its very last touch of `this`, on every exit path.
 	// `progressPath` and `progressTarget` are optional: when the turn is a
 	// board task, the sink reports each finished tool call to the window
 	// as MSG_TASK_PROGRESS so the card can show how far it has got. A
@@ -104,14 +115,29 @@ public:
 	                      const std::string& progressPath = std::string(),
 	                      BMessenger progressTarget = BMessenger());
 
-	// Every live session in the process, for the Ask tool's roster and
-	// lookup. Sessions add themselves on construction and leave on
-	// destruction; the vector is guarded, but a pointer taken from it is
-	// only safe while the session's tab exists — callers run on worker
-	// threads that a tab close cannot outrun, which is the same contract
-	// the remote-control registry relies on.
-	static std::vector<ChatSession*> AllLive();
-	static ChatSession* FindByPersonOrRole(const std::string& who);
+	// ── Lifetime across threads: claim and retire ────────────────────────
+	// A session is owned by its tab and destroyed on the window thread;
+	// a delegated turn runs on some OTHER thread. Claim and Retire are
+	// the two halves of the handshake that keeps them apart, and both
+	// run under the one process-wide live-list lock, so exactly one wins:
+	//
+	//   Claim()   — mark this session as taken for a delegated turn.
+	//               False if it is busy, already claimed, or retired.
+	//               Call only while the pointer is known valid (on the
+	//               owning window thread).
+	//   ClaimLive(path) — find a live session by its file and claim it
+	//               in the same critical section, so the pointer is never
+	//               held unclaimed. Safe from any thread. `busy` is set
+	//               when the session is live but could not be claimed.
+	//   Retire()  — about to be destroyed: leave the live list so no
+	//               thread can find it again. False (and nothing changes)
+	//               while a delegated turn holds it; the caller must not
+	//               destroy it then.
+	//   RetireAll — the same for a whole window, all-or-nothing.
+	bool Claim();
+	static ChatSession* ClaimLive(const std::string& sessionPath, bool* busy);
+	bool Retire();
+	static bool RetireAll(const std::vector<ChatSession*>& sessions);
 
 	// The session whose turn is running on the calling thread, or null.
 	static ChatSession* CurrentOnThread();
@@ -235,7 +261,7 @@ public:
 	// loaded a process-wide registry last. Falls back to the snapshot for
 	// its own project directory when nothing was set, which keeps a
 	// session created outside a window (the CLI, tests) working.
-	void SetAgents(agents::RegistryPtr r) { fAgents = std::move(r); }
+	void SetAgents(agents::RegistryPtr r);
 	agents::RegistryPtr Agents() const;
 
 	void StartTurn(const std::string& userText);
@@ -294,8 +320,8 @@ public:
 		{ return fPendingImages; }
 
 	// ── Persistence ──────────────────────────────────────────────────────
-	const std::string& SessionPath() const    { return fSessionPath; }
-	void SetSessionPath(const std::string& p) { fSessionPath = p; }
+	std::string SessionPath() const;
+	void SetSessionPath(const std::string& p);
 	void Save();                               // write to BFS
 	bool Load(const std::string& path);        // restore messages + settings
 
@@ -319,6 +345,11 @@ public:
 
 private:
 	void _Spawn();   // shared worker launch used by all three StartX()
+	// The body of RunDelegatedTurn, run with the claim held.
+	bool _DelegatedTurn(const std::string& from, const std::string& request,
+	                    std::string* reply, std::string* error,
+	                    const std::string& progressPath,
+	                    BMessenger progressTarget);
 
 	// The system prompt base for this session: the role's persona (if the
 	// role resolves) with the session's own prompt appended as the user's
@@ -358,6 +389,12 @@ private:
 	std::thread         fWorker;
 	std::atomic<bool>   fWorkerRunning { false };
 	std::atomic<bool>   fDelegated     { false };   // a colleague's turn runs here
+	// Set by Retire(): the session has left the live list and is about to
+	// be destroyed. Guarded by the live-list lock, not atomic on its own.
+	bool                fRetired = false;
+	// Guards fRole, fPerson, fSessionPath and fAgents — the fields other
+	// threads read. Writers are the window thread; see Role().
+	mutable std::mutex  fIdentityMutex;
 
 	// "Waiting on you" — see the Awaiting enum above. Atomic because the
 	// tree and tab strip read it while the worker thread is parked.
