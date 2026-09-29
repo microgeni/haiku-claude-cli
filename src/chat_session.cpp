@@ -1350,7 +1350,7 @@ ChatSession::InstallTeamHooks()
 			// instruction to correct a stale procedure you followed has
 			// to be actionable, and a shared one is nobody's private
 			// property. Another role's is.
-			if (const skills::Skill* existing = skills::Find(name)) {
+			if (const std::optional<skills::Skill> existing = skills::Find(name)) {
 				const bool ownedByOther = !existing->role.empty()
 					&& !skills::InScopeForRole(*existing, myRole);
 				if (ownedByOther)

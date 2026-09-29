@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_SKILLS_H
 #define HAIKU_CLAUDE_CLI_SKILLS_H
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -57,18 +58,31 @@ struct Skill {
 	bool        pinned   = false;     // claude:skill_pinned
 };
 
-// (Re)scan the user and project skill directories. Safe to call
-// repeatedly; replaces the in-memory registry each time.
+// ── Thread safety ───────────────────────────────────────────────────
+//
+// Every function here may be called from any thread. The loaded set is
+// an immutable snapshot, replaced whole by Load() and by the telemetry
+// and lifecycle mutators, never edited in place — so nothing handed out
+// can change or dangle under its reader. That is why All() and Find()
+// return COPIES: a reference into the set would be exactly the bug this
+// replaced, a worker's WriteSkill reloading the vector under another
+// conversation's prompt.
+//
+// Scope is still process-wide: the last Load() wins for every window.
+// Per-project snapshots like agents::Registry are a separate change.
+
+// (Re)scan the user and project skill directories and publish the
+// result as the new snapshot. Safe to call repeatedly, from any thread.
 void Load(const std::string& userDir, const std::string& projectDir);
 
-// All loaded skills, sorted by name.
-const std::vector<Skill>& All();
+// All loaded skills, sorted by name. A copy of the current snapshot.
+std::vector<Skill> All();
 
 // Sorted skill names (for tab completion / listings).
 std::vector<std::string> Names();
 
-// Look up a skill by name. Returns nullptr when absent.
-const Skill* Find(const std::string& name);
+// Look up a skill by name: a copy, or nullopt when absent.
+std::optional<Skill> Find(const std::string& name);
 
 // True when the named skill's body contains at least one !`cmd`
 // dynamic-context marker — i.e. expanding it will execute shell.

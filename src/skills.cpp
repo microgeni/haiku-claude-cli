@@ -7,6 +7,8 @@
 #include <ctime>
 #include <dirent.h>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -24,13 +26,72 @@ namespace skills {
 
 namespace {
 
-std::vector<Skill> g_skills;
+// The loaded skills, as an immutable snapshot.
+//
+// This used to be a plain vector that Load() cleared and refilled in
+// place, while All() and Find() handed out references into it. Other
+// threads read it all the time — every turn composes SystemBlock(), and
+// the Skill tool calls Find() — and WriteSkill called Load() from a
+// worker thread mid-turn, so one conversation saving a skill could
+// reallocate the vector under another's prompt (docs/DEV_RELOAD_PLAN.md
+// §0(b)). Same fix as agents::Registry: a snapshot is never modified
+// after it is published, only replaced, and readers hold a reference to
+// the one they started with.
+struct State {
+	std::vector<Skill> skills;
+	// The directories Load() last scanned. Kept so CollectGarbage can
+	// refuse to delete a root: a skill whose dir had somehow become the
+	// root itself would take every other skill with it.
+	std::string userRoot;
+	std::string projectRoot;
+};
+using StatePtr = std::shared_ptr<const State>;
 
-// The directories Load() last scanned. Kept so CollectGarbage can refuse
-// to delete a root: a skill whose dir had somehow become the root itself
-// would take every other skill with it.
-std::string g_userRoot;
-std::string g_projectRoot;
+// Guards the g_state POINTER only: copying a shared_ptr is not atomic
+// against assigning it (std::atomic<shared_ptr> is C++20). Held for a
+// pointer copy, never across I/O.
+std::mutex g_stateMutex;
+StatePtr   g_state = std::make_shared<const State>();
+
+// Serialises writers — Load and the telemetry/lifecycle mutators — over
+// their whole read-copy-modify-publish, so two of them cannot each copy
+// the same snapshot and have the second publish discard the first's
+// change. Readers never take it.
+std::mutex g_writeMutex;
+
+StatePtr Snapshot() {
+	std::lock_guard<std::mutex> lock(g_stateMutex);
+	return g_state;
+}
+
+void Publish(StatePtr next) {
+	std::lock_guard<std::mutex> lock(g_stateMutex);
+	g_state = std::move(next);
+}
+
+const Skill* find_in(const State& st, const std::string& name) {
+	for (const auto& s : st.skills)
+		if (s.name == name) return &s;
+	return nullptr;
+}
+
+Skill* find_in(State& st, const std::string& name) {
+	for (auto& s : st.skills)
+		if (s.name == name) return &s;
+	return nullptr;
+}
+
+// True when a body carries a !`cmd` marker: a '!' immediately followed
+// by a backtick, with a closing backtick somewhere after it — the same
+// scan inject_dynamic_context runs.
+bool body_runs_shell(const std::string& b) {
+	for (size_t i = 0; i + 1 < b.size(); ++i) {
+		if (b[i] == '!' && b[i + 1] == '`'
+		    && b.find('`', i + 2) != std::string::npos)
+			return true;
+	}
+	return false;
+}
 
 // Recursively remove a directory. Files only one level deep in practice
 // (SKILL.md plus any supporting files), but written generally because a
@@ -292,7 +353,8 @@ std::string inject_dynamic_context(const std::string& body, bool runShell) {
 
 // Load one skill directory. Returns true when a SKILL.md was found
 // and registered (or replaced an existing same-named entry).
-bool load_skill_dir(const std::string& dir, const std::string& dirName) {
+bool load_skill_dir(const std::string& dir, const std::string& dirName,
+                    std::vector<Skill>& out) {
 	const std::string skillFile = dir + "/SKILL.md";
 	const std::string content = slurp(skillFile);
 	if (content.empty()) return false;
@@ -322,17 +384,17 @@ bool load_skill_dir(const std::string& dir, const std::string& dirName) {
 
 	// Replace any existing entry with the same name (project overrides
 	// user because the project dir is scanned second).
-	for (auto& existing : g_skills) {
+	for (auto& existing : out) {
 		if (existing.name == skill.name) {
 			existing = std::move(skill);
 			return true;
 		}
 	}
-	g_skills.push_back(std::move(skill));
+	out.push_back(std::move(skill));
 	return true;
 }
 
-void scan_dir(const std::string& root) {
+void scan_dir(const std::string& root, std::vector<Skill>& out) {
 	DIR* d = opendir(root.c_str());
 	if (!d) return;
 	const struct dirent* ent;
@@ -340,7 +402,7 @@ void scan_dir(const std::string& root) {
 		const std::string name = ent->d_name;
 		if (name == "." || name == "..") continue;
 		const std::string sub = root + "/" + name;
-		if (is_dir(sub)) load_skill_dir(sub, name);
+		if (is_dir(sub)) load_skill_dir(sub, name, out);
 	}
 	closedir(d);
 }
@@ -348,48 +410,45 @@ void scan_dir(const std::string& root) {
 } // namespace
 
 void Load(const std::string& userDir, const std::string& projectDir) {
-	g_skills.clear();
-	g_userRoot    = userDir;
-	g_projectRoot = projectDir;
+	// Built off to the side and published whole: a reader sees the old
+	// set or the new one, never a half-scanned one.
+	auto next = std::make_shared<State>();
+	next->userRoot    = userDir;
+	next->projectRoot = projectDir;
+	std::lock_guard<std::mutex> writer(g_writeMutex);
 	// User first, project second so project entries override.
-	scan_dir(userDir);
-	scan_dir(projectDir);
-	std::sort(g_skills.begin(), g_skills.end(),
+	scan_dir(userDir, next->skills);
+	scan_dir(projectDir, next->skills);
+	std::sort(next->skills.begin(), next->skills.end(),
 		[](const Skill& a, const Skill& b) { return a.name < b.name; });
+	Publish(std::move(next));
 }
 
-const std::vector<Skill>& All() { return g_skills; }
+std::vector<Skill> All() { return Snapshot()->skills; }
 
 std::vector<std::string> Names() {
+	const StatePtr st = Snapshot();
 	std::vector<std::string> out;
-	out.reserve(g_skills.size());
-	for (const auto& s : g_skills) out.push_back(s.name);
+	out.reserve(st->skills.size());
+	for (const auto& s : st->skills) out.push_back(s.name);
 	return out;
 }
 
-const Skill* Find(const std::string& name) {
-	for (const auto& s : g_skills)
-		if (s.name == name) return &s;
-	return nullptr;
+std::optional<Skill> Find(const std::string& name) {
+	const StatePtr st = Snapshot();
+	if (const Skill* s = find_in(*st, name)) return *s;
+	return std::nullopt;
 }
 
 bool BodyRunsShell(const std::string& name) {
-	const Skill* s = Find(name);
-	if (!s) return false;
-	// Mirror inject_dynamic_context's scan: a '!' immediately followed by
-	// a backtick, with a closing backtick somewhere after it.
-	const std::string& b = s->body;
-	for (size_t i = 0; i + 1 < b.size(); ++i) {
-		if (b[i] == '!' && b[i + 1] == '`'
-		    && b.find('`', i + 2) != std::string::npos)
-			return true;
-	}
-	return false;
+	const StatePtr st = Snapshot();
+	const Skill* s = find_in(*st, name);
+	return s != nullptr && body_runs_shell(s->body);
 }
 
 std::string Expand(const std::string& name, const std::string& args, bool& found,
                    bool runShell) {
-	const Skill* s = Find(name);
+	const std::optional<Skill> s = Find(name);
 	if (!s) { found = false; return {}; }
 	found = true;
 	// Telemetry before expansion: an invocation counts even if a
@@ -433,7 +492,8 @@ bool InScopeForRole(const Skill& skill, const std::string& role) {
 std::string SystemBlock() {
 	std::string block;
 	bool anyRunsShell = false;
-	for (const auto& s : g_skills) {
+	const StatePtr st = Snapshot();   // one consistent set for the whole block
+	for (const auto& s : st->skills) {
 		if (s.disableModelInvocation) continue;
 		if (s.description.empty()) continue;
 		// Archived skills stay on disk and stay invocable by name, but
@@ -449,7 +509,7 @@ std::string SystemBlock() {
 		// concern, and every line here costs tokens on every request.
 		if (tl_roleSet && !InScopeForRole(s, tl_role)) continue;
 		block += "- " + s.name + ": " + s.description + "\n";
-		if (BodyRunsShell(s.name)) anyRunsShell = true;
+		if (body_runs_shell(s.body)) anyRunsShell = true;
 	}
 
 	std::string out;
@@ -516,9 +576,11 @@ std::string SystemBlock() {
 
 void RecordUse(const std::string& name) {
 #ifdef __HAIKU__
-	Skill* target = nullptr;
-	for (auto& s : g_skills)
-		if (s.name == name) { target = &s; break; }
+	// Copy, change, publish — never touch the live snapshot, which other
+	// threads may be reading.
+	std::lock_guard<std::mutex> writer(g_writeMutex);
+	auto next = std::make_shared<State>(*Snapshot());
+	Skill* target = find_in(*next, name);
 	if (!target) return;
 
 	BNode node(skill_file(*target).c_str());
@@ -542,6 +604,7 @@ void RecordUse(const std::string& name) {
 			kStateActive, std::strlen(kStateActive) + 1);
 		target->state = kStateActive;
 	}
+	Publish(std::move(next));
 #else
 	(void)name;
 #endif
@@ -558,7 +621,9 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
 	const time_t now = ::time(nullptr);
 	int changed = 0;
 
-	for (auto& s : g_skills) {
+	std::lock_guard<std::mutex> writer(g_writeMutex);
+	auto next = std::make_shared<State>(*Snapshot());
+	for (auto& s : next->skills) {
 		// Pinned skills opt out of all automatic transitions.
 		if (s.pinned) continue;
 
@@ -586,6 +651,7 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
 		s.state = want;
 		++changed;
 	}
+	if (changed > 0) Publish(std::move(next));
 	return changed;
 #else
 	(void)staleAfterDays; (void)archiveAfterDays; (void)garbageAfterDays;
@@ -605,7 +671,9 @@ int ApplyLifecycle(int staleAfterDays, int archiveAfterDays,
 std::vector<std::string> CollectGarbage() {
 	std::vector<std::string> removed;
 #ifdef __HAIKU__
-	for (const auto& s : g_skills) {
+	std::lock_guard<std::mutex> writer(g_writeMutex);
+	const StatePtr current = Snapshot();
+	for (const auto& s : current->skills) {
 		if (s.state != kStateGarbage) continue;
 		if (s.pinned) continue;
 
@@ -614,7 +682,7 @@ std::vector<std::string> CollectGarbage() {
 		// empty or is the skills root itself would take every other
 		// skill with it.
 		if (s.dir.empty() || s.name.empty()) continue;
-		if (s.dir == g_userRoot || s.dir == g_projectRoot) continue;
+		if (s.dir == current->userRoot || s.dir == current->projectRoot) continue;
 
 		if (remove_directory_tree(s.dir)) removed.push_back(s.name);
 	}
@@ -622,13 +690,15 @@ std::vector<std::string> CollectGarbage() {
 	// Anything removed is gone from disk, so the in-memory registry now
 	// lies. Drop the entries rather than making every caller re-Load().
 	if (!removed.empty()) {
-		g_skills.erase(
-			std::remove_if(g_skills.begin(), g_skills.end(),
+		auto next = std::make_shared<State>(*current);
+		next->skills.erase(
+			std::remove_if(next->skills.begin(), next->skills.end(),
 				[&removed](const Skill& s) {
 					return std::find(removed.begin(), removed.end(), s.name)
 					    != removed.end();
 				}),
-			g_skills.end());
+			next->skills.end());
+		Publish(std::move(next));
 	}
 #endif
 	return removed;
@@ -636,7 +706,9 @@ std::vector<std::string> CollectGarbage() {
 
 bool SetPinned(const std::string& name, bool pinned) {
 #ifdef __HAIKU__
-	for (auto& s : g_skills) {
+	std::lock_guard<std::mutex> writer(g_writeMutex);
+	auto next = std::make_shared<State>(*Snapshot());
+	for (auto& s : next->skills) {
 		if (s.name != name) continue;
 		BNode node(skill_file(s).c_str());
 		if (node.InitCheck() != B_OK) return false;
@@ -649,6 +721,7 @@ bool SetPinned(const std::string& name, bool pinned) {
 			write_state_attr(s, kStateActive);
 			s.state = kStateActive;
 		}
+		Publish(std::move(next));
 		return true;
 	}
 	return false;

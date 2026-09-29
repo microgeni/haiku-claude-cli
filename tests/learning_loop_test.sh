@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
 	skills::Load(base + "/skills", base + "/proj/.claude/skills");
 
 	// Baseline: both skills present, no uses recorded yet.
-	const auto* fresh = skills::Find("fresh-skill");
+	const auto fresh = skills::Find("fresh-skill");
 	std::cout << "FRESH_USES0=" << (fresh ? fresh->uses : -1) << "\n";
 
 	// Record two uses of fresh-skill.
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
 	skills::Expand("fresh-skill", "", found);
 	skills::RecordUse("fresh-skill");
 	skills::Load(base + "/skills", base + "/proj/.claude/skills");
-	const auto* fresh2 = skills::Find("fresh-skill");
+	const auto fresh2 = skills::Find("fresh-skill");
 	std::cout << "FRESH_USES2=" << (fresh2 ? fresh2->uses : -1) << "\n";
 	std::cout << "FRESH_LASTUSED_SET=" << (fresh2 && fresh2->lastUsed > 0) << "\n";
 
@@ -101,8 +101,8 @@ int main(int argc, char** argv) {
 	// Garbage mark disabled (0) so this exercises stale/archived only;
 	// the garbage transition is asserted by LL4b below.
 	skills::ApplyLifecycle(30, 90, 0);
-	const auto* oldS = skills::Find("old-skill");
-	const auto* freshS = skills::Find("fresh-skill");
+	const auto oldS = skills::Find("old-skill");
+	const auto freshS = skills::Find("fresh-skill");
 	auto norm = [](const std::string& s) {
 		return s.empty() ? std::string("active") : s;
 	};
@@ -110,8 +110,8 @@ int main(int argc, char** argv) {
 	{
 		// Same skills, now with the garbage threshold live.
 		skills::ApplyLifecycle(30, 90, 180);
-		const auto* oldG   = skills::Find("old-skill");
-		const auto* freshG = skills::Find("fresh-skill");
+		const auto oldG = skills::Find("old-skill");
+		const auto freshG = skills::Find("fresh-skill");
 		std::cout << "OLD_STATE_GC="   << (oldG ? norm(oldG->state) : "MISSING") << "\n";
 		std::cout << "FRESH_STATE_GC=" << (freshG ? norm(freshG->state) : "MISSING") << "\n";
 	}
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
 	// Pinning revives an archived skill and exempts it.
 	skills::SetPinned("old-skill", true);
 	skills::ApplyLifecycle(30, 90);
-	const auto* pinned = skills::Find("old-skill");
+	const auto pinned = skills::Find("old-skill");
 	std::cout << "PINNED_FLAG=" << (pinned && pinned->pinned) << "\n";
 	std::cout << "PINNED_STATE=" << (pinned ? pinned->state : "MISSING") << "\n";
 

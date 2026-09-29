@@ -696,7 +696,7 @@ static std::string make_preview_block(
 // will execute, since that is the only reason this tool ever prompts.
 std::string preview_skill(const json& input) {
 	const std::string name = input.value("name", std::string{});
-	const skills::Skill* s = skills::Find(name);
+	const std::optional<skills::Skill> s = skills::Find(name);
 	if (!s) return {};
 
 	std::string out = "skill: " + name + "\n";

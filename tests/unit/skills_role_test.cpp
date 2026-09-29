@@ -14,10 +14,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 #include <sys/stat.h>
 #include <sys/time.h>
 
@@ -78,7 +81,7 @@ struct TempSkills {
 	void Load() const { skills::Load(root, std::string()); }
 };
 
-const skills::Skill* Find(const std::string& name)
+std::optional<skills::Skill> Find(const std::string& name)
 {
 	return skills::Find(name);
 }
@@ -93,8 +96,8 @@ TEST_CASE("a skill with no role is shared with everyone")
 	t.Write("shared-thing", "Everyone uses this.");
 	t.Load();
 
-	const skills::Skill* s = Find("shared-thing");
-	REQUIRE(s != nullptr);
+	const std::optional<skills::Skill> s = Find("shared-thing");
+	REQUIRE(s.has_value());
 	CHECK(s->role.empty());
 
 	// In scope for a named role and for no role at all.
@@ -110,8 +113,8 @@ TEST_CASE("a role's skill is scoped to that role")
 	t.Write("ship-it", "Release procedure.", "developer");
 	t.Load();
 
-	const skills::Skill* s = Find("ship-it");
-	REQUIRE(s != nullptr);
+	const std::optional<skills::Skill> s = Find("ship-it");
+	REQUIRE(s.has_value());
 	CHECK(s->role == "developer");
 
 	CHECK(skills::InScopeForRole(*s, "developer"));
@@ -200,8 +203,8 @@ TEST_CASE("a skill marked garbage survives the run that marked it")
 	// it: if nothing is marked, everything below passes for the wrong
 	// reason and the sweep is never exercised at all.
 	REQUIRE(skills::ApplyLifecycle(30, 90, 180) == 1);
-	const skills::Skill* marked = Find("doomed");
-	REQUIRE(marked != nullptr);
+	const std::optional<skills::Skill> marked = Find("doomed");
+	REQUIRE(marked.has_value());
 	REQUIRE(marked->state == "garbage");
 
 	// Still on disk: this run swept before it marked.
@@ -214,7 +217,7 @@ TEST_CASE("a skill marked garbage survives the run that marked it")
 	CHECK_FALSE(t.Exists("doomed"));
 
 	// And the in-memory registry no longer claims it exists.
-	CHECK(Find("doomed") == nullptr);
+	CHECK_FALSE(Find("doomed").has_value());
 }
 
 
@@ -270,4 +273,59 @@ TEST_CASE("menu scoping matches prompt scoping")
 
 	// And the one left out of the menu is left out of the prompt too.
 	CHECK(block.find("pick-colours") == std::string::npos);
+}
+
+
+TEST_CASE("what a reader holds survives a reload under it")
+{
+	// The old API returned references into a vector Load() cleared, so a
+	// skill looked up before a reload dangled after it.
+	TempSkills t;
+	t.Write("keeper", "Survives a reload");
+	t.Load();
+	const std::optional<skills::Skill> held = Find("keeper");
+	const std::vector<skills::Skill> all = skills::All();
+	REQUIRE(held.has_value());
+
+	skills::Load("/nonexistent", std::string());   // empties the set
+	CHECK_FALSE(Find("keeper").has_value());
+	CHECK(held->description == "Survives a reload");
+	REQUIRE(all.size() == 1);
+	CHECK(all[0].name == "keeper");
+}
+
+TEST_CASE("reloading while other threads read the set is safe")
+{
+	// The race from docs/DEV_RELOAD_PLAN.md §0(b): WriteSkill reloads on
+	// one conversation's worker while another composes its prompt. Before
+	// the snapshot change this is a use-after-free; run under the default
+	// allocator it tends to crash or return garbage within a few hundred
+	// iterations.
+	TempSkills t;
+	for (int i = 0; i < 20; ++i)
+		t.Write("skill-" + std::to_string(i), "Procedure number " + std::to_string(i));
+	t.Load();
+
+	std::atomic<bool> stop { false };
+	std::atomic<int>  bad  { 0 };
+	std::vector<std::thread> readers;
+	for (int r = 0; r < 4; ++r) {
+		readers.emplace_back([&] {
+			while (!stop.load()) {
+				const std::string block = skills::SystemBlock();
+				if (block.find("Procedure number") == std::string::npos) ++bad;
+				const std::optional<skills::Skill> s = Find("skill-7");
+				if (!s || s->description != "Procedure number 7") ++bad;
+				for (const skills::Skill& k : skills::All())
+					if (k.name.rfind("skill-", 0) != 0) ++bad;
+			}
+		});
+	}
+	for (int i = 0; i < 300; ++i) {
+		t.Load();
+		skills::RecordUse("skill-3");   // a mutator racing the readers too
+	}
+	stop.store(true);
+	for (std::thread& th : readers) th.join();
+	CHECK(bad.load() == 0);
 }
