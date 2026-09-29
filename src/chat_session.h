@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -350,6 +351,10 @@ public:
 
 private:
 	void _Spawn();   // shared worker launch used by all three StartX()
+	// What Task/StartTask sub-agents inherit from this session's turns —
+	// see the definition.
+	std::function<std::string()> _InheritedSystemComposer(
+		const std::string& workingDir) const;
 	// The body of RunDelegatedTurn, run with the claim held.
 	bool _DelegatedTurn(const std::string& from, const std::string& request,
 	                    std::string* reply, std::string* error,

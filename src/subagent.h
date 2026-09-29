@@ -1,9 +1,11 @@
 #ifndef HAIKU_CLAUDE_CLI_SUBAGENT_H
 #define HAIKU_CLAUDE_CLI_SUBAGENT_H
 
+#include <functional>
 #include <string>
 #include <vector>
 
+#include "agents.h"
 #include "config.h"
 
 // Detached sub-agent turns — the machinery behind the StartTask and
@@ -36,8 +38,8 @@ struct SpawnParams {
 	config::Auth auth;
 	std::string  model;
 	int          max_tokens = 4096;
-	// The parent's system prompt. A sub-agent's system prompt is its
-	// role body prepended to this, so project memory still applies.
+	// The turn's system prompt. What a sub-agent actually builds on is
+	// InheritedSystem(system_prompt) — see "What a sub-agent inherits".
 	// Named `system_prompt`, not `system`: flawfinder pattern-matches a
 	// bare `system` identifier as the CWE-78 shell call and reports a
 	// false positive on every use.
@@ -57,6 +59,43 @@ private:
 	SpawnParams        fOwned;
 	const SpawnParams* fPrev = nullptr;
 };
+
+// ── What a sub-agent inherits ─────────────────────────────────────────
+// A turn's own system prompt is the WRONG thing to hand a sub-agent in
+// the GUI: there it opens with the caller's identity and persona ("Your
+// name is Olof. You are the scrum master on this team… answer as
+// yourself"). Prepending a developer role to that told the sub-agent it
+// was the developer and then the scrum master — and a sub-agent with no
+// subagent_type was simply the scrum master again.
+//
+// So a session installs, for its turn, a way to compose the ROLE-FREE
+// base — project memory and the user's own instructions, no identity, no
+// persona — and Task and StartTask put the sub-agent's own role on top of
+// that. A generator rather than a string: it runs only when a sub-agent
+// is actually started, on the turn's thread, where the project's
+// registry and skills are installed. Nothing installed (the CLI, which
+// has no personas) = the turn's system prompt, unchanged.
+class ScopedInheritedSystem {
+public:
+	explicit ScopedInheritedSystem(std::function<std::string()> compose);
+	~ScopedInheritedSystem();
+	ScopedInheritedSystem(const ScopedInheritedSystem&)            = delete;
+	ScopedInheritedSystem& operator=(const ScopedInheritedSystem&) = delete;
+
+private:
+	std::function<std::string()>        fOwned;
+	const std::function<std::string()>* fPrev = nullptr;
+};
+
+// The system prompt a sub-agent started on this thread builds on: the
+// installed role-free base if there is one, else `turnSystem`.
+std::string InheritedSystem(const std::string& turnSystem);
+
+// The full system prompt for a sub-agent: `agent`'s role prompt (if any)
+// followed by the inherited base. Shared by Task and StartTask so the two
+// cannot drift apart again.
+std::string SubAgentSystem(const agents::Agent* agent,
+                           const std::string& turnSystem);
 
 // True when the calling thread can spawn — i.e. a ScopedSpawnParams is
 // installed and carries usable credentials. StartTask refuses with a

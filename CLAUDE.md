@@ -180,6 +180,12 @@ Three things there are easy to get wrong:
   another tab's model. Installing it in the one function both front-ends
   funnel through is why `StartTask` works in the CLI *and* the GUI with
   no front-end code.
+- **A sub-agent must not inherit the caller's identity.** In the GUI a
+  turn's system prompt opens with the caller's name and role persona, so
+  `Task` and `StartTask` build on the *role-free* base a `ChatSession`
+  installs (`subagent::ScopedInheritedSystem`), via the shared
+  `subagent::SubAgentSystem`. Building on the turn's own prompt made
+  every sub-agent the caller again (the "scrum master" bug).
 - **`tools::Context` is thread-local**, so a fresh thread inherits
   nothing and would resolve relative paths against the process cwd — in
   the GUI, wherever the app was launched from. It is copied explicitly

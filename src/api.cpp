@@ -1012,14 +1012,12 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 						tinput.value("description", std::string{"sub-agent"});
 					if (agent) sub_label = agent->name + ": " + sub_label;
 
-					// The sub-agent's system prompt is the parent system
-					// (so memory/behavior still apply) with the agent's
-					// body prepended as its specialization.
-					std::string sub_system = custom_system;
-					if (agent && !agent->prompt.empty()) {
-						sub_system = agent->prompt
-						           + (custom_system.empty() ? "" : "\n\n" + custom_system);
-					}
+					// The agent's body as its specialization, on top of what
+					// a sub-agent inherits: project memory and the user's
+					// instructions — never the CALLER's identity and persona
+					// (subagent.h, "What a sub-agent inherits").
+					const std::string sub_system =
+						subagent::SubAgentSystem(agent, custom_system);
 					const std::string sub_model =
 						agent ? agents::ResolveModel(*agent, model) : model;
 

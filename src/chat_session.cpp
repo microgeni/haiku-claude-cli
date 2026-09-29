@@ -27,6 +27,7 @@
 #include "team.h"
 #include <unistd.h>
 #include "skills.h"
+#include "subagent.h"
 #include "tee_sink.h"
 #include "telegram.h"
 #include "tools.h"
@@ -458,9 +459,11 @@ ChatSession::_Spawn()
 	// fWorkerMessages is mutated through `this`; the owning thread does not
 	// touch it until after Join() in the MSG_WORKER_DONE handler, so there
 	// is no data race.
+	const std::function<std::string()> inheritCompose =
+		_InheritedSystemComposer(effectiveDir);
 	fWorker = std::thread([this, auth, model, maxTokens, systemPrompt, sink,
 	                       remote, promptText, target, workingDir, planMode,
-	                       allowedTools]() {
+	                       allowedTools, inheritCompose]() {
 		// Anchor tool execution to THIS session's working directory. The
 		// context is thread-local, so two tabs running turns at once each
 		// get their own sandbox root instead of sharing the process cwd
@@ -487,6 +490,8 @@ ChatSession::_Spawn()
 		// Plan mode gates which tools are even advertised to the model, so
 		// it must be this session's value on the worker too.
 		api::ScopedPlanMode planScope(planMode);
+		// Sub-agents build on the role-free base, not on systemPrompt.
+		subagent::ScopedInheritedSystem inherit(inheritCompose);
 		fCancel.store(false, std::memory_order_relaxed);
 
 		// Nothing may escape this lambda: an exception leaving a
@@ -867,6 +872,24 @@ ChatSession::_RoleSystemPrompt() const
 }
 
 
+// What a sub-agent started from this session's turn (Task, StartTask)
+// builds on: project memory and the user's own instructions, composed
+// WITHOUT this session's identity and role persona — those belong to this
+// person, not to whoever they delegate to (subagent.h, "What a sub-agent
+// inherits"). Composed under an empty role so the skills index shows only
+// shared skills, not this person's role-scoped ones. Copies are taken now,
+// on the calling thread; the returned generator runs later on the turn's
+// thread, where the project's registry and skills are installed.
+std::function<std::string()>
+ChatSession::_InheritedSystemComposer(const std::string& workingDir) const
+{
+	return [userPrompt = fSystemPrompt, workingDir]() {
+		skills::ScopedRole noRole{std::string()};
+		return config::ComposeSystem(userPrompt, workingDir);
+	};
+}
+
+
 // The project's roles. Set by the owning window; otherwise resolved from
 // this session's own project directory, so a session that never had one
 // handed to it still sees the right team rather than an empty registry.
@@ -1090,6 +1113,10 @@ ChatSession::_DelegatedTurn(const std::string& from,
 		// (skills.h, "Which set").
 		skills::ScopedSkills   skillSet(skills::ForProject(ProjectDir()));
 		skills::ScopedRole     skillScope(Role());
+		// A sub-agent started in THIS colleague's turn inherits their
+		// role-free base — not theirs with persona, and not the asker's.
+		subagent::ScopedInheritedSystem inherit(
+			_InheritedSystemComposer(effectiveDir));
 		// The asker's cancel flag stays installed on this thread: Stop in
 		// the asker's tab stops the colleague's turn too, which is what a
 		// user pressing Stop means.

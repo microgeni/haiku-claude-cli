@@ -99,6 +99,36 @@ Status Snapshot(const std::shared_ptr<Entry>& e) {
 
 }  // namespace
 
+namespace {
+thread_local const std::function<std::string()>* tl_inherit = nullptr;
+}
+
+ScopedInheritedSystem::ScopedInheritedSystem(std::function<std::string()> compose)
+	:
+	fOwned(std::move(compose)),
+	fPrev(tl_inherit)
+{
+	tl_inherit = &fOwned;
+}
+
+ScopedInheritedSystem::~ScopedInheritedSystem()
+{
+	tl_inherit = fPrev;
+}
+
+std::string InheritedSystem(const std::string& turnSystem)
+{
+	return (tl_inherit != nullptr && *tl_inherit) ? (*tl_inherit)() : turnSystem;
+}
+
+std::string SubAgentSystem(const agents::Agent* agent,
+                           const std::string& turnSystem)
+{
+	const std::string base = InheritedSystem(turnSystem);
+	if (agent == nullptr || agent->prompt.empty()) return base;
+	return agent->prompt + (base.empty() ? "" : "\n\n" + base);
+}
+
 ScopedSpawnParams::ScopedSpawnParams(SpawnParams params)
 {
 	fOwned     = std::move(params);
@@ -143,12 +173,9 @@ std::string Start(const std::string& label, const std::string& prompt,
 
 	const SpawnParams params = *tl_params;   // copy before we leave the thread
 
-	std::string sub_system = params.system_prompt;
-	if (agent && !agent->prompt.empty()) {
-		sub_system = agent->prompt
-		           + (params.system_prompt.empty()
-		              ? "" : "\n\n" + params.system_prompt);
-	}
+	// Composed HERE, on the parent turn's thread: the role-free base is
+	// generated from scopes that exist only on this thread.
+	const std::string sub_system = SubAgentSystem(agent, params.system_prompt);
 	const std::string sub_model =
 		agent ? agents::ResolveModel(*agent, params.model) : params.model;
 

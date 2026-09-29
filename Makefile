@@ -697,7 +697,14 @@ $(UNIT_BUILDDIR)/tools_context_test: tests/unit/tools_context_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
 	    tests/unit/tools_context_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
 
+# Links the real subagent.cpp the same way (it reaches api:: and tools::).
+$(UNIT_BUILDDIR)/subagent_system_test: tests/unit/subagent_system_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/subagent_system_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
+             $(UNIT_BUILDDIR)/subagent_system_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \
