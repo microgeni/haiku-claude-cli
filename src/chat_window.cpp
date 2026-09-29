@@ -1224,6 +1224,13 @@ void ChatWindow::_BuildMenuBar()
 	fileMenu->AddItem(new BMenuItem("Export Transcript\xE2\x80\xA6", // …
 		new BMessage(gui::MSG_EXPORT), 'E'));
 	fileMenu->AddSeparatorItem();
+	// Restart belongs to the application, not this window: every window
+	// saves, the app quits, and main() starts the executable again — the
+	// way to pick up a new build without losing your place.
+	BMenuItem* restart = new BMenuItem("Restart",
+		new BMessage(gui::MSG_RESTART));
+	restart->SetTarget(be_app);
+	fileMenu->AddItem(restart);
 	fileMenu->AddItem(new BMenuItem("Quit",
 		new BMessage(B_QUIT_REQUESTED), 'Q'));
 	fMenuBar->AddItem(fileMenu);

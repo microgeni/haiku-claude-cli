@@ -1,7 +1,7 @@
 # Smart reloading: developing against a live GUI
 
 Design note, architect (Signe Löfgren), for Filip Blom.
-Status: design written 2026-09-29 05:54. Items 1–7 of §6 are now done
+Status: design written 2026-09-29 05:54. Items 1–8 of §6 are now done
 (see the "Progress" note under §6); the rest is still design only.
 Verified against `dev` at the time of writing; line references are
 indicative, not load-bearing.
@@ -388,7 +388,17 @@ one". Items 7–9 are what make it feel designed rather than tolerated.
   — it neither answers `hey` nor saves prefs. Give a test profile a
   dummy `ANTHROPIC_API_KEY`. And a test window takes keyboard focus:
   don't run one on a desktop someone is typing on.
-- 8–11 — not started.
+- 8 — done. File ▸ Restart posts `MSG_RESTART` to the app, which asks
+  first if any turn is running (`ChatSession::AnyBusy`), sets a flag and
+  quits normally; `main()` then `execv`s the executable, found from the
+  app image rather than `argv[0]`, with no arguments — the layout comes
+  back from prefs, and a Genio `--prompt` is not re-sent. A refused quit
+  clears the flag. Verified with a window-less test app mirroring
+  `main()`: after the `BApplication` is destroyed, exec re-registers the
+  same team under a `B_SINGLE_LAUNCH` signature, keeps the environment,
+  and finds its own path from `/`. **Not yet run as the real GUI** (it
+  would take keyboard focus on a desktop in use).
+- 9–11 — not started.
 
 ## 7. To be checked on real Haiku, not reasoned about
 

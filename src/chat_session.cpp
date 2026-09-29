@@ -954,6 +954,16 @@ ChatSession::RetireAll(const std::vector<ChatSession*>& sessions)
 }
 
 
+bool
+ChatSession::AnyBusy()
+{
+	std::lock_guard<std::mutex> lock(g_liveMutex);
+	for (const ChatSession* s : g_live)
+		if (s->fWorkerRunning.load() || s->fDelegated.load()) return true;
+	return false;
+}
+
+
 ChatSession*
 ChatSession::CurrentOnThread()
 {

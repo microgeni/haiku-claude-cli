@@ -8,7 +8,10 @@
 #include <TextControl.h>
 #include <TextView.h>
 #include <Window.h>
+#include <image.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <climits>
 #include <string>
@@ -30,6 +33,35 @@
 // Application signature registered in Haiku's MIME database.
 // Must match the BEOS:APP_SIG attribute stamped onto the binary.
 static const char* kAppSig = "application/x-vnd.Microgeni-claude-gui";
+
+// Set by File ▸ Restart; main() acts on it once the application is gone.
+// Cleared again if the quit it triggers is refused.
+static std::atomic<bool> g_restartAfterQuit { false };
+
+// Replace this process with a fresh run of the same executable.
+//
+// The path comes from the running image, not argv[0], which may be
+// relative to a directory the app has since left. It is the PATH that is
+// re-run, so after `make install-gui` (a rename over the old file) this
+// starts the new build. Only the executable is passed, deliberately not
+// the original arguments: a Genio --prompt would be seeded again, and it
+// would stop the tabs from being restored — the windows, their projects,
+// tabs, scroll and drafts all come back from the saved layout instead.
+// Returns only on failure.
+static void RestartSelf()
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+		if (info.type != B_APP_IMAGE) continue;
+		char* const argv[] = { info.name, nullptr };
+		execv(info.name, argv);  // flawfinder: ignore
+		fprintf(stderr, "Claude: restart failed: could not exec %s\n",
+		        info.name);
+		return;
+	}
+	fprintf(stderr, "Claude: restart failed: executable not found\n");
+}
 
 // ---------------------------------------------------------------------------
 // AuthWindow — modal sign-in dialog shown when no credentials are found.
@@ -457,13 +489,36 @@ public:
 		// flag must drop again or later window closes would stop
 		// recording the layout.
 		const bool quit = BApplication::QuitRequested();
-		if (!quit) ChatWindow::SetAppQuitting(false);
+		if (!quit) {
+			ChatWindow::SetAppQuitting(false);
+			// A refused quit abandons a pending restart too: otherwise the
+			// NEXT ordinary quit, maybe hours later, would relaunch the app.
+			g_restartAfterQuit = false;
+		}
 		return quit;
 	}
 
 	void MessageReceived(BMessage* msg) override
 	{
 		switch (msg->what) {
+			case gui::MSG_RESTART: {
+				// A restart ends every running turn, exactly as Quit does;
+				// say so first rather than silently discard someone's
+				// half-finished reply. Never restart without the user.
+				if (ChatSession::AnyBusy()) {
+					BAlert* busy = new BAlert("Restart",
+					    "A conversation is still working. Restarting stops "
+					    "it, and the reply in progress is lost.",
+					    "Cancel", "Restart anyway", nullptr,
+					    B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+					busy->SetShortcut(0, B_ESCAPE);
+					if (busy->Go() != 1) break;
+				}
+				g_restartAfterQuit = true;
+				PostMessage(B_QUIT_REQUESTED);
+				break;
+			}
+
 			case gui::MSG_NEW_WINDOW: {
 				// Either "open this project in a window" (from Open
 				// Project / Open Recent, which name one) or File ▸ New
@@ -566,7 +621,17 @@ private:
 int main()
 {
 	api::GlobalInit();
-	ClaudeGuiApp app;
-	app.Run();
+	{
+		ClaudeGuiApp app;
+		app.Run();
+	}
+	// File ▸ Restart. Here and nowhere earlier: the BApplication is gone,
+	// so the registrar has let go of this team and B_SINGLE_LAUNCH cannot
+	// turn the new launch into a message to ourselves, and every window
+	// has saved its layout on the ordinary quit path. exec (not Launch)
+	// keeps the environment — CLAUDE_CONFIG_DIR in a dev profile — and
+	// replaces this team rather than racing a second one.
+	if (g_restartAfterQuit)
+		RestartSelf();
 	return 0;
 }

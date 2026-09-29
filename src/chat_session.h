@@ -139,6 +139,11 @@ public:
 	bool Retire();
 	static bool RetireAll(const std::vector<ChatSession*>& sessions);
 
+	// True when any live session in the process has a turn running — its
+	// own or a colleague's. Safe from any thread (the live-list lock), so
+	// the application can ask before a restart without locking windows.
+	static bool AnyBusy();
+
 	// The session whose turn is running on the calling thread, or null.
 	static ChatSession* CurrentOnThread();
 

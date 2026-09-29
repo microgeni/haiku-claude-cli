@@ -175,6 +175,12 @@ constexpr uint32_t MSG_SELECT_ALL      = 'SLAL';
 // been laid out at the window's real width.
 constexpr uint32_t MSG_APPLY_SCROLL    = 'APSC';
 
+// File ▸ Restart, handled by the application: quit normally (every window
+// saves its layout), then exec the executable again once the BApplication
+// is gone — so a rebuilt binary is picked up with tabs, scroll and drafts
+// intact. See main() in app_main_gui.cpp.
+constexpr uint32_t MSG_RESTART         = 'RSTR';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H
