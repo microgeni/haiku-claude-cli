@@ -24,6 +24,8 @@
 #include "learn.h"
 #include "paths.h"
 #include "session_store.h"
+#include "team.h"
+#include <unistd.h>
 #include "skills.h"
 #include "tee_sink.h"
 #include "telegram.h"
@@ -981,18 +983,13 @@ ChatSession::AddNote(const std::string& note)
 void
 ChatSession::InstallTeamHooks()
 {
-	// The team is everyone in the tree for the asker's project — not only
-	// the people whose tabs happen to be open. On-disk people are found
-	// through the session store; a colleague who is not live is opened on
-	// demand (MSG_OPEN_PERSON to the asker's window) and waited for.
+	// The team is <project>/.claude/team and nothing else (team.h): no
+	// global session store, no live tabs from other projects, no fallback.
+	// Each member's conversation is the session file the team file names;
+	// a colleague who is not live is opened on demand (MSG_OPEN_PERSON to
+	// the asker's window) and waited for.
 	auto onDisk = [](const std::string& projectDir) {
-		std::vector<session::SessionInfo> people;
-		for (const session::SessionInfo& s : session::List()) {
-			if (s.person.empty()) continue;
-			if (!paths::SameProject(s.project, projectDir)) continue;
-			people.push_back(s);
-		}
-		return people;
+		return team::Load(projectDir);
 	};
 	auto lower = [](std::string s) {
 		for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -1007,30 +1004,20 @@ ChatSession::InstallTeamHooks()
 	tools::SetTeamHooks(
 		[=]() {
 			std::vector<tools::TeamMember> roster;
-			std::set<std::string> seen;   // by session path
 			const ChatSession* asker = tl_current;
 			const std::string projectDir = asker ? asker->ProjectDir() : std::string();
-			// Live tabs count only if they are in the asker's project: a
-			// colleague open in another project's window is not this team.
-			for (ChatSession* s : AllLive()) {
-				if (s->Person().empty()) continue;
-				if (!paths::SameProject(s->ProjectDir(), projectDir)) continue;
-				seen.insert(s->SessionPath());
-				roster.push_back({ s->Person(), jobOf(s->Role()) });
-			}
-			for (const session::SessionInfo& p : onDisk(projectDir)) {
-				if (seen.count(p.path)) continue;
-				roster.push_back({ p.person, jobOf(p.role) });
-			}
+			for (const team::Member& m : onDisk(projectDir))
+				roster.push_back({ m.name, jobOf(m.role) });
 			return roster;
 		},
 		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
 			ChatSession* asker = tl_current;
 			ChatSession* target = FindByPersonOrRole(who);
-			// Same rule as the roster: a live tab in another project is
-			// not on this team, however well its name matches.
-			if (target != nullptr && asker != nullptr
-			    && !paths::SameProject(target->ProjectDir(), asker->ProjectDir()))
+			// Same rule as the roster: a live tab counts only if its
+			// conversation is one the asker's team file names.
+			if (target != nullptr && (asker == nullptr
+			    || team::FindBySession(onDisk(asker->ProjectDir()),
+			                           target->SessionPath()) == nullptr))
 				target = nullptr;
 
 			if (target == nullptr && asker != nullptr) {
@@ -1040,10 +1027,16 @@ ChatSession::InstallTeamHooks()
 				// are on a worker thread), so this is a short wait.
 				const std::string want = lower(who);
 				std::string path;
-				for (const session::SessionInfo& p : onDisk(asker->ProjectDir())) {
-					if (lower(p.person) == want || lower(p.role) == want
+				for (const team::Member& p : onDisk(asker->ProjectDir())) {
+					if (lower(p.name) == want || lower(p.role) == want
 					    || lower(jobOf(p.role)) == want) {
-						path = p.path;
+						path = team::SessionPath(p);
+						if (path.empty() || access(path.c_str(), F_OK) != 0)
+							return {"error: " + p.name + " is on the team but "
+							        "has no conversation file (" + (path.empty()
+							        ? std::string("none named in .claude/team")
+							        : path) + "). Tell the user; do not improvise.",
+							        true};
 						break;
 					}
 				}
@@ -1099,15 +1092,10 @@ ChatSession::InstallTeamHooks()
 				return {"error: Assign needs a conversation to assign from", true};
 			const std::string want = lower(who);
 			std::string person;
-			for (ChatSession* s : AllLive())
-				if (!s->Person().empty() && lower(s->Person()) == want
-				    && paths::SameProject(s->ProjectDir(), asker->ProjectDir()))
-					{ person = s->Person(); break; }
-			if (person.empty())
-				for (const session::SessionInfo& p : onDisk(asker->ProjectDir()))
-					if (lower(p.person) == want || lower(p.role) == want
-					    || lower(jobOf(p.role)) == want)
-						{ person = p.person; break; }
+			for (const team::Member& p : onDisk(asker->ProjectDir()))
+				if (lower(p.name) == want || lower(p.role) == want
+				    || lower(jobOf(p.role)) == want)
+					{ person = p.name; break; }
 			if (person.empty()) {
 				std::string names;
 				for (const tools::TeamMember& m : tools::TeamRoster())

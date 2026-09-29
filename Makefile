@@ -277,6 +277,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
+    $(SRCDIR)/team.cpp              \
     $(SRCDIR)/board.cpp             \
     $(SRCDIR)/reports.cpp           \
     $(SRCDIR)/reports_window.cpp    \
@@ -619,6 +620,12 @@ $(UNIT_BUILDDIR)/paths_project_test: tests/unit/paths_project_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/paths_project_test.cpp src/paths.cpp
 
+# team:: — <project>/.claude/team parsing and editing; pure TU + paths.cpp.
+$(UNIT_BUILDDIR)/team_test: tests/unit/team_test.cpp src/team.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/team_test.cpp src/team.cpp src/paths.cpp
+
 # tools context / sandbox test — tools.cpp is not a pure TU (curl, mcp,
 # skills, tui), so this links against the CLI object set minus main.o.
 TOOLS_TEST_OBJS := $(filter-out $(BUILDDIR)/main.o,$(OBJS))
@@ -632,6 +639,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \
              $(UNIT_BUILDDIR)/paths_project_test \
+             $(UNIT_BUILDDIR)/team_test \
              $(UNIT_BUILDDIR)/tools_context_test
 
 # GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).

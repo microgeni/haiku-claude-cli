@@ -39,6 +39,7 @@
 #include "project_tree.h"
 #include "role_dialog.h"
 #include "session_store.h"
+#include "team.h"
 
 // ---------------------------------------------------------------------------
 // Sidebar visibility
@@ -244,13 +245,12 @@ void ChatWindow::_RefreshUnreadCounts()
 // just happened.
 std::vector<board_ui::Person> ChatWindow::_TeamRoster() const
 {
+	// The team file is the only source (team.h); no file, no team.
 	std::vector<board_ui::Person> roster;
-	for (const session::SessionInfo& s : session::List()) {
-		if (s.person.empty()) continue;
-		if (!paths::SameProject(s.project, fProjectDir)) continue;
+	for (const team::Member& s : team::Load(fProjectDir)) {
 		board_ui::Person p;
-		p.name        = s.person;
-		p.sessionPath = s.path;
+		p.name        = s.name;
+		p.sessionPath = team::SessionPath(s);
 		// The fallback colour is the role's, the same one the tree draws
 		// initials in, so a person looks the same everywhere.
 		if (fAgents != nullptr && !s.role.empty()) {
@@ -584,14 +584,23 @@ void ChatWindow::_RefreshSessionList()
 {
 	if (fTree == nullptr) return;
 
+	// People come from <project>/.claude/team only: a session is shown as
+	// a person when the team file names it, under the name and role the
+	// file gives. A session that carries a person but is not in the file
+	// is not on this team and is not shown. Plain chats (no person) keep
+	// the old rule: unfiled ones are browsable in any window.
+	const std::vector<team::Member> members = team::Load(fProjectDir);
 	std::vector<session::SessionInfo> shown;
-	for (const session::SessionInfo& s : session::List()) {
-		// Unfiled chats (no project) stay browsable in any window; a person
-		// is shown only under their own project — the tree is the team.
+	for (session::SessionInfo s : session::List()) {
+		if (const team::Member* m = team::FindBySession(members, s.path)) {
+			s.person = m->name;
+			s.role   = m->role;
+			shown.push_back(s);
+			continue;
+		}
+		if (!s.person.empty()) continue;
 		if (!fProjectDir.empty() && !s.project.empty()
 		    && !paths::SameProject(s.project, fProjectDir))
-			continue;
-		if (!s.person.empty() && !paths::SameProject(s.project, fProjectDir))
 			continue;
 		shown.push_back(s);
 	}
@@ -669,8 +678,7 @@ void ChatWindow::_SyncTreeOpenState()
 // A person's name is how Ask/Assign reach them (FindByPersonOrRole matches
 // case-insensitively, first hit wins), so two people in one project must
 // never share one. This is the single check both creation and rename go
-// through. "This project" is the same set the tree shows: sessions filed
-// under this root, plus legacy ones filed under none.
+// through. "This project" is the team file, <project>/.claude/team.
 bool ChatWindow::_PersonNameTaken(const std::string& name,
                                   const std::string& exceptPath,
                                   session::SessionInfo* holder) const
@@ -683,30 +691,18 @@ bool ChatWindow::_PersonNameTaken(const std::string& name,
 	const std::string want = lower(name);
 	if (want.empty()) return false;
 
-	// Open tabs first: a person made a moment ago has a name but no file
-	// yet (nothing is saved until their first turn), and open sessions are
-	// what FindByPersonOrRole tries first anyway.
-	for (ChatSession* s : ChatSession::AllLive()) {
-		if (s->Person().empty()) continue;
-		if (!exceptPath.empty() && s->SessionPath() == exceptPath) continue;
-		if (!fProjectDir.empty() && !s->ProjectDir().empty()
-		    && s->ProjectDir() != fProjectDir)
-			continue;
-		if (lower(s->Person()) == want) {
+	// The team file is the namespace: names route Ask/Assign, and the
+	// file is the only place they are looked up.
+	for (const team::Member& m : team::Load(fProjectDir)) {
+		const std::string path = team::SessionPath(m);
+		if (!exceptPath.empty() && path == exceptPath) continue;
+		if (lower(m.name) == want) {
 			if (holder) {
 				*holder = session::SessionInfo();
-				holder->path = s->SessionPath();
-				holder->person = s->Person();
-				holder->role = s->Role();
+				holder->path = path;
+				holder->person = m.name;
+				holder->role = m.role;
 			}
-			return true;
-		}
-	}
-	for (const session::SessionInfo& s : session::List()) {
-		if (s.person.empty() || s.path == exceptPath) continue;
-		if (!paths::SameProject(s.project, fProjectDir)) continue;
-		if (lower(s.person) == want) {
-			if (holder) *holder = s;
 			return true;
 		}
 	}
@@ -723,6 +719,15 @@ bool ChatWindow::_PersonNameTaken(const std::string& name,
 // statement than "same as the tab I was looking at".
 void ChatWindow::_NewSessionInRole(const std::string& role)
 {
+	// A person exists only as a line in <project>/.claude/team; a window
+	// with no project has no team file to put them in.
+	if (fProjectDir.empty()) {
+		BAlert* a = new BAlert("New person", "Open a project first: a team "
+			"lives in the project's .claude/team file.", "OK", nullptr,
+			nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return;
+	}
 	// Draw until the name is free in this project. The pool is ~1700
 	// names, so a handful of draws is plenty until a project has hundreds
 	// of people; past that, number the name rather than spin.
@@ -754,6 +759,11 @@ void ChatWindow::_NewSessionInRole(const std::string& role)
 		}
 	}
 	session->Save();
+	std::string file = session->SessionPath();
+	file = file.substr(file.rfind('/') + 1);
+	if (file.size() > 8 && file.compare(file.size() - 8, 8, ".session") == 0)
+		file.resize(file.size() - 8);
+	team::Append(fProjectDir, { name, role, file });
 	// The face is initials in the role colour by default (nothing stored);
 	// Choose picture… offers the pool and the user's own images.
 	_SyncChromeToSession();
@@ -812,6 +822,7 @@ void ChatWindow::_RenamePerson()
 	}
 
 	if (session::SetPerson(path, name)) {
+		team::SetName(fProjectDir, path, name);
 		if (openTab != nullptr && openTab->Session() != nullptr) {
 			openTab->Session()->SetPerson(name);
 			fTabView->RefreshTabLabels();
@@ -1430,10 +1441,14 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 	ChatSession* target = nullptr;
 	if (!task.assignee.empty()) {
 		target = ChatSession::FindByPersonOrRole(task.assignee);
+		// A live tab only counts if this project's team file names it.
+		if (target != nullptr && team::FindBySession(team::Load(fProjectDir),
+		                                             target->SessionPath()) == nullptr)
+			target = nullptr;
 		if (target == nullptr) {
-			for (const session::SessionInfo& s : session::List()) {
-				if (s.person == task.assignee) {
-					_OpenSessionInTab(s.path, /*bringToFront=*/false);
+			for (const team::Member& m : team::Load(fProjectDir)) {
+				if (m.name == task.assignee && !team::SessionPath(m).empty()) {
+					_OpenSessionInTab(team::SessionPath(m), /*bringToFront=*/false);
 					target = ChatSession::FindByPersonOrRole(task.assignee);
 					break;
 				}

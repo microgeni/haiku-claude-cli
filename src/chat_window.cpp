@@ -93,6 +93,7 @@
 #include "tools.h"
 #include "paths.h"
 #include "session_store.h"
+#include "team.h"
 #include "telegram.h"
 #include "transcript_export.h"
 #include "gui_widgets.h"
@@ -1699,7 +1700,11 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				const std::string role = fSettings->Role();
 				const bool roleChanged = role != _Session()->Role();
 				_Session()->SetRole(role);
-				if (roleChanged) _RefreshSessionList();
+				if (roleChanged) {
+					// The team file holds the role the roster shows.
+					team::SetRole(fProjectDir, _Session()->SessionPath(), role);
+					_RefreshSessionList();
+				}
 
 				// The project default is per-window and lives on the
 				// project directory itself, so it is written straight to
