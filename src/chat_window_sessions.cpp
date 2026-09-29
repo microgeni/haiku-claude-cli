@@ -1079,6 +1079,12 @@ void ChatWindow::_MoveFrontTabTo(ChatWindow* target)
 	ChatTabView* const view = fTabView->DetachTab(index);
 	if (view == nullptr) return;
 
+	// The remote-control bridge belongs to THIS window and dies with it
+	// (or when it is switched off here, which only walks this window's
+	// tabs). A moved session must not carry the borrowed pointer away.
+	if (view->Session() != nullptr)
+		view->Session()->SetRemote(nullptr);
+
 	BMessage handoff(gui::MSG_ADOPT_TAB);
 	handoff.AddPointer("view", view);
 	target->PostMessage(&handoff);

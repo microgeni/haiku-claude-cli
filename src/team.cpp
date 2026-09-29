@@ -41,9 +41,27 @@ bool ParseLine(const std::string& line, Member& m)
 	return true;
 }
 
+// A field as it may be written: '|' separates fields and a line break
+// ends the record, so either one inside a name would silently shift the
+// role into the session column or split one person into two. Names come
+// from the user (Rename Person) and from the model (roles), so this is
+// enforced at the one point every write passes through.
+std::string CleanField(const std::string& s)
+{
+	std::string out;
+	out.reserve(s.size());
+	for (char c : s) {
+		if (c == '|') out += '/';
+		else if (c == '\n' || c == '\r' || c == '\t') out += ' ';
+		else out += c;
+	}
+	return Trim(out);
+}
+
 std::string Format(const Member& m)
 {
-	return m.name + " | " + m.role + " | " + m.session;
+	return CleanField(m.name) + " | " + CleanField(m.role) + " | "
+		+ CleanField(m.session);
 }
 
 bool ReadAll(const std::string& path, std::string& out)
@@ -189,7 +207,7 @@ bool Remove(const std::string& projectDir, const std::string& sessionPath)
 bool Append(const std::string& projectDir, const Member& m)
 {
 	const std::string path = Path(projectDir);
-	if (path.empty() || m.name.empty()) return false;
+	if (path.empty() || CleanField(m.name).empty()) return false;
 	mkdir(path.substr(0, path.rfind('/')).c_str(), 0755);   // .claude/
 	std::string text;
 	const bool exists = ReadAll(path, text);
@@ -209,6 +227,9 @@ bool Append(const std::string& projectDir, const Member& m)
 bool SetName(const std::string& projectDir, const std::string& sessionPath,
              const std::string& name)
 {
+	// An empty name would write a line Parse() skips: the person would
+	// vanish from the team while their conversation lived on.
+	if (CleanField(name).empty()) return false;
 	return EditBySession(projectDir, sessionPath,
 	                     [&](Member& m) { m.name = name; return true; });
 }

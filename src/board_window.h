@@ -30,11 +30,14 @@ class BStringView;
 //
 // This reverses an earlier decision recorded here, that the board had to be
 // a window because "a tab IS a conversation" and a non-conversation tab
-// would turn every ChatWindow::_Session() call into a null case. That turned
-// out not to be true: ClaudeTabView::FrontTab() and TabAt() already
-// dynamic_cast to ChatTabView and return null for anything else, _Session()
-// already resolves through that null, and every call site was already
-// guarded. A board tab makes the chat chrome inert rather than unsafe.
+// would turn every ChatWindow::_Session() call into a null case. It does:
+// ClaudeTabView::FrontTab() and TabAt() dynamic_cast to ChatTabView, so
+// with the board in front _Session() IS null. The claim once made here,
+// that every call site was already guarded, was false — Settings, Export,
+// the Model menu and Remote Control dereferenced it unchecked, and opening
+// Settings from the board tab crashed the app (2026-09-29). Any code that
+// runs from a menu, a timer or an async reply must treat _Session() as
+// nullable. A board tab makes the chat chrome inert, and only that.
 //
 // Neither form owns any policy. Running a task, marking it done,
 // reassigning and deleting are all things ChatWindow already does, so every

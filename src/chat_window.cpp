@@ -1507,6 +1507,11 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 
 void ChatWindow::_PopulateModelMenu()
 {
+	// Needs a conversation for the current model and the auth to fetch
+	// with; there is always one at build time, but a caller running with
+	// the board tab in front would otherwise crash here.
+	if (fModelMenu == nullptr || _Session() == nullptr) return;
+
 	// Populate immediately with the hard-coded fallback so the menu is
 	// usable right away, then kick off a background fetch to replace it.
 	auto addItem = [&](const std::string& id, const std::string& label, bool mark) {
@@ -1693,23 +1698,30 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// fSettings is a separate BWindow (its own looper); lock it before
 		// touching its views from this (the main window's) thread.
 		if (fSettings && fSettings->Lock()) {
+			// Null whenever the front tab is not a conversation (the board
+			// tab). The per-session half of the dialog is then skipped;
+			// the project half still applies.
+			ChatSession* const session = _Session();
 			if (fSettings->IsOpen()) {
 				// Dialog is open — closing it: read back edited values.
-				_Session()->SetSystemPrompt(fSettings->SystemPrompt());
-				_Session()->SetMaxTokens(fSettings->MaxTokens());
-				_Session()->SetNotificationsEnabled(fSettings->NotificationsEnabled());
-				_Session()->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
-				_Session()->SetWorkingDir(fSettings->WorkingDir());
+				if (session != nullptr) {
+					session->SetSystemPrompt(fSettings->SystemPrompt());
+					session->SetMaxTokens(fSettings->MaxTokens());
+					session->SetNotificationsEnabled(
+						fSettings->NotificationsEnabled());
+					session->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
+					session->SetWorkingDir(fSettings->WorkingDir());
 
-				// Role change re-files the conversation in the tree; the
-				// attribute follows on the next auto-save.
-				const std::string role = fSettings->Role();
-				const bool roleChanged = role != _Session()->Role();
-				_Session()->SetRole(role);
-				if (roleChanged) {
-					// The team file holds the role the roster shows.
-					team::SetRole(fProjectDir, _Session()->SessionPath(), role);
-					_RefreshSessionList();
+					// Role change re-files the conversation in the tree; the
+					// attribute follows on the next auto-save.
+					const std::string role = fSettings->Role();
+					const bool roleChanged = role != session->Role();
+					session->SetRole(role);
+					if (roleChanged) {
+						// The team file holds the role the roster shows.
+						team::SetRole(fProjectDir, session->SessionPath(), role);
+						_RefreshSessionList();
+					}
 				}
 
 				// The project default is per-window and lives on the
@@ -1725,7 +1737,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				// per-tab SetValues sync, so populate it here. The id list
 				// comes from the Model menu so the two can't disagree.
 				fSettings->SetProject(fProjectDir, fProjectDefaultModel, _ModelIds());
-				fSettings->SetRoleChoices(_RoleNames(), _Session()->Role());
+				fSettings->SetRoleChoices(_RoleNames(),
+					session != nullptr ? session->Role() : std::string());
 			}
 			fSettings->Toggle();
 			fSettings->Unlock();
@@ -2173,8 +2186,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 
 	case gui::MSG_EXPORT: {
-		// Nothing to export on an empty conversation.
-		if (_Session()->Messages().empty()) {
+		// Nothing to export from the board tab or an empty conversation.
+		ChatSession* const session = _Session();
+		if (session == nullptr) break;
+		if (session->Messages().empty()) {
 			BAlert* alert = new BAlert("Export Transcript",
 			    "There is no conversation to export yet.",
 			    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
@@ -2195,8 +2210,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			fExportPanel->SetButtonLabel(B_DEFAULT_BUTTON, "Export");
 		}
 		// Suggest a filename derived from the conversation topic.
-		std::string suggested = _Session()->Topic().empty()
-			? std::string("transcript") : _Session()->Topic();
+		std::string suggested = session->Topic().empty()
+			? std::string("transcript") : session->Topic();
 		for (char& c : suggested)
 			if (c == '/' || c == ':' || c < 32) c = ' ';
 		if (suggested.size() > 60) suggested.resize(60);
@@ -2256,6 +2271,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// The menu is on this window's own menu bar, so no cross-looper
 		// lock is needed; we are already in this window's looper thread.
 		if (!fModelMenu) break;
+		// The model to mark. Empty with the board tab in front: the menu
+		// is then rebuilt unmarked and re-synced on the next tab switch.
+		const std::string current = (_Session() != nullptr)
+			? _Session()->Model() : std::string();
 		fModelMenu->RemoveItems(0, fModelMenu->CountItems(), true);
 		bool found = false;
 		const char* id   = nullptr;
@@ -2270,13 +2289,13 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			BMessage* m = new BMessage(gui::MSG_MODEL_PICK);
 			m->AddString("model", sid.c_str());
 			BMenuItem* item = new BMenuItem(label.c_str(), m);
-			if (sid == _Session()->Model()) { item->SetMarked(true); found = true; }
+			if (sid == current) { item->SetMarked(true); found = true; }
 			fModelMenu->AddItem(item);
 		}
-		if (!found) {
+		if (!found && !current.empty()) {
 			BMessage* m = new BMessage(gui::MSG_MODEL_PICK);
-			m->AddString("model", _Session()->Model().c_str());
-			BMenuItem* item = new BMenuItem(_Session()->Model().c_str(), m);
+			m->AddString("model", current.c_str());
+			BMenuItem* item = new BMenuItem(current.c_str(), m);
 			item->SetMarked(true);
 			fModelMenu->AddItem(item, 0);
 		}
@@ -2286,7 +2305,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case gui::MSG_MODEL_PICK: {
 		const char* model = nullptr;
-		if (msg->FindString("model", &model) == B_OK && model) {
+		if (msg->FindString("model", &model) == B_OK && model
+		    && _Session() != nullptr) {
 			_Session()->SetModel(model);
 			_UpdateTitle();
 			if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
@@ -2718,10 +2738,20 @@ void ChatWindow::_ToggleRemote()
 	const bool running = fRemote && fRemote->Running();
 
 	if (running) {
-		// Stop and tear down the poller. Clear the session's borrowed
+		// Stop and tear down the poller. Clear every session's borrowed
 		// pointer first so a turn launched during teardown cannot mirror
-		// into a dying RemoteControl.
-		_Session()->SetRemote(nullptr);
+		// into a dying RemoteControl. Every tab, not just the front one:
+		// the pointer was lent to whichever tab was in front when remote
+		// control started, and the user may have switched since — the
+		// session left holding it would then mirror its next turn into
+		// freed memory.
+		if (fTabView != nullptr) {
+			for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+				ChatTabView* const tab = fTabView->TabAt(i);
+				if (tab != nullptr && tab->Session() != nullptr)
+					tab->Session()->SetRemote(nullptr);
+			}
+		}
 		fRemote->Stop();
 		fRemote.reset();
 		if (fRemoteItem) fRemoteItem->SetMarked(false);
@@ -2731,7 +2761,19 @@ void ChatWindow::_ToggleRemote()
 		return;
 	}
 
-	// Starting: validate the telegram config first so we can give a clear
+	// Starting: the bridge is lent to a conversation, so one must be in
+	// front (not the board tab).
+	ChatSession* const session = _Session();
+	if (session == nullptr) {
+		if (fRemoteItem) fRemoteItem->SetMarked(false);
+		BAlert* a = new BAlert("Remote Control", "Switch to a conversation "
+			"tab first: remote control mirrors a conversation.", "OK",
+			nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		a->Go(nullptr);
+		return;
+	}
+
+	// Validate the telegram config first so we can give a clear
 	// reason rather than silently doing nothing.
 	const config::Config cfg = config::Load();
 	std::string why;
@@ -2746,10 +2788,15 @@ void ChatWindow::_ToggleRemote()
 	try {
 		// The auth getter hands the bridge a fresh copy of our session auth
 		// before each remote turn, so it piggybacks on the same credentials.
+		// It runs on the bridge's thread, possibly with the board tab in
+		// front, so it must survive there being no conversation.
 		fRemote = std::make_unique<telegram::RemoteControl>(
 			cfg,
-			[this] { return _Session()->Auth(); },
-			_Session()->SystemPrompt());
+			[this] {
+				ChatSession* const s = _Session();
+				return s != nullptr ? s->Auth() : config::ResolveAuth();
+			},
+			session->SystemPrompt());
 
 		// Each ChatWindow registers itself as a session, so the poller must
 		// NOT register a duplicate session of its own. It is purely the
@@ -2774,14 +2821,18 @@ void ChatWindow::_ToggleRemote()
 			// Give the registry a meaningful label so /sessions on the
 			// phone shows the conversation topic rather than a bare ID.
 			fRemote->SetSessionTitle(
-				_Session()->Topic().empty() ? std::string("GUI session") : _Session()->Topic());
+				session->Topic().empty() ? std::string("GUI session") : session->Topic());
 			// Share the GUI's conversation so remote turns see both sides of
-			// the dialogue (mirrors the CLI). The provider snapshots _Session()->Messages()
-			// under _Session()->MessagesMutex(); the appender posts a BMessage so the actual
-			// history mutation happens on the window thread (BLooper-safe).
+			// the dialogue (mirrors the CLI). The provider snapshots the front
+			// session's Messages() under its MessagesMutex(); the appender
+			// posts a BMessage so the actual history mutation happens on the
+			// window thread (BLooper-safe). No conversation in front (board
+			// tab) means no shared history, not a crash.
 			fRemote->SetSharedHistory([this]() -> nlohmann::json {
-				std::lock_guard<std::mutex> lock(_Session()->MessagesMutex());
-				return _Session()->Messages();
+				ChatSession* const s = _Session();
+				if (s == nullptr) return nlohmann::json::array();
+				std::lock_guard<std::mutex> lock(s->MessagesMutex());
+				return s->Messages();
 			});
 			BMessenger self(this);
 			fRemote->SetSharedHistoryAppender(
@@ -2793,13 +2844,13 @@ void ChatWindow::_ToggleRemote()
 				});
 			// The session mirrors locally-typed turns to the phone through
 			// this borrowed pointer (see ChatSession::_Spawn).
-			_Session()->SetRemote(fRemote.get());
+			session->SetRemote(fRemote.get());
 			if (fRemoteItem) fRemoteItem->SetMarked(true);
 			if (_Tab() != nullptr) _Tab()->SetRemoteBadge(true);
 			if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control ON "
 				"\xE2\x80\x94 Telegram poller started\n");
 		} else {
-			_Session()->SetRemote(nullptr);
+			session->SetRemote(nullptr);
 			fRemote.reset();
 			if (fRemoteItem) fRemoteItem->SetMarked(false);
 			if (_Tab() != nullptr) _Tab()->AppendNotice("\xF0\x9F\x93\xA1 Remote control: "
@@ -3171,8 +3222,11 @@ void ChatWindow::_RefsReceived(BMessage* msg)
 
 void ChatWindow::_ShowDiagnostics()
 {
+	ChatSession* const session = _Session();
 	const std::string report = diagnostics::BuildReport(
-		_Session()->Model(), _Session()->WorkingDir(), config::kVersion);
+		session != nullptr ? session->Model() : std::string("(board tab)"),
+		session != nullptr ? session->WorkingDir() : fProjectDir,
+		config::kVersion);
 
 	// A simple read-only text window. Created detached (its own looper)
 	// like the About box, so it doesn't block the chat window.

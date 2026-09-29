@@ -504,6 +504,9 @@ private:
 	// windows. The window reaches it through _Session(), which always
 	// resolves to the front tab: caching a raw pointer here would go stale
 	// the moment tab switching lands in phase 3.
+	//
+	// NULLABLE: null whenever the front tab is not a conversation (the
+	// board tab). Every caller outside construction must check.
 	ChatSession* _Session() const
 		{ ChatTabView* tab = _Tab();
 		  return tab != nullptr ? tab->Session() : nullptr; }

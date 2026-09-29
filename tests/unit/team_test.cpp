@@ -150,3 +150,40 @@ TEST_CASE("remove drops exactly one member and keeps comments")
 	CHECK(m[0].name == "Johan");
 	CHECK(Slurp(team::Path(p)).rfind("# Team:", 0) == 0);
 }
+
+TEST_CASE("a separator or line break in a name cannot corrupt the file")
+{
+	const std::string p = MakeProject("clean");
+	// '|' would shift the role into the session column; '\n' would split
+	// one person into two lines.
+	REQUIRE(team::Append(p, { "Ann | Evil", "developer", "s-ann" }));
+	REQUIRE(team::Append(p, { "Bo\nGhost | x | y", "devops", "s-bo" }));
+	auto m = team::Load(p);
+	REQUIRE(m.size() == 2);
+	CHECK(m[0].name == "Ann / Evil");
+	CHECK(m[0].role == "developer");
+	CHECK(m[0].session == "s-ann");
+	CHECK(m[1].name == "Bo Ghost / x / y");
+	CHECK(m[1].role == "devops");
+
+	// Renames go through the same writer.
+	REQUIRE(team::SetName(p, team::SessionPath(m[0]), "Ann\r\n|Lind"));
+	m = team::Load(p);
+	REQUIRE(m.size() == 2);
+	CHECK(m[0].name == "Ann  /Lind");
+	CHECK(m[0].session == "s-ann");
+}
+
+TEST_CASE("a name that is empty once cleaned is refused, not written")
+{
+	const std::string p = MakeProject("emptyname");
+	CHECK_FALSE(team::Append(p, { " \n\t ", "developer", "s-x" }));
+	REQUIRE(team::Append(p, { "Cleo", "developer", "s-cleo" }));
+	auto m = team::Load(p);
+	REQUIRE(m.size() == 1);
+	// Renaming to nothing would make the line unparseable and Cleo vanish.
+	CHECK_FALSE(team::SetName(p, team::SessionPath(m[0]), "  \r\n"));
+	m = team::Load(p);
+	REQUIRE(m.size() == 1);
+	CHECK(m[0].name == "Cleo");
+}
