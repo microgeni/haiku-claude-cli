@@ -136,6 +136,20 @@ public:
 	void RunSkill(const std::string& name);
 	void AppendRemoteTurn(const BMessage* msg);   // MSG_REMOTE_APPEND
 
+	// ── Restart fidelity (docs/DEV_RELOAD_PLAN.md §3) ────────────────────
+	// What a restart should give back beyond the conversation itself: the
+	// unsent draft and where the transcript was scrolled to. The position
+	// is kept as the character offset of the first visible line, not in
+	// pixels, so it survives the text re-wrapping at a different window
+	// width or zoom. "At the bottom" is kept separately and wins: it is
+	// the case that matters, and LoadSession already ends there.
+	std::string InputText() const;
+	bool        IsScrolledToBottom() const { return _IsNearBottom(); }
+	int32       TopVisibleOffset() const;
+	// Apply a saved position once the window has been laid out (the text
+	// has no real geometry before that). No-op when atBottom.
+	void        RestoreScroll(int32 topOffset, bool atBottom);
+
 	// ── Input box (the window drives these from menus and on quit) ───────
 	void   SetInputText(const std::string& text);
 	void   FocusInput();
@@ -256,6 +270,9 @@ private:
 	// ── Owned model ──────────────────────────────────────────────────────
 	// Null until phase 1b step 2 moves ownership here from ChatWindow.
 	std::unique_ptr<ChatSession> fSession;
+
+	// A saved scroll position waiting for layout (RestoreScroll); -1 = none.
+	int32 fPendingTopOffset = -1;
 
 	// Derived layout floors (see MinContentWidth/Height).
 	float fMinContentW = 360.0f;

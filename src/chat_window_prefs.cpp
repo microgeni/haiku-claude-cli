@@ -210,6 +210,33 @@ BMessage ChatWindow::_BuildPrefsRecord()
 			if (!path.empty())
 				prefs.AddString("open_tab", path.c_str());
 		}
+
+		// Restart fidelity (docs/DEV_RELOAD_PLAN.md §3): per tab, in tab
+		// order, where its transcript was scrolled and what was typed but
+		// not sent. Separate from open_tab, which older builds read and
+		// which is left exactly as it was. Matched back by path, so a
+		// session deleted in between cannot shift one tab's state onto
+		// another. A tab that was never saved has no path, but a draft
+		// typed into it is the loss that hurts most — so it is recorded
+		// too, and comes back as a blank tab holding the draft.
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* tab = fTabView->TabAt(i);
+			if (tab == nullptr || tab->Session() == nullptr) continue;
+			const std::string path = tab->Session()->SessionPath();
+			const std::string draft = tab->InputText();
+			if (path.empty() && draft.empty()) continue;
+			BMessage state;
+			state.AddString("path", path.c_str());
+			state.AddBool("at_bottom", tab->IsScrolledToBottom());
+			state.AddInt32("top_offset", tab->TopVisibleOffset());
+			if (!draft.empty()) state.AddString("draft", draft.c_str());
+			prefs.AddMessage("tab_state", &state);
+		}
+		// Which one was in front, by path for the same reason.
+		if (front != nullptr && front->Session() != nullptr
+		    && !front->Session()->SessionPath().empty())
+			prefs.AddString("front_tab",
+			                front->Session()->SessionPath().c_str());
 	}
 	// Splitter weight (relative width of the sidebar) and its visibility.
 	if (fSplit) {
@@ -313,8 +340,10 @@ void ChatWindow::_SaveGuiPrefs()
 }
 
 
-// Reopen the tabs recorded by _SaveGuiPrefs. The first path is loaded into
-// the window's existing tab; each subsequent one gets a tab of its own.
+// Reopen the tabs recorded by _SaveGuiPrefs, with their scroll positions
+// and unsent drafts, and bring the tab that was in front back to the front.
+// The first entry is loaded into the window's existing tab; each subsequent
+// one gets a tab of its own.
 //
 // Missing or corrupt session files are simply skipped — session::Load
 // returns an empty object and ChatTabView::LoadSession bails — so a deleted
@@ -332,28 +361,81 @@ void ChatWindow::_RestoreTabs(const BMessage& prefs)
 	// also removes the second hazard: an empty entry used to be skipped by
 	// `continue` while the loop index had already moved past 0, so the
 	// window kept its original untouched tab AND created another.
-	std::vector<std::string> paths;
-	const char* path = nullptr;
-	for (int32 i = 0; prefs.FindString("open_tab", i, &path) == B_OK; ++i) {
-		if (path == nullptr || path[0] == '\0') continue;
-		BEntry entry(path);
-		if (!entry.Exists()) continue;
-		paths.emplace_back(path);
+	//
+	// Each entry is a conversation to reopen and/or a draft to put back.
+	// tab_state (newer builds) carries both, plus the scroll position;
+	// without it, fall back to the plain open_tab list.
+	struct Entry {
+		std::string path;        // "" = no conversation, just a draft
+		std::string draft;
+		bool        atBottom  = true;
+		int32       topOffset = -1;
+	};
+	std::vector<Entry> entries;
+	BMessage state;
+	for (int32 i = 0; prefs.FindMessage("tab_state", i, &state) == B_OK; ++i) {
+		Entry e;
+		const char* s = nullptr;
+		if (state.FindString("path", &s) == B_OK && s) e.path = s;
+		if (state.FindString("draft", &s) == B_OK && s) e.draft = s;
+		state.FindBool("at_bottom", &e.atBottom);
+		state.FindInt32("top_offset", &e.topOffset);
+		// A conversation deleted since the last quit is not reopened —
+		// but a draft that was typed into it still comes back, in a
+		// blank tab, rather than being lost with it.
+		if (!e.path.empty() && !BEntry(e.path.c_str()).Exists())
+			e.path.clear();
+		if (e.path.empty() && e.draft.empty()) continue;
+		entries.push_back(std::move(e));
 	}
-	if (paths.empty()) return;
+	if (entries.empty()) {
+		const char* path = nullptr;
+		for (int32 i = 0; prefs.FindString("open_tab", i, &path) == B_OK; ++i) {
+			if (path == nullptr || path[0] == '\0') continue;
+			if (!BEntry(path).Exists()) continue;
+			Entry e;
+			e.path = path;
+			entries.push_back(std::move(e));
+		}
+	}
+	if (entries.empty()) return;
 
-	for (size_t i = 0; i < paths.size(); ++i) {
-		// The window already has one tab; the first session goes into it.
-		if (i > 0) _NewTab();
+	bool first = true;
+	for (const Entry& e : entries) {
+		// The window already has one tab; the first entry goes into it.
+		if (!first) _NewTab();
+		first = false;
 		ChatTabView* const tab = _Tab();
 		if (tab == nullptr) continue;
-		// A file that exists but will not parse would otherwise leave the
-		// tab we just made sitting empty. Close it again rather than
-		// present a blank tab the user has to work out the meaning of.
-		if (!tab->LoadSession(paths[i]) && i > 0)
-			fTabView->CloseFrontTab();
+		if (!e.path.empty()) {
+			// A file that exists but will not parse would otherwise leave
+			// the tab we just made sitting empty. Close it again rather
+			// than present a blank tab the user has to work out the
+			// meaning of — unless there is a draft to give back in it.
+			if (!tab->LoadSession(e.path)) {
+				if (e.draft.empty() && fTabView->CountTabs() > 1) {
+					fTabView->CloseFrontTab();
+					continue;
+				}
+			} else {
+				tab->RestoreScroll(e.topOffset, e.atBottom);
+			}
+		}
+		if (!e.draft.empty()) tab->SetInputText(e.draft);
 	}
 
-	// Leave the first tab in front rather than the last one restored.
-	fTabView->SelectTabAt(0);
+	// Bring back the tab that was in front; the first one if it is gone.
+	const char* frontPath = nullptr;
+	int32 frontIndex = 0;
+	if (prefs.FindString("front_tab", &frontPath) == B_OK && frontPath) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* const tab = fTabView->TabAt(i);
+			if (tab != nullptr && tab->Session() != nullptr
+			    && tab->Session()->SessionPath() == frontPath) {
+				frontIndex = i;
+				break;
+			}
+		}
+	}
+	fTabView->SelectTabAt(frontIndex);
 }

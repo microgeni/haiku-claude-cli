@@ -302,6 +302,18 @@ void
 ChatTabView::MessageReceived(BMessage* msg)
 {
 	switch (msg->what) {
+	case gui::MSG_APPLY_SCROLL: {
+		// See RestoreScroll. Scroll so the saved line is at the top;
+		// the scroll bar clamps anything past the end.
+		if (fPendingTopOffset >= 0 && fOutput != nullptr
+		    && fPendingTopOffset < fOutput->TextLength()) {
+			const BPoint at = fOutput->PointAt(fPendingTopOffset);
+			fOutput->ScrollTo(BPoint(0.0f, at.y));
+			if (fJumpBtn) fJumpBtn->SetEnabled(!_IsNearBottom());
+		}
+		fPendingTopOffset = -1;
+		break;
+	}
 
 	case gui::MSG_TICK:
 		_SpinnerTick();
@@ -2583,6 +2595,37 @@ void
 ChatTabView::SetInputText(const std::string& text)
 {
 	if (fInput) fInput->SetText(text.c_str());
+}
+
+
+std::string
+ChatTabView::InputText() const
+{
+	return (fInput != nullptr && fInput->Text() != nullptr)
+		? std::string(fInput->Text()) : std::string();
+}
+
+
+int32
+ChatTabView::TopVisibleOffset() const
+{
+	if (fOutput == nullptr) return 0;
+	return fOutput->OffsetAt(BPoint(0.0f, fOutput->Bounds().top));
+}
+
+
+void
+ChatTabView::RestoreScroll(int32 topOffset, bool atBottom)
+{
+	// LoadSession already left it at the end. -1 = no saved position;
+	// 0 is a real one (scrolled to the very top).
+	if (atBottom || topOffset < 0) return;
+	fPendingTopOffset = topOffset;
+	// Deferred rather than posted: a restored window is built before it is
+	// shown, and a plain PostMessage can be handled before the first layout
+	// has given the text its real width. A short one-shot timer lands after.
+	BMessage apply(gui::MSG_APPLY_SCROLL);
+	BMessageRunner::StartSending(BMessenger(this), &apply, 150000LL, 1);
 }
 
 

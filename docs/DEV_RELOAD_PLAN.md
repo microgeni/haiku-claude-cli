@@ -1,7 +1,7 @@
 # Smart reloading: developing against a live GUI
 
 Design note, architect (Signe Löfgren), for Filip Blom.
-Status: design written 2026-09-29 05:54. Items 1–6 of §6 are now done
+Status: design written 2026-09-29 05:54. Items 1–7 of §6 are now done
 (see the "Progress" note under §6); the rest is still design only.
 Verified against `dev` at the time of writing; line references are
 indicative, not load-bearing.
@@ -375,7 +375,20 @@ one". Items 7–9 are what make it feel designed rather than tolerated.
   launching `build/Claude` while one is running — possibly on the real
   profile — hands the argv to it and exits; the dev profile is silently
   ignored. `make run-dev` now refuses in that case.
-- 7–11 — not started.
+- 7 — done. Each window record gains `tab_state` (per tab: path,
+  `at_bottom`, `top_offset`, `draft`) and `front_tab`; `open_tab` is
+  unchanged, so older builds and older files still work. Scroll is kept
+  as the character offset of the top visible line and applied by a
+  one-shot timer after the first layout. A draft in a never-saved tab
+  comes back in a blank tab. Verified by a restart round trip on a real
+  GUI (seed the record, launch, quit, read back): front tab, draft and
+  scroll (2000 → 1991, the start of that line) all survived.
+- Test gotcha: a fresh profile has no credentials, so the GUI sits in the
+  blocking sign-in dialog inside `ReadyToRun` and never builds a window
+  — it neither answers `hey` nor saves prefs. Give a test profile a
+  dummy `ANTHROPIC_API_KEY`. And a test window takes keyboard focus:
+  don't run one on a desktop someone is typing on.
+- 8–11 — not started.
 
 ## 7. To be checked on real Haiku, not reasoned about
 

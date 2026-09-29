@@ -169,6 +169,12 @@ constexpr uint32_t MSG_COPY_CODE       = 'CPCD'; // int32 "index" into the block
 constexpr uint32_t MSG_COPY_MARKDOWN   = 'CPMD'; // whole transcript as Markdown
 constexpr uint32_t MSG_SELECT_ALL      = 'SLAL';
 
+// ── Restart fidelity ──────────────────────────────────────────────────────
+// Posted by ChatTabView::RestoreScroll to itself, a moment after a restored
+// window is shown: a scroll position is only meaningful once the text has
+// been laid out at the window's real width.
+constexpr uint32_t MSG_APPLY_SCROLL    = 'APSC';
+
 } // namespace gui
 
 #endif // HAIKU_CLAUDE_CLI_GUI_MESSAGES_H
