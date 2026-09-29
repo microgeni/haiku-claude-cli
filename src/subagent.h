@@ -133,6 +133,13 @@ std::string Start(const std::string& label,
                   const std::string& subagent_type,
                   std::string* error);
 
+// A task that runs somewhere else — a colleague's conversation, via
+// StartTask's `person` — but is collected like any other: Begin reserves
+// an id (same limits as Start; "" and *error on refusal), and whoever runs
+// the work calls Complete exactly once when it ends.
+std::string Begin(const std::string& label, std::string* error);
+void Complete(const std::string& id, bool ok, const std::string& result);
+
 // Look up one task by id. `known == false` for an unknown id. Completed
 // results stay retrievable for the life of the process — collecting a
 // result does not consume it.

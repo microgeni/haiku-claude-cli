@@ -1191,6 +1191,119 @@ ChatSession::InstallTeamHooks()
 		return role;
 	};
 
+	// Find a colleague for `who` (a name, or a role for whoever in it is
+	// free), opening their conversation if it is not open, and CLAIM it —
+	// shared by Ask and by StartTask's hand-over, so the two resolve people
+	// identically. On success the caller owns the claim and must run
+	// RunDelegatedTurn (which releases it) or ReleaseClaim().
+	struct Claimed {
+		ChatSession*      target = nullptr;
+		std::string       name;
+		tools::ToolResult error;
+	};
+	auto claimColleague = [=](const std::string& who) -> Claimed {
+		auto fail = [](tools::ToolResult r) { Claimed c; c.error = r; return c; };
+		ChatSession* asker = tl_current;
+		if (asker == nullptr)
+			return fail({"error: Ask needs a conversation to ask from", true});
+		if (tl_chain.size() >= kMaxAskDepth)
+			return fail({"error: delegation is already " + std::to_string(kMaxAskDepth)
+			        + " deep; do this yourself.", true});
+
+		const std::vector<team::Member> members = onDisk(asker->ProjectDir());
+		const std::vector<size_t> candidates = team::Match(members, who, jobOf);
+		if (candidates.empty()) {
+			std::string names;
+			for (const team::Member& m : members)
+				names += (names.empty() ? "" : ", ") + m.name
+				      + (m.role.empty() ? "" : " (" + jobOf(m.role) + ")");
+			return fail({"error: no team member matches \"" + who + "\". "
+			        "Team: " + (names.empty() ? "(none)" : names)
+			        + ". If the role you need has nobody in it, say so "
+			        "and stop — do not improvise.", true});
+		}
+
+		const std::string myPath = asker->SessionPath();
+		ChatSession* target = nullptr;
+		const team::Member* chosen = nullptr;
+		bool askedSelf = false;
+		std::string busyName, missing;
+
+		// Cycle guard by name, before anything is claimed.
+		auto onChain = [&](const std::string& name) {
+			for (const std::string& n : tl_chain)
+				if (lower(n) == lower(name)) return true;
+			return false;
+		};
+
+		// First choice: someone already open and free.
+		for (size_t i : candidates) {
+			const team::Member& m = members[i];
+			const std::string path = team::SessionPath(m);
+			if (path.empty()) continue;
+			if (path == myPath) { askedSelf = true; continue; }
+			if (onChain(m.name)) { busyName = m.name; continue; }
+			bool busy = false;
+			if (ChatSession* s = ClaimLive(path, &busy)) {
+				target = s; chosen = &m; break;
+			}
+			if (busy && busyName.empty()) busyName = m.name;
+		}
+
+		// Otherwise open the first one who is not open yet, and wait
+		// for their tab to come live. The window's looper is free (we
+		// are on a worker thread), so this is a short wait.
+		for (size_t i = 0; target == nullptr && i < candidates.size(); ++i) {
+			const team::Member& m = members[candidates[i]];
+			const std::string path = team::SessionPath(m);
+			if (path == myPath || onChain(m.name)) continue;
+			if (path.empty() || access(path.c_str(), F_OK) != 0) {
+				if (missing.empty())
+					missing = m.name + " is on the team but has no "
+					    "conversation file (" + (path.empty()
+					    ? std::string("none named in .claude/team")
+					    : path) + ")";
+				continue;
+			}
+			bool busy = false;
+			ClaimLive(path, &busy);   // never claims here: pass 1 failed
+			if (busy) continue;       // open but busy: already reported
+
+			BMessage open(gui::MSG_OPEN_PERSON);
+			open.AddString("path", path.c_str());
+			asker->Target().SendMessage(&open);
+			for (int tick = 0; tick < 80; ++tick) {   // ≤ 8 s
+				snooze(100000);
+				busy = false;
+				if (ChatSession* s = ClaimLive(path, &busy)) {
+					target = s; chosen = &m; break;
+				}
+				if (busy) { if (busyName.empty()) busyName = m.name; break; }
+			}
+			if (target == nullptr && !busy && missing.empty())
+				missing = m.name + "'s conversation could not be opened ("
+				        + path + ")";
+		}
+
+		if (target == nullptr) {
+			if (!busyName.empty())
+				return fail({"error: " + busyName + " is in the middle of "
+				        "something (or already waiting on this chain of "
+				        "requests); try again shortly, or do it yourself.",
+				        true});
+			if (askedSelf)
+				return fail({"error: that is you. Ask someone else, or just do it.",
+				        true});
+			return fail({"error: " + missing + ". Tell the user; do not "
+			        "improvise.", true});
+		}
+
+	Claimed c;
+	c.target = target;
+	c.name   = chosen->name;
+	return c;
+	};
+
 	tools::SetTeamHooks(
 		[=]() {
 			std::vector<tools::TeamMember> roster;
@@ -1208,110 +1321,21 @@ ChatSession::InstallTeamHooks()
 			// found and claimed by that path in one step (ClaimLive), so
 			// no window can free it between being found and being used.
 			ChatSession* asker = tl_current;
-			if (asker == nullptr)
-				return {"error: Ask needs a conversation to ask from", true};
-			if (tl_chain.size() >= kMaxAskDepth)
-				return {"error: delegation is already " + std::to_string(kMaxAskDepth)
-				        + " deep; do this yourself.", true};
-
-			const std::vector<team::Member> members = onDisk(asker->ProjectDir());
-			const std::vector<size_t> candidates = team::Match(members, who, jobOf);
-			if (candidates.empty()) {
-				std::string names;
-				for (const team::Member& m : members)
-					names += (names.empty() ? "" : ", ") + m.name
-					      + (m.role.empty() ? "" : " (" + jobOf(m.role) + ")");
-				return {"error: no team member matches \"" + who + "\". "
-				        "Team: " + (names.empty() ? "(none)" : names)
-				        + ". If the role you need has nobody in it, say so "
-				        "and stop — do not improvise.", true};
-			}
-
-			const std::string myPath = asker->SessionPath();
-			ChatSession* target = nullptr;
-			const team::Member* chosen = nullptr;
-			bool askedSelf = false;
-			std::string busyName, missing;
-
-			// Cycle guard by name, before anything is claimed.
-			auto onChain = [&](const std::string& name) {
-				for (const std::string& n : tl_chain)
-					if (lower(n) == lower(name)) return true;
-				return false;
-			};
-
-			// First choice: someone already open and free.
-			for (size_t i : candidates) {
-				const team::Member& m = members[i];
-				const std::string path = team::SessionPath(m);
-				if (path.empty()) continue;
-				if (path == myPath) { askedSelf = true; continue; }
-				if (onChain(m.name)) { busyName = m.name; continue; }
-				bool busy = false;
-				if (ChatSession* s = ClaimLive(path, &busy)) {
-					target = s; chosen = &m; break;
-				}
-				if (busy && busyName.empty()) busyName = m.name;
-			}
-
-			// Otherwise open the first one who is not open yet, and wait
-			// for their tab to come live. The window's looper is free (we
-			// are on a worker thread), so this is a short wait.
-			for (size_t i = 0; target == nullptr && i < candidates.size(); ++i) {
-				const team::Member& m = members[candidates[i]];
-				const std::string path = team::SessionPath(m);
-				if (path == myPath || onChain(m.name)) continue;
-				if (path.empty() || access(path.c_str(), F_OK) != 0) {
-					if (missing.empty())
-						missing = m.name + " is on the team but has no "
-						    "conversation file (" + (path.empty()
-						    ? std::string("none named in .claude/team")
-						    : path) + ")";
-					continue;
-				}
-				bool busy = false;
-				ClaimLive(path, &busy);   // never claims here: pass 1 failed
-				if (busy) continue;       // open but busy: already reported
-
-				BMessage open(gui::MSG_OPEN_PERSON);
-				open.AddString("path", path.c_str());
-				asker->Target().SendMessage(&open);
-				for (int tick = 0; tick < 80; ++tick) {   // ≤ 8 s
-					snooze(100000);
-					busy = false;
-					if (ChatSession* s = ClaimLive(path, &busy)) {
-						target = s; chosen = &m; break;
-					}
-					if (busy) { if (busyName.empty()) busyName = m.name; break; }
-				}
-				if (target == nullptr && !busy && missing.empty())
-					missing = m.name + "'s conversation could not be opened ("
-					        + path + ")";
-			}
-
-			if (target == nullptr) {
-				if (!busyName.empty())
-					return {"error: " + busyName + " is in the middle of "
-					        "something (or already waiting on this chain of "
-					        "requests); try again shortly, or do it yourself.",
-					        true};
-				if (askedSelf)
-					return {"error: that is you. Ask someone else, or just do it.",
-					        true};
-				return {"error: " + missing + ". Tell the user; do not "
-				        "improvise.", true};
-			}
+			const Claimed c = claimColleague(who);
+			if (c.target == nullptr) return c.error;
+			ChatSession* target = c.target;
+			const std::string chosenName = c.name;
 
 			const std::string from = !asker->Person().empty()
 				? asker->Person() : asker->Label();
 
-			tl_chain.push_back(chosen->name);
+			tl_chain.push_back(chosenName);
 			std::string reply, error;
 			const bool ok = target->RunDelegatedTurn(from, request, &reply, &error);
 			tl_chain.pop_back();
 
 			if (!ok) return {"error: " + error, true};
-			return {chosen->name + " replies:\n\n" + reply, false};
+			return {chosenName + " replies:\n\n" + reply, false};
 		},
 		[=](const std::string& who, const std::string& request) -> tools::ToolResult {
 			// Assign: resolve the person the same way Ask does, but only to
@@ -1344,6 +1368,69 @@ ChatSession::InstallTeamHooks()
 			return {"Posted to the board for " + person + ". It runs when the "
 			        "user chooses; you will hear the result the next time you "
 			        "speak. Do not wait for it — carry on.", false};
+		});
+
+	// StartTask with `person`: Ask without the wait. The colleague is found
+	// and claimed on THIS (the asker's) thread, exactly as Ask does it; then
+	// their turn runs on a detached thread and its reply lands in the
+	// sub-task registry for TaskStatus. The claim keeps their session alive
+	// (Retire refuses) until RunDelegatedTurn releases it at the very end,
+	// so the thread never outlives what it points at. Nothing of the asker
+	// is touched from that thread — only copies.
+	tools::SetHandoverHook(
+		[=](const std::string& who, const std::string& label,
+		    const std::string& request) -> tools::ToolResult {
+			ChatSession* asker = tl_current;
+			const Claimed c = claimColleague(who);
+			if (c.target == nullptr) return c.error;
+			ChatSession* const target = c.target;
+
+			std::string refusal;
+			const std::string id = subagent::Begin(
+				c.name + ": " + (label.empty() ? std::string("task") : label),
+				&refusal);
+			if (id.empty()) {
+				target->ReleaseClaim();
+				return {"error: " + refusal, true};
+			}
+
+			const std::string from = !asker->Person().empty()
+				? asker->Person() : asker->Label();
+			// The request chain travels with the work, so a colleague who
+			// Asks onward still counts toward the depth limit and cannot
+			// loop back to anyone upstream.
+			std::vector<std::string> chain = tl_chain;
+			chain.push_back(c.name);
+			// Plan mode is the asker's, as with Ask: a user in plan mode
+			// cannot have a colleague act for them, even in the background.
+			const bool plan = api::PlanModeActive();
+			const std::string name = c.name;
+
+			std::thread([target, from, request, id, chain, plan, name]() {
+				tl_chain = chain;
+				api::ScopedPlanMode planScope(plan);
+				// THEIR Stop: the tab the work shows up in is the one a user
+				// would press it in. Not the asker's — this is detached from
+				// the asker's turn by design.
+				target->CancelFlag().store(false);
+				api::ScopedCancelFlag cancelScope(&target->CancelFlag());
+				std::string reply, error;
+				bool ok = false;
+				try {
+					ok = target->RunDelegatedTurn(from, request, &reply, &error);
+				} catch (...) {
+					error = "the turn failed with an exception";
+				}
+				subagent::Complete(id, ok, ok
+					? name + " replies:\n\n" + reply
+					: "error: " + name + ": " + error);
+			}).detach();
+
+			return {"Handed to " + name + " as " + id + ". They work on it in "
+			        "their own conversation (their tab shows it), with their own "
+			        "role and tools, while you carry on. Collect the reply with "
+			        "TaskStatus(id=\"" + id + "\") \xE2\x80\x94 do not poll in a "
+			        "tight loop.", false};
 		});
 
 	// The Report tool. Not part of the team hooks — a report is addressed

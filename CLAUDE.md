@@ -201,6 +201,13 @@ Three things there are easy to get wrong:
   from a background thread in the CLI. The result ends with the list of
   tool calls made, so a caller can tell checked from unchecked. A role
   granted `StartTask` implicitly gets `TaskStatus` (`ToolAllowList`).
+- **`StartTask` with `person` hands the task to a colleague** — a
+  non-blocking Ask. `ChatSession`'s hand-over hook resolves and claims
+  them with the same helper as Ask (`claimColleague`), then runs
+  `RunDelegatedTurn` on a detached thread and files the reply with
+  `subagent::Complete`. The claim is what keeps their session alive;
+  their Stop cancels it; the asker's plan mode applies, so it stays
+  read-only in Plan Mode. GUI-only (no hook in the CLI).
 - **Abandonment is documented behaviour.** Worker threads are detached;
   when the session ends or the user hits Stop, in-flight sub-tasks are
   dropped, not waited for. A join there would turn tab-close into a

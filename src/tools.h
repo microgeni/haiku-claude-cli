@@ -81,6 +81,15 @@ using AskHandler     = std::function<ToolResult(const std::string& person,
 // Assign is Ask's non-blocking sibling: the request goes on the project
 // board for the person and nobody waits. Same signature.
 void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign);
+// StartTask with a `person`: hand the task to a colleague — someone by
+// name, or a free person in a role — to do in their own conversation, in
+// the background, collected with TaskStatus. A non-blocking Ask. Returns
+// the tool result (the task id, or why not). GUI-only, like Ask.
+using HandoverHandler = std::function<ToolResult(const std::string& person,
+                                                 const std::string& label,
+                                                 const std::string& request)>;
+void SetHandoverHook(HandoverHandler handover);
+
 // The current roster, or empty when no team hooks are installed.
 std::vector<TeamMember> TeamRoster();
 

@@ -138,6 +138,12 @@ public:
 	bool Claim();
 	static ChatSession* ClaimLive(const std::string& sessionPath, bool* busy);
 	bool Retire();
+	// Give back a claim that will NOT be used (the work could not be
+	// started after all). RunDelegatedTurn releases its own.
+	void ReleaseClaim() { fDelegated.store(false); }
+	// This session's cancel flag, for a delegated turn run on another
+	// thread that should stop when this tab's Stop is pressed.
+	std::atomic<bool>& CancelFlag() { return fCancel; }
 	static bool RetireAll(const std::vector<ChatSession*>& sessions);
 
 	// True when any live session in the process has a turn running — its

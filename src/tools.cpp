@@ -90,6 +90,12 @@ AskHandler     g_ask;
 AskHandler     g_assign;
 ReportHandler  g_report;
 SkillWriter    g_skillWrite;
+HandoverHandler g_handover;
+}
+
+void SetHandoverHook(HandoverHandler handover)
+{
+	g_handover = std::move(handover);
 }
 
 void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
@@ -227,6 +233,21 @@ ToolResult run_start_task(const json& input)
 	const std::string prompt = input.value("prompt", std::string{});
 	if (prompt.empty())
 		return {"error: StartTask requires a `prompt` argument", true};
+
+	// Hand it over to a colleague instead of a sub-agent.
+	const std::string person = input.value("person", std::string{});
+	if (!person.empty()) {
+		if (!input.value("subagent_type", std::string{}).empty())
+			return {"error: give either `person` (a colleague does it) or "
+			        "`subagent_type` (a read-only sub-agent does it), not both",
+			        true};
+		if (!g_handover)
+			return {"error: there is no team in this process, so a task "
+			        "cannot be handed to a person here. Omit `person` for a "
+			        "sub-agent.", true};
+		return g_handover(person, input.value("description", std::string{}),
+		                  prompt);
+	}
 
 	std::string error;
 	const std::string id = subagent::Start(
@@ -1764,10 +1785,16 @@ json builtin_definitions() {
 				"you will not come back for. The sub-agent has READ-ONLY tools "
 				"(Read, Grep, Glob, ReadOnlyShell, WebFetch, Skill, \xE2\x80\xA6) "
 				"within the role's allow-list: it can investigate and report, "
-				"but cannot write, edit, run Bash or ask anyone. It is not a "
-				"team member \xE2\x80\x94 to have a PERSON do work, use Ask "
-				"(now) or Assign (the board). The result ends with the list of "
-				"tool calls it made, so you can tell what it actually checked."},
+				"but cannot write, edit, run Bash or ask anyone. The result "
+				"ends with the list of tool calls it made, so you can tell what "
+				"it actually checked.\n\n"
+				"To hand the task to a TEAM MEMBER instead, pass `person`: a "
+				"name, or a role (a free person in it is chosen). They do it in "
+				"their own conversation with their own role, memory and tools "
+				"\xE2\x80\x94 so they can change things \xE2\x80\x94 while you "
+				"carry on; TaskStatus returns their reply. It is Ask without "
+				"the wait. Use Assign instead to leave it on the board for "
+				"later."},
 			{"input_schema", {
 				{"type", "object"},
 				{"properties", {
@@ -1782,6 +1809,10 @@ json builtin_definitions() {
 					{"subagent_type", {
 						{"type", "string"},
 						{"description", "Optional name of a configured subagent to delegate to."},
+					}},
+					{"person", {
+						{"type", "string"},
+						{"description", "Optional: hand the task to this team member (a name, or a role for whoever in it is free) instead of a sub-agent."},
 					}},
 				}},
 				{"required", json::array({"prompt"})},
@@ -2519,6 +2550,9 @@ bool IsReadOnly(const std::string& name) {
 	    || name == "WebFetch" || name == "WebSearch"
 	    || name == "Task" || name == "TodoRead" || name == "TodoWrite")
 		return true;
+	// With `person`, StartTask runs a COLLEAGUE's turn instead, which may
+	// use their own tools — but under the caller's plan mode, exactly as
+	// Ask does, so in Plan Mode it is read-only too.
 	// StartTask/TaskStatus spawn and read a sub-turn that may use ONLY
 	// read-only, prompt-free tools (subagent.cpp kSubAgentTools, re-checked
 	// against this very function at run time, under plan mode). So it
@@ -2758,6 +2792,8 @@ std::string ArgSummary(const std::string& name, const json& input,
 		out = str("description");
 		if (const std::string t = str("subagent_type"); !t.empty())
 			out = t + ": " + out;
+		if (const std::string p = str("person"); !p.empty())
+			out = "\xE2\x86\x92 " + p + ": " + out;   // →
 	}
 
 	// Fall back to a compact JSON dump when no field matched.

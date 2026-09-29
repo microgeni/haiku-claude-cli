@@ -273,6 +273,76 @@ bool CanSpawn()
 	    && tl_params->auth.kind != config::AuthKind::None;
 }
 
+namespace {
+
+// Reserve a registry slot, applying the running/total limits. Null and
+// *error on refusal.
+std::shared_ptr<Entry> NewEntry(const std::string& full_label, std::string* error)
+{
+	auto fail = [error](const std::string& msg) -> std::shared_ptr<Entry> {
+		if (error) *error = msg;
+		return nullptr;
+	};
+	std::shared_ptr<Entry> entry;
+	{
+		std::lock_guard<std::mutex> g(RegistryLock());
+		auto& entries = Entries();
+
+		size_t running = 0;
+		for (const auto& e : entries)
+			if (static_cast<State>(e->state.load()) == State::Running) running++;
+		if (running >= kMaxConcurrent) {
+			return fail("StartTask refused: " + std::to_string(running)
+			          + " sub-tasks are already running (limit "
+			          + std::to_string(kMaxConcurrent)
+			          + "). Collect them with TaskStatus first.");
+		}
+
+		// Drop the oldest *completed* entries when the table is full;
+		// never drop a running one, its thread is still writing to it.
+		while (entries.size() >= kMaxEntries) {
+			auto it = entries.begin();
+			for (; it != entries.end(); ++it)
+				if (static_cast<State>((*it)->state.load()) != State::Running) break;
+			if (it == entries.end()) break;
+			entries.erase(it);
+		}
+
+		entry          = std::make_shared<Entry>();
+		entry->id      = "task-" + std::to_string(NextId()++);
+		entry->label   = full_label;
+		entry->started = std::chrono::steady_clock::now();
+		entries.push_back(entry);
+	}
+	return entry;
+}
+
+}  // namespace
+
+std::string Begin(const std::string& label, std::string* error)
+{
+	const std::shared_ptr<Entry> e = NewEntry(label, error);
+	return e ? e->id : std::string();
+}
+
+void Complete(const std::string& id, bool ok, const std::string& result)
+{
+	std::shared_ptr<Entry> found;
+	{
+		std::lock_guard<std::mutex> g(RegistryLock());
+		for (const auto& e : Entries())
+			if (e->id == id) { found = e; break; }
+	}
+	if (!found) return;   // evicted — only possible once no longer running
+	{
+		std::lock_guard<std::mutex> g(found->resultLock);
+		found->result = result;
+	}
+	found->elapsed.store(std::chrono::duration<double>(
+		std::chrono::steady_clock::now() - found->started).count());
+	found->state.store(static_cast<int>(ok ? State::Done : State::Failed));
+}
+
 std::string Start(const std::string& label, const std::string& prompt,
                   const std::string& subagent_type, std::string* error)
 {
@@ -324,37 +394,9 @@ std::string Start(const std::string& label, const std::string& prompt,
 	std::string full_label = label.empty() ? "sub-task" : label;
 	if (agent) full_label = agent->name + ": " + full_label;
 
-	std::shared_ptr<Entry> entry;
-	{
-		std::lock_guard<std::mutex> g(RegistryLock());
-		auto& entries = Entries();
-
-		size_t running = 0;
-		for (const auto& e : entries)
-			if (static_cast<State>(e->state.load()) == State::Running) running++;
-		if (running >= kMaxConcurrent) {
-			return fail("StartTask refused: " + std::to_string(running)
-			          + " sub-tasks are already running (limit "
-			          + std::to_string(kMaxConcurrent)
-			          + "). Collect them with TaskStatus first.");
-		}
-
-		// Drop the oldest *completed* entries when the table is full;
-		// never drop a running one, its thread is still writing to it.
-		while (entries.size() >= kMaxEntries) {
-			auto it = entries.begin();
-			for (; it != entries.end(); ++it)
-				if (static_cast<State>((*it)->state.load()) != State::Running) break;
-			if (it == entries.end()) break;
-			entries.erase(it);
-		}
-
-		entry          = std::make_shared<Entry>();
-		entry->id      = "task-" + std::to_string(NextId()++);
-		entry->label   = full_label;
-		entry->started = std::chrono::steady_clock::now();
-		entries.push_back(entry);
-	}
+	std::string refusal;
+	std::shared_ptr<Entry> entry = NewEntry(full_label, &refusal);
+	if (!entry) return fail(refusal);
 
 	// Detached on purpose. Nothing joins this thread: when the session
 	// ends or the user hits Stop, in-flight sub-tasks are abandoned, not
