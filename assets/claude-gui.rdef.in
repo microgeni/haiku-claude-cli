@@ -18,7 +18,15 @@
  * 'VICN' resource by the Makefile, so it is intentionally not inlined here.
  */
 
-resource app_signature "application/x-vnd.Microgeni-claude-gui";
+/*
+ * @APP_SIG@ and @APP_NAME@ are filled in per copy (Makefile,
+ * stamp-gui-resources): a dev build in build/ is its own application,
+ * "Claude (dev)", so it never shares a signature with the installed app —
+ * two identical Deskbar entries, notifications filed under the wrong one,
+ * BMessenger(signature) reaching the wrong team. install-gui and package
+ * re-stamp their copies with the real signature.
+ */
+resource app_signature "@APP_SIG@";
 
 resource app_flags B_SINGLE_LAUNCH;
 
@@ -30,6 +38,6 @@ resource app_version {
 	variety = B_APPV_FINAL,
 	internal = 0,
 
-	short_info = "Claude @VERSION@",
+	short_info = "@APP_NAME@ @VERSION@",
 	long_info  = "Claude for Haiku @VERSION@ — native Claude GUI client."
 };

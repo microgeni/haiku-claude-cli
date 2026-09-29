@@ -97,6 +97,7 @@
 #include "telegram.h"
 #include "transcript_export.h"
 #include "gui_widgets.h"
+#include "app_identity.h"
 #include "gui_prefs.h"
 #include "gui_scale.h"
 #include "avatar.h"
@@ -2345,8 +2346,8 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		// Build a native BAboutWindow with the app icon loaded from the
 		// running binary via BAppFileInfo — the same pattern used by
 		// MountEncrypted and other polished Haiku apps.
-		BAboutWindow* about = new BAboutWindow("Claude",
-		    "application/x-vnd.Microgeni-claude-gui");
+		BAboutWindow* about = new BAboutWindow(identity::AppName().c_str(),
+		    identity::AppSignature().c_str());
 
 		// Pull the HVIF icon that was stamped onto the binary at link time.
 		// Rasterise the raw vector data to 64x64 — the fixed-size GetIcon
@@ -2746,11 +2747,14 @@ void ChatWindow::_UpdateTitle()
 	// The window is the project, so the title is where "which project am
 	// I in" gets answered — the job the retired per-tab accent colour was
 	// going to do. Plain "Claude" when no project has been chosen yet.
+	// A dev build says so, so it is never mistaken for the installed app
+	// running beside it.
 	const std::string leaf = paths::Leaf(fProjectDir);
+	const std::string app = identity::AppName();
 	if (leaf.empty())
-		SetTitle("Claude");
+		SetTitle(app.c_str());
 	else
-		SetTitle(("Claude: " + leaf).c_str());
+		SetTitle((app + ": " + leaf).c_str());
 }
 
 

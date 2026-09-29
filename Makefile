@@ -123,6 +123,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/build_watch.cpp       \
+    $(SRCDIR)/app_identity.cpp      \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
@@ -222,6 +223,19 @@ all: $(BIN)
 # identifier and is intentionally left stable across the rename.
 GUI_BIN     := $(BUILDDIR)/Claude
 GUI_APP_SIG ?= application/x-vnd.Microgeni-claude-gui
+# The identity a BUILT binary carries. The dev build (build/) is a separate
+# application so it can run beside the installed one without being
+# mistaken for it (docs/DEV_RELOAD_PLAN.md item 10); a release build is the
+# product. Whatever is installed or packaged is re-stamped with
+# GUI_APP_SIG regardless — see install-gui and package.
+GUI_DEV_APP_SIG ?= $(GUI_APP_SIG)-dev
+ifeq ($(MODE),release)
+GUI_BUILD_SIG  := $(GUI_APP_SIG)
+GUI_BUILD_NAME := Claude
+else
+GUI_BUILD_SIG  := $(GUI_DEV_APP_SIG)
+GUI_BUILD_NAME := Claude (dev)
+endif
 
 # Modules shared between CLI and GUI (core logic, no terminal UI).
 GUI_CORE_SRCS := \
@@ -269,6 +283,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
     $(SRCDIR)/build_watch.cpp       \
+    $(SRCDIR)/app_identity.cpp      \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
@@ -349,7 +364,8 @@ VER_MAJOR  := $(or $(word 1,$(subst ., ,$(PKG_VERSION))),0)
 VER_MIDDLE := $(or $(word 2,$(subst ., ,$(PKG_VERSION))),0)
 VER_MINOR  := $(or $(word 3,$(subst ., ,$(PKG_VERSION))),0)
 
-# $(call stamp-gui-resources,<binary>) — compile the rdef and merge it, plus
+# $(call stamp-gui-resources,<binary>,<signature>,<name>) — compile the rdef
+# (with that app_signature and short_info name) and merge it, plus
 # the HVIF icon, into <binary>. Silently skipped where rc/xres do not exist
 # (i.e. the macOS prototype build), since the GUI is Haiku-only anyway.
 #
@@ -364,6 +380,8 @@ define stamp-gui-resources
 	        -e 's/@MIDDLE@/$(VER_MIDDLE)/g' \
 	        -e 's/@MINOR@/$(VER_MINOR)/g'   \
 	        -e 's/@VERSION@/$(PKG_VERSION)/g' \
+	        -e 's|@APP_SIG@|$(2)|g' \
+	        -e 's|@APP_NAME@|$(3)|g' \
 	        $(GUI_RDEF_IN) > $(GUI_RDEF); \
 	    rc -o $(GUI_RSRC) $(GUI_RDEF); \
 	    echo "  merging resources into $(1)"; \
@@ -378,7 +396,7 @@ define stamp-gui-resources
 	fi
 endef
 
-# $(call stamp-gui-attributes,<binary>) — the BFS attributes Tracker reads
+# $(call stamp-gui-attributes,<binary>,<signature>) — the BFS attributes Tracker reads
 # to draw the file. Resources cover the copied-binary case; these cover the
 # in-place case and cost nothing.
 define stamp-gui-attributes
@@ -387,8 +405,8 @@ define stamp-gui-attributes
 	        echo "  stamping BEOS:ICON on $(1)"; \
 	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$(1)"; \
 	    fi; \
-	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
-	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$(1)"; \
+	    echo "  stamping BEOS:APP_SIG = $(2)"; \
+	    addattr -t mime BEOS:APP_SIG "$(2)" "$(1)"; \
 	fi
 endef
 
@@ -407,8 +425,8 @@ $(BUILDDIR)/gui_gtab/%.o: $(SRCDIR)/gtab/%.cpp | $(BUILDDIR)
 
 $(GUI_BIN): $(GUI_OBJS) $(GUI_RDEF_IN) | $(BUILDDIR)
 	$(CXX) $(LDFLAGS) -o $@ $(GUI_OBJS) $(GUI_LIBS)
-	$(call stamp-gui-resources,$@)
-	$(call stamp-gui-attributes,$@)
+	$(call stamp-gui-resources,$@,$(GUI_BUILD_SIG),$(GUI_BUILD_NAME))
+	$(call stamp-gui-attributes,$@,$(GUI_BUILD_SIG))
 
 -include $(GUI_DEPS)
 
@@ -430,7 +448,10 @@ install-gui: $(GUI_BIN)
 	@# Measured on Haiku (docs/DEV_RELOAD_PLAN.md §5): writing a running
 	@# executable in place is NOT refused, so never `cp` over it.
 	install -m 755 "$(GUI_BIN)" "$(DESTDIR)$(APPSDIR)/.Claude.new"
-	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/.Claude.new)
+	@# The installed app is the product whatever build it came from: give
+	@# the copy the real signature and name (resources AND attributes).
+	$(call stamp-gui-resources,$(DESTDIR)$(APPSDIR)/.Claude.new,$(GUI_APP_SIG),Claude)
+	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/.Claude.new,$(GUI_APP_SIG))
 	@if command -v mimeset >/dev/null 2>&1; then \
 	    mimeset -f "$(DESTDIR)$(APPSDIR)/.Claude.new"; \
 	fi
@@ -551,6 +572,11 @@ $(PKG_FILE): $(PKG_BIN_DEPS) .PackageInfo.in docs/claude.1 | $(BUILDDIR)
 	cp "$(BIN)"      "$(PKG_STAGE)/bin/claude"
 	@if [ -f "$(GUI_BIN)" ]; then cp "$(GUI_BIN)" "$(PKG_STAGE)/apps/Claude"; \
 	 else echo "  (GUI not built for $(ARCH) — packaging CLI only)"; fi
+ifneq ($(BUILD_GUI),no)
+	@# A dev-mode build carries the dev identity; the package ships the
+	@# product, so its copy is re-stamped (item 10, DEV_RELOAD_PLAN.md).
+	$(call stamp-gui-resources,$(PKG_STAGE)/apps/Claude,$(GUI_APP_SIG),Claude)
+endif
 	cp docs/claude.1  "$(PKG_STAGE)/documentation/man/man1/claude.1"
 	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
 	cp README.md      "$(PKG_STAGE)/documentation/packages/claude-cli/ReadMe.md"

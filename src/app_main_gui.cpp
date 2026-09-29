@@ -21,6 +21,7 @@
 #include "gui_prefs.h"
 #include "agents.h"
 #include "api.h"
+#include "app_identity.h"
 #include "build_watch.h"
 #include "commands.h"
 #include "config.h"
@@ -31,9 +32,10 @@
 #include "paths.h"
 #include "skills.h"
 
-// Application signature registered in Haiku's MIME database.
-// Must match the BEOS:APP_SIG attribute stamped onto the binary.
-static const char* kAppSig = "application/x-vnd.Microgeni-claude-gui";
+// The application signature is read from this executable's own resources
+// (identity::AppSignature): a dev build is "...-claude-gui-dev", so it runs
+// as a separate application beside the installed one. The BApplication
+// must be constructed with the same signature the file carries.
 
 // Set by File ▸ Restart; main() acts on it once the application is gone.
 // Cleared again if the quit it triggers is refused.
@@ -243,7 +245,7 @@ private:
 
 class ClaudeGuiApp : public BApplication {
 public:
-	ClaudeGuiApp() : BApplication(kAppSig) {}
+	ClaudeGuiApp() : BApplication(identity::AppSignature().c_str()) {}
 
 	// Called by the app server when the binary is launched with arguments.
 	// Parses -w / --working-dir <path> and stores it for ReadyToRun().

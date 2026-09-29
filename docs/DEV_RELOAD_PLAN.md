@@ -1,7 +1,7 @@
 # Smart reloading: developing against a live GUI
 
 Design note, architect (Signe Löfgren), for Filip Blom.
-Status: design written 2026-09-29 05:54. Items 1–9 of §6 are now done
+Status: design written 2026-09-29 05:54. Items 1–10 of §6 are now done; 11 is moot (see below)
 (see the "Progress" note under §6); the rest is still design only.
 Verified against `dev` at the time of writing; line references are
 indicative, not load-bearing.
@@ -412,7 +412,26 @@ one". Items 7–9 are what make it feel designed rather than tolerated.
   for relink+stamp, install+mv and touch. The quiet period counts from
   the link; stamps written after it are not waited on (in `make gui`
   they follow within milliseconds).
-- 10–11 — not started.
+- 10 — done. The rdef template takes `@APP_SIG@`/`@APP_NAME@`; a dev-mode
+  build is `…-claude-gui-dev`, "Claude (dev)", a release build the
+  product. `install-gui` and `package` re-stamp their copies with the
+  product signature (resources and attributes), whatever mode built
+  them. The code reads its signature from its own resources
+  (`identity::AppSignature`, before the BApplication exists), and the
+  window title and About box say "Claude (dev)". Verified: build/Claude
+  resource and attribute are `-dev`; an `install-gui` copy is the
+  product in both; `AppSignature()` reads each stamping back correctly.
+  Consequence: Genio's 'ASKP' (addressed to the product signature) never
+  reaches a dev build — which is the point. The Deskbar entries are
+  still both labelled "Claude": Deskbar shows the file name.
+- 11 — **moot, not built.** `styling::CodeStyler` (the Genio theme and
+  grammars) is loaded per window and handed to every tab, but nothing
+  calls `CodeStyler::Apply` — it drives a Scintilla editor, which the
+  transcript is not. Code blocks are coloured by `syntax_highlight.cpp`
+  with compiled-in colours. Reloading files that never reach the screen
+  would be theatre. Decide first: wire the theme into
+  `syntax_highlight`'s colours (then reloading it is worth doing), or
+  delete the unused loading.
 
 ## 7. To be checked on real Haiku, not reasoned about
 
