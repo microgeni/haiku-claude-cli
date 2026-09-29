@@ -122,6 +122,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/build_watch.cpp       \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
@@ -267,6 +268,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_widgets.cpp       \
     $(SRCDIR)/project_tree.cpp      \
     $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/build_watch.cpp       \
     $(SRCDIR)/gui_prefs.cpp         \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \

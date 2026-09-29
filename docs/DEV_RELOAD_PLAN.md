@@ -1,7 +1,7 @@
 # Smart reloading: developing against a live GUI
 
 Design note, architect (Signe Löfgren), for Filip Blom.
-Status: design written 2026-09-29 05:54. Items 1–8 of §6 are now done
+Status: design written 2026-09-29 05:54. Items 1–9 of §6 are now done
 (see the "Progress" note under §6); the rest is still design only.
 Verified against `dev` at the time of writing; line references are
 indicative, not load-bearing.
@@ -398,7 +398,21 @@ one". Items 7–9 are what make it feel designed rather than tolerated.
   same team under a `B_SINGLE_LAUNCH` signature, keeps the environment,
   and finds its own path from `/`. **Not yet run as the real GUI** (it
   would take keyboard focus on a desktop in use).
-- 9–11 — not started.
+- 9 — done (`build_watch.cpp`). Measured which events a replaced binary
+  produces: a relink and `install-gui`'s rename give **nothing** on the
+  running file's node (a new node lands at the path) and only
+  REMOVED + CREATED/MOVED on its directory; `cp`/`touch` give node
+  STAT_CHANGED and nothing on the directory. So both are watched, on a
+  looper of its own; after 1.5 s of quiet the path's (node, mtime) is
+  compared with the running build and `MSG_NEW_BUILD` goes to every
+  chat window once per distinct build: File ▸ Restart becomes "Restart
+  to Use New Build" and the front tab gets one line. Never restarts by
+  itself. Verified window-less on the test app's own executable: no
+  message when nothing or an unrelated file changes; exactly one each
+  for relink+stamp, install+mv and touch. The quiet period counts from
+  the link; stamps written after it are not waited on (in `make gui`
+  they follow within milliseconds).
+- 10–11 — not started.
 
 ## 7. To be checked on real Haiku, not reasoned about
 

@@ -180,6 +180,10 @@ constexpr uint32_t MSG_APPLY_SCROLL    = 'APSC';
 // is gone — so a rebuilt binary is picked up with tabs, scroll and drafts
 // intact. See main() in app_main_gui.cpp.
 constexpr uint32_t MSG_RESTART         = 'RSTR';
+// A different build of the running executable has settled on disk
+// (build_watch.cpp). Sent to the application, which forwards it to every
+// chat window; string "path".
+constexpr uint32_t MSG_NEW_BUILD       = 'NBLD';
 
 } // namespace gui
 

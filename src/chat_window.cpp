@@ -1227,10 +1227,9 @@ void ChatWindow::_BuildMenuBar()
 	// Restart belongs to the application, not this window: every window
 	// saves, the app quits, and main() starts the executable again — the
 	// way to pick up a new build without losing your place.
-	BMenuItem* restart = new BMenuItem("Restart",
-		new BMessage(gui::MSG_RESTART));
-	restart->SetTarget(be_app);
-	fileMenu->AddItem(restart);
+	fRestartItem = new BMenuItem("Restart", new BMessage(gui::MSG_RESTART));
+	fRestartItem->SetTarget(be_app);
+	fileMenu->AddItem(fRestartItem);
 	fileMenu->AddItem(new BMenuItem("Quit",
 		new BMessage(B_QUIT_REQUESTED), 'Q'));
 	fMenuBar->AddItem(fileMenu);
@@ -1756,6 +1755,22 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		void* target = nullptr;
 		msg->FindPointer("window", &target);
 		_MoveFrontTabTo(static_cast<ChatWindow*>(target));
+		break;
+	}
+
+	case gui::MSG_NEW_BUILD: {
+		// A newer executable is on disk (build_watch.h). Quiet and
+		// non-modal: the Restart item says so, and the conversation in
+		// front gets one line. Never a restart on its own — the user may
+		// be mid-turn, and File ▸ Restart asks first when anything is.
+		const bool first = fRestartItem != nullptr
+			&& std::string(fRestartItem->Label()) == "Restart";
+		if (fRestartItem != nullptr)
+			fRestartItem->SetLabel("Restart to Use New Build");
+		if (first && _Tab() != nullptr)
+			_Tab()->AppendNotice("\xF0\x9F\x94\x84 A new build of Claude is "
+				"on disk \xE2\x80\x94 File \xE2\x96\xB8 Restart to Use New "
+				"Build picks it up, keeping your tabs.\n");   // 🔄 — ▸
 		break;
 	}
 

@@ -21,6 +21,7 @@
 #include "gui_prefs.h"
 #include "agents.h"
 #include "api.h"
+#include "build_watch.h"
 #include "commands.h"
 #include "config.h"
 #include "editor_integration.h"
@@ -310,6 +311,9 @@ public:
 		// max_tokens, system prompt, hooks, and MCP servers.
 		const config::Config cfg = config::Load();
 		config::InitLogging(cfg.logging_enabled);
+		// Notice a rebuilt or reinstalled executable, so File ▸ Restart
+		// can offer to pick it up (build_watch.h). Never restarts itself.
+		buildwatch::Start(be_app_messenger);
 		config::SetHistoryMessageCap(cfg.history_max_messages);
 		api::g_thinking_budget.store(cfg.thinking_budget, std::memory_order_relaxed);
 		// Honour allow_destructive_tools the same way the CLI does. This
@@ -489,6 +493,7 @@ public:
 		// flag must drop again or later window closes would stop
 		// recording the layout.
 		const bool quit = BApplication::QuitRequested();
+		if (quit) buildwatch::Stop();
 		if (!quit) {
 			ChatWindow::SetAppQuitting(false);
 			// A refused quit abandons a pending restart too: otherwise the
@@ -501,6 +506,14 @@ public:
 	void MessageReceived(BMessage* msg) override
 	{
 		switch (msg->what) {
+			case gui::MSG_NEW_BUILD:
+				// To every chat window: each marks its own File ▸ Restart.
+				// Posted, so no window is locked from here.
+				for (int32 i = 0; i < CountWindows(); ++i)
+					if (ChatWindow* w = dynamic_cast<ChatWindow*>(WindowAt(i)))
+						w->PostMessage(msg);
+				break;
+
 			case gui::MSG_RESTART: {
 				// A restart ends every running turn, exactly as Quit does;
 				// say so first rather than silently discard someone's

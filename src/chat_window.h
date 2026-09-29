@@ -456,6 +456,7 @@ private:
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
 	BMenuItem*     fSidebarItem   = nullptr;  // View > Project Sidebar (checkmark)
+	BMenuItem*     fRestartItem   = nullptr;  // File > Restart (relabelled on a new build)
 	ClaudeTabView* fTabView       = nullptr;  // hosts the session tab(s)
 
 	// The front tab. Resolved through the tab view every time rather than
