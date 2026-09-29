@@ -1,5 +1,7 @@
 #include "subagent.h"
 
+#include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -31,12 +33,136 @@ struct DiscardSink : OutputSink {
 	void OnToolStatus(const std::string&) override {}
 	api::Permission AskPermission(const std::string&, const nlohmann::json&,
 	                              std::string*) override {
-		// Unreachable: the sub-turn is sent with include_tools == false,
-		// so no tool_use block can come back. Deny is the safe answer if
-		// that ever changes — nobody is present to approve.
+		// Nobody is present to approve anything. The sub-agent's own loop
+		// (RunToolLoop) never asks: it only ever runs read-only tools,
+		// which need no permission. Deny is the answer if that changes.
 		return api::Permission::Deny;
 	}
 };
+
+// ── The tools a background sub-agent may use ───────────────────────────
+// Read-only ones only, which is what lets StartTask stay IsReadOnly() —
+// usable in Plan Mode and without a prompt — while its sub-agent can
+// actually look at things. Before this the sub-turn had NO tools, and a
+// sub-agent asked to check a bench could only imagine the answer (one
+// "ran" `ls` and invented the listing, 2026-09-29). Every entry must be
+// IsReadOnly() and prompt-free; RunToolLoop checks both again at run
+// time. No Task/StartTask/TaskStatus (no recursion), no Ask/Assign (a
+// detached thread is nobody's turn), no Todo* (the parent's list is
+// deliberately not carried across).
+const char* const kSubAgentTools[] = {
+	"Read", "Glob", "Grep", "ReadOnlyShell", "WebFetch", "WebSearch",
+	"Skill", "Query", "ReadAttr",
+};
+
+// The sub-agent's tools: kSubAgentTools, narrowed by the role's allow-list
+// when the role has one (its own role for a subagent_type, else the
+// caller's), so StartTask never widens what a role may use.
+std::vector<std::string> SubAgentTools(const agents::Agent* agent,
+                                       const std::vector<std::string>& parent)
+{
+	const std::vector<std::string> limit =
+		agent != nullptr ? agents::ToolAllowList(*agent) : parent;
+	auto lower = [](std::string s) {
+		for (char& c : s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	};
+	std::vector<std::string> out;
+	for (const char* t : kSubAgentTools) {
+		if (!tools::IsReadOnly(t) || tools::RequiresPermission(t)) continue;
+		bool ok = limit.empty();
+		for (const std::string& l : limit)
+			if (lower(l) == lower(t)) { ok = true; break; }
+		if (ok) out.push_back(t);
+	}
+	return out;
+}
+
+// What the sub-agent is told about working in the background.
+std::string BackgroundNote(const std::vector<std::string>& tools)
+{
+	std::string list;
+	for (const std::string& t : tools) list += (list.empty() ? "" : ", ") + t;
+	return "You are a background sub-agent. Nobody watches you work; your "
+	       "final message is your whole report, collected later by whoever "
+	       "started you. "
+	       + (tools.empty()
+	          ? std::string("You have no tools, so you cannot look anything "
+	                        "up: answer from what you were given, and say "
+	                        "plainly what you could not check. ")
+	          : "Your tools are read-only: " + list + ". You cannot write or "
+	            "edit files, run arbitrary commands, or ask colleagues; if "
+	            "the job needs that, say what should be done and by whom. ")
+	       + "Never state a command's output, a file's contents or a "
+	         "result you did not get from a tool in this conversation. If "
+	         "you could not verify something, say so.";
+}
+
+// A tool loop for a detached sub-turn. Deliberately not api::SendWithTools:
+// that one is the foreground turn's — it flushes the terminal's input and
+// installs the process-wide Esc guard, which a background thread must
+// never do in the CLI. Runs only tools in `allowed`, each re-checked as
+// read-only and prompt-free. `trail` gets one line per tool call, so the
+// caller can audit what the report rests on.
+api::SendResult RunToolLoop(const SpawnParams& params, const std::string& model,
+                            const std::string& system,
+                            const std::vector<std::string>& allowed,
+                            nlohmann::json& messages, OutputSink& sink,
+                            std::vector<std::string>& trail)
+{
+	constexpr int kMaxRounds = 30;
+	api::SendResult total;
+	for (int round = 0; ; ++round) {
+		// The last round is sent without tools, so the model must answer
+		// with what it has rather than be cut off mid-investigation.
+		const bool offerTools = !allowed.empty() && round < kMaxRounds;
+		api::SendResult r = api::SendConversation(params.auth, model,
+			params.max_tokens, messages, system, offerTools, &sink);
+		total.input_tokens  += r.input_tokens;
+		total.output_tokens += r.output_tokens;
+		total.assistant_text = r.assistant_text;
+		total.stop_reason    = r.stop_reason;
+		total.exit_code      = r.exit_code;
+		if (r.exit_code != 0) return total;
+
+		messages.push_back({{"role", "assistant"}, {"content", r.content_blocks}});
+		if (r.stop_reason != "tool_use" || !offerTools) return total;
+
+		nlohmann::json results = nlohmann::json::array();
+		for (const auto& block : r.content_blocks) {
+			if (block.value("type", "") != "tool_use") continue;
+			const std::string name  = block.value("name", std::string{});
+			const nlohmann::json in = block.value("input", nlohmann::json::object());
+			tools::ToolResult res;
+			const bool listed = std::find(allowed.begin(), allowed.end(), name)
+			                    != allowed.end();
+			if (!listed || !tools::IsReadOnly(name)
+			    || tools::RequiresPermission(name)) {
+				res = {"error: `" + name + "` is not available to a background "
+				       "sub-agent (read-only tools only).", true};
+			} else {
+				try {
+					res = tools::Run(name, in);
+				} catch (const std::exception& e) {
+					res = {std::string("error: ") + e.what(), true};
+				}
+			}
+			std::string line = name;
+			const std::string args = tools::ArgSummary(name, in, 70);
+			if (!args.empty()) line += " " + args;
+			line += res.is_error ? "  -> error" : "";
+			trail.push_back(line);
+			results.push_back({
+				{"type",        "tool_result"},
+				{"tool_use_id", block.value("id", std::string{})},
+				{"content",     res.content.empty() ? "(no output)" : res.content},
+				{"is_error",    res.is_error},
+			});
+		}
+		messages.push_back({{"role", "user"}, {"content", results}});
+	}
+}
 
 // ── Registry ────────────────────────────────────────────────────────────
 // Entries are held by shared_ptr so the worker thread always has a valid
@@ -173,15 +299,6 @@ std::string Start(const std::string& label, const std::string& prompt,
 
 	const SpawnParams params = *tl_params;   // copy before we leave the thread
 
-	// Composed HERE, on the parent turn's thread: the role-free base is
-	// generated from scopes that exist only on this thread.
-	const std::string sub_system = SubAgentSystem(agent, params.system_prompt);
-	const std::string sub_model =
-		agent ? agents::ResolveModel(*agent, params.model) : params.model;
-
-	std::string full_label = label.empty() ? "sub-task" : label;
-	if (agent) full_label = agent->name + ": " + full_label;
-
 	// Inherit the parent's sandbox explicitly. The context is
 	// thread-local, so a fresh thread sees none and would resolve
 	// relative paths against the process cwd — in the GUI that is
@@ -190,6 +307,22 @@ std::string Start(const std::string& label, const std::string& prompt,
 	// Borrowed and owned by the parent session; a detached task may
 	// outlive it, so do not carry the pointer across.
 	sub_ctx.todos = nullptr;
+	// Read-only tools, within the role's own allow-list. The list is
+	// never left empty — empty means "everything" to ToolAllowed().
+	const std::vector<std::string> sub_tools =
+		SubAgentTools(agent, sub_ctx.allowedTools);
+	sub_ctx.allowedTools = sub_tools.empty()
+		? std::vector<std::string>{ "(none)" } : sub_tools;
+
+	// Composed HERE, on the parent turn's thread: the role-free base is
+	// generated from scopes that exist only on this thread.
+	const std::string sub_system = SubAgentSystem(agent, params.system_prompt)
+		+ "\n\n" + BackgroundNote(sub_tools);
+	const std::string sub_model =
+		agent ? agents::ResolveModel(*agent, params.model) : params.model;
+
+	std::string full_label = label.empty() ? "sub-task" : label;
+	if (agent) full_label = agent->name + ": " + full_label;
 
 	std::shared_ptr<Entry> entry;
 	{
@@ -227,8 +360,21 @@ std::string Start(const std::string& label, const std::string& prompt,
 	// ends or the user hits Stop, in-flight sub-tasks are abandoned, not
 	// waited for. Abandoning is documented behaviour; a join here would
 	// turn tab-close into a hang.
-	std::thread worker([entry, params, sub_model, sub_system, prompt, sub_ctx]() {
+	// The caller's registry and skills, so a Skill the sub-agent loads
+	// resolves against the same project. Plain snapshots: safe to carry.
+	const agents::RegistryPtr registry = agents::Current();
+	std::thread worker([entry, params, sub_model, sub_system, prompt, sub_ctx,
+	                    sub_tools, registry]() {
 		tools::ScopedContext ctx(sub_ctx);
+		agents::ScopedRegistry agentScope(registry);
+		// Plan mode for the whole sub-turn: tool definitions are filtered
+		// to read-only ones, and a Skill's !`cmd` lines are not executed.
+		api::ScopedPlanMode plan(true);
+		// A flag of its own: Esc or Stop in the parent must not reach a
+		// thread that was deliberately detached from it, nor this one's
+		// state leak into theirs.
+		std::atomic<bool> cancel { false };
+		api::ScopedCancelFlag cancelScope(&cancel);
 		DiscardSink sink;
 
 		nlohmann::json messages = nlohmann::json::array(
@@ -237,11 +383,10 @@ std::string Start(const std::string& label, const std::string& prompt,
 		api::SendResult sub;
 		State           final_state = State::Failed;
 		std::string     text;
+		std::vector<std::string> trail;
 		try {
-			sub = api::SendConversation(params.auth, sub_model,
-			                            params.max_tokens, messages,
-			                            sub_system,
-			                            /*include_tools=*/false, &sink);
+			sub = RunToolLoop(params, sub_model, sub_system, sub_tools,
+			                  messages, sink, trail);
 			if (sub.exit_code != 0) {
 				text = "error: sub-agent failed";
 			} else if (sub.assistant_text.find_first_not_of(" \t\r\n\f\v")
@@ -258,6 +403,14 @@ std::string Start(const std::string& label, const std::string& prompt,
 			text = "error: sub-agent threw an unknown exception";
 		}
 
+		// What the report rests on, so whoever collects it can tell a
+		// checked answer from an unchecked one.
+		if (trail.empty()) {
+			text += "\n\n[tools used: none]";
+		} else {
+			text += "\n\n[tools used: " + std::to_string(trail.size()) + "]";
+			for (const std::string& t : trail) text += "\n  " + t;
+		}
 		{
 			std::lock_guard<std::mutex> g(entry->resultLock);
 			entry->result        = text;

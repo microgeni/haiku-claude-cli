@@ -372,6 +372,22 @@ std::vector<std::string> ToolAllowList(const Agent& a) {
 		}
 	}
 	if (!token.empty()) out.push_back(token);
+	// StartTask without TaskStatus starts work whose result can never be
+	// collected — a role file granted exactly that (2026-09-29) and the
+	// scrum master was left unable to read back its own sub-tasks. One is
+	// useless without the other, so the grant is taken to include both.
+	auto has = [&out](const char* t) {
+		for (const std::string& s : out) {
+			if (s.size() != std::char_traits<char>::length(t)) continue;
+			bool eq = true;
+			for (size_t i = 0; eq && i < s.size(); ++i)
+				eq = std::tolower(static_cast<unsigned char>(s[i]))
+				  == std::tolower(static_cast<unsigned char>(t[i]));
+			if (eq) return true;
+		}
+		return false;
+	};
+	if (has("StartTask") && !has("TaskStatus")) out.push_back("TaskStatus");
 	return out;
 }
 

@@ -1761,7 +1761,13 @@ json builtin_definitions() {
 				"with TaskStatus, which keeps it retrievable for the rest of "
 				"the session. Background tasks are abandoned if the session "
 				"ends or you stop the turn, so do not start one whose result "
-				"you will not come back for."},
+				"you will not come back for. The sub-agent has READ-ONLY tools "
+				"(Read, Grep, Glob, ReadOnlyShell, WebFetch, Skill, \xE2\x80\xA6) "
+				"within the role's allow-list: it can investigate and report, "
+				"but cannot write, edit, run Bash or ask anyone. It is not a "
+				"team member \xE2\x80\x94 to have a PERSON do work, use Ask "
+				"(now) or Assign (the board). The result ends with the list of "
+				"tool calls it made, so you can tell what it actually checked."},
 			{"input_schema", {
 				{"type", "object"},
 				{"properties", {
@@ -2513,9 +2519,11 @@ bool IsReadOnly(const std::string& name) {
 	    || name == "WebFetch" || name == "WebSearch"
 	    || name == "Task" || name == "TodoRead" || name == "TodoWrite")
 		return true;
-	// StartTask/TaskStatus spawn and read a sub-turn that is sent with
-	// include_tools == false: it can only produce text, so it cannot
-	// mutate anything. Same standing as Task.
+	// StartTask/TaskStatus spawn and read a sub-turn that may use ONLY
+	// read-only, prompt-free tools (subagent.cpp kSubAgentTools, re-checked
+	// against this very function at run time, under plan mode). So it
+	// cannot mutate anything either. Same standing as Task. If a tool that
+	// is not read-only is ever added to kSubAgentTools, this line is wrong.
 	if (name == "StartTask" || name == "TaskStatus") return true;
 	// ReadOnlyShell: honestly read-only, because it never runs a shell and
 	// only execs programs from an allowlist whose flags are policed. See

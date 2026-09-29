@@ -101,7 +101,7 @@ what they are trusted to do:
 | `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch` | no | yes | inspection only |
 | `TodoRead`, `TodoWrite` | no | yes | in-process list |
 | `Task` | no | yes | blocking sub-turn, `include_tools=false` |
-| `StartTask`, `TaskStatus` | no | yes | detached sub-turn + collection |
+| `StartTask`, `TaskStatus` | no | yes | detached sub-turn with **read-only** tools + collection |
 | `ReadOnlyShell` | no | yes | argv allowlist, **no shell** |
 | `Skill` | only if body runs shell | yes | `!\`cmd\`` suppressed in Plan Mode |
 | `Query`, `ReadAttr` | no | yes | Haiku BFS, read side |
@@ -192,6 +192,15 @@ Three things there are easy to get wrong:
   at spawn. `Context::todos` is borrowed from the parent session and is
   deliberately **not** carried across, since a detached task may outlive
   it.
+- **The sub-turn has its own tool loop, read-only tools only.**
+  `subagent.cpp` `kSubAgentTools`, narrowed by the role's allow-list,
+  run under plan mode and re-checked against `IsReadOnly()` and
+  `RequiresPermission()` per call. That is what keeps StartTask
+  `IsReadOnly()`. It is deliberately *not* `api::SendWithTools`, which
+  flushes the terminal and installs the process-wide Esc guard — fatal
+  from a background thread in the CLI. The result ends with the list of
+  tool calls made, so a caller can tell checked from unchecked. A role
+  granted `StartTask` implicitly gets `TaskStatus` (`ToolAllowList`).
 - **Abandonment is documented behaviour.** Worker threads are detached;
   when the session ends or the user hits Stop, in-flight sub-tasks are
   dropped, not waited for. A join there would turn tab-close into a

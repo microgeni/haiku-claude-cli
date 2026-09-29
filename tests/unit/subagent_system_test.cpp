@@ -9,6 +9,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include <algorithm>
 #include <string>
 
 #include "agents.h"
@@ -81,4 +82,22 @@ TEST_CASE("a colleague's turn inside the asker's installs its own base, then res
 		CHECK(subagent::InheritedSystem("x") == "colleague base");
 	}
 	CHECK(subagent::InheritedSystem("x") == "asker base");
+}
+
+TEST_CASE("a role granted StartTask can also collect its results")
+{
+	// A role file listed StartTask but not TaskStatus (2026-09-29): the
+	// scrum master could start sub-tasks and never read them back.
+	agents::Agent lead;
+	lead.tools = "Ask, Read, startTask";
+	const auto list = agents::ToolAllowList(lead);
+	CHECK(std::find(list.begin(), list.end(), "TaskStatus") != list.end());
+
+	agents::Agent both;
+	both.tools = "StartTask, TaskStatus";
+	CHECK(agents::ToolAllowList(both).size() == 2);   // not added twice
+
+	agents::Agent none;
+	none.tools = "Read";
+	CHECK(agents::ToolAllowList(none).size() == 1);
 }
