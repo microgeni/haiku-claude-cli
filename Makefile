@@ -420,7 +420,19 @@ gui: $(GUI_BIN)
 # builds there. Run `make gui` first (or it builds via the dependency).
 install-gui: $(GUI_BIN)
 	install -d "$(DESTDIR)$(APPSDIR)"
-	install -m 755 "$(GUI_BIN)" "$(DESTDIR)$(APPSDIR)/Claude"
+	@# Install beside the target under a temporary name, finish it there,
+	@# then rename it into place. rename() swaps the directory entry in one
+	@# step, so the path is never missing or half-written, and the new file
+	@# already carries its icon, signature and MIME type when Deskbar or
+	@# Tracker first sees it. A running Claude keeps its own (old) file.
+	@# Measured on Haiku (docs/DEV_RELOAD_PLAN.md §5): writing a running
+	@# executable in place is NOT refused, so never `cp` over it.
+	install -m 755 "$(GUI_BIN)" "$(DESTDIR)$(APPSDIR)/.Claude.new"
+	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/.Claude.new)
+	@if command -v mimeset >/dev/null 2>&1; then \
+	    mimeset -f "$(DESTDIR)$(APPSDIR)/.Claude.new"; \
+	fi
+	mv -f "$(DESTDIR)$(APPSDIR)/.Claude.new" "$(DESTDIR)$(APPSDIR)/Claude"
 	@echo "  installing GUI style data to $(GUI_DATADIR)"
 	install -d "$(DESTDIR)$(GUI_DATADIR)/styles"
 	install -d "$(DESTDIR)$(GUI_DATADIR)/languages"
@@ -430,13 +442,27 @@ install-gui: $(GUI_BIN)
 	@if [ -d assets/data/languages ]; then \
 	    install -m 644 assets/data/languages/* "$(DESTDIR)$(GUI_DATADIR)/languages/" 2>/dev/null || true; \
 	fi
-	@if command -v addattr >/dev/null 2>&1; then \
-	    echo "  stamping icon/signature attributes on $(APPSDIR)/Claude"; \
-	else \
-	    echo "  (skipping icon/sig stamp — no addattr)"; \
-	fi
-	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/Claude)
 	@echo "  installed: $(APPSDIR)/Claude"
+
+# Run the dev GUI in a profile of its own, so it cannot rewrite the
+# installed app's window layout (gui_prefs.msg), sessions or credentials.
+# paths::ConfigDir() honours CLAUDE_CONFIG_DIR, and so does everything
+# built on it. Both apps may run at once: B_SINGLE_LAUNCH is per file.
+#
+# The profile starts empty and logs in on its own. Copying
+# credentials.json across would leave two apps holding one refresh token,
+# and the first to refresh would sign the other out.
+DEV_CONFIG_DIR ?= $(HOME)/config/settings/claude-cli-dev
+
+.PHONY: run-dev
+run-dev: $(GUI_BIN) $(BIN)
+	@mkdir -p "$(DEV_CONFIG_DIR)"
+	@if [ ! -f "$(DEV_CONFIG_DIR)/credentials.json" ] && [ -z "$$ANTHROPIC_API_KEY" ]; then \
+	    echo "run-dev: the dev profile has no credentials yet. Once:"; \
+	    echo "    CLAUDE_CONFIG_DIR=$(DEV_CONFIG_DIR) $(BIN) login"; \
+	fi
+	@echo "run-dev: profile $(DEV_CONFIG_DIR)"
+	CLAUDE_CONFIG_DIR="$(DEV_CONFIG_DIR)" "$(GUI_BIN)"
 
 # Optimized build in a separate directory so it doesn't invalidate
 # incremental dev builds. Reinvokes make with MODE=release.

@@ -168,21 +168,11 @@ bool OAuthTokens::IsExpired() const {
 	return static_cast<long>(std::time(nullptr)) >= (expires_at - 60);
 }
 
+// Beside everything else in the profile. This used to recompute the
+// directory itself, which would have left a CLAUDE_CONFIG_DIR profile
+// quietly sharing — and rotating — the main profile's refresh token.
 std::string CredentialsPath() {
-#ifdef __HAIKU__
-	const char* home = std::getenv("HOME");  // flawfinder: ignore
-	const std::string dir = std::string(home ? home : "/boot/home") + "/config/settings/claude-cli";
-#else
-	const char* xdg = std::getenv("XDG_CONFIG_HOME");  // flawfinder: ignore
-	std::string dir;
-	if (xdg && *xdg) {
-		dir = std::string(xdg) + "/claude-cli";
-	} else {
-		const char* home = std::getenv("HOME");  // flawfinder: ignore
-		dir = std::string(home ? home : ".") + "/.config/claude-cli";
-	}
-#endif
-	return dir + "/credentials.json";
+	return paths::ConfigDir() + "/credentials.json";
 }
 
 std::optional<OAuthTokens> LoadTokens() {

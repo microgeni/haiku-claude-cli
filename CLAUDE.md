@@ -23,6 +23,8 @@ make                     # dev build  → build/claude        (-O2)
 make release             # opt build  → build-release/claude (-O3 -flto -s)
 make test                # run tests
 make install             # install to /boot/system/non-packaged
+make install-gui         # install the GUI app (temp file + rename; safe while it runs)
+make run-dev             # run build/Claude in its own profile (CLAUDE_CONFIG_DIR)
 make package             # build HPKG (requires Haiku `package` tool)
 
 # Static analysis and security audit
@@ -281,6 +283,10 @@ tests every push by SSHing to Taurus (real Haiku hardware).
 - **Paths**: `paths::config_path()` returns the Haiku-native
   `~/config/settings/claude-cli/` on Haiku and falls back to
   `$XDG_CONFIG_HOME` / `~/.config/claude-cli/` elsewhere.
+  `$CLAUDE_CONFIG_DIR` overrides both — prefs, sessions, logs *and*
+  credentials. `make run-dev` uses it so a dev GUI cannot rewrite the
+  installed app's `gui_prefs.msg`. Give a dev profile its own `login`;
+  never copy `credentials.json` into it (shared refresh token).
 
 
 ## Files with Existing `claude:summary` Attributes

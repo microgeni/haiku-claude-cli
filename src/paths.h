@@ -11,6 +11,8 @@
 //   $HOME/config/settings/claude-cli
 // On Linux/macOS we honor $XDG_CONFIG_HOME, falling back to
 //   $HOME/.config/claude-cli
+// On every platform $CLAUDE_CONFIG_DIR, when set and non-empty, replaces
+// all of the above — a separate profile for a development build.
 //
 // The functions here are pure — they only read environment
 // variables and build strings. MkdirP() is the one exception:

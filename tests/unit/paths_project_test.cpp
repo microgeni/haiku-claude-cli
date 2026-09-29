@@ -51,3 +51,26 @@ TEST_CASE("existing directory: symlink, dot segments and slashes resolve") {
 	rmdir(real.c_str());
 	rmdir(dir);
 }
+
+TEST_CASE("CLAUDE_CONFIG_DIR replaces the whole profile") {
+	const char* saved = std::getenv("CLAUDE_CONFIG_DIR");
+	const std::string keep = saved ? saved : "";
+
+	unsetenv("CLAUDE_CONFIG_DIR");
+	const std::string normal = paths::ConfigDir();
+	CHECK(normal.find("claude-cli") != std::string::npos);
+
+	setenv("CLAUDE_CONFIG_DIR", "/tmp/claude-dev-profile//", 1);
+	CHECK(paths::ConfigDir() == "/tmp/claude-dev-profile");
+	// Everything derived from it moves too — the point is that a dev build
+	// cannot touch the installed app's prefs or sessions.
+	CHECK(paths::GuiPrefsPath() == "/tmp/claude-dev-profile/gui_prefs.msg");
+	CHECK(paths::SessionsDir() == "/tmp/claude-dev-profile/sessions");
+
+	// Empty means unset, not "the current directory".
+	setenv("CLAUDE_CONFIG_DIR", "", 1);
+	CHECK(paths::ConfigDir() == normal);
+
+	if (saved) setenv("CLAUDE_CONFIG_DIR", keep.c_str(), 1);
+	else unsetenv("CLAUDE_CONFIG_DIR");
+}

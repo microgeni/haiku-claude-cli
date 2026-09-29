@@ -9,6 +9,17 @@
 namespace paths {
 
 std::string ConfigDir() {
+	// An explicit override wins on every platform. It is how a development
+	// build runs in a profile of its own (`make run-dev`) instead of sharing
+	// — and, on quit, rewriting — the installed app's gui_prefs.msg,
+	// sessions and credentials. Trailing slashes are dropped so every path
+	// built from this has one spelling.
+	const char* over = std::getenv("CLAUDE_CONFIG_DIR");  // flawfinder: ignore
+	if (over != nullptr && *over != '\0') {
+		std::string dir = over;
+		while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+		return dir;
+	}
 #ifdef __HAIKU__
 	const char* home = std::getenv("HOME");  // flawfinder: ignore
 	return std::string(home ? home : "/boot/home") + "/config/settings/claude-cli";
