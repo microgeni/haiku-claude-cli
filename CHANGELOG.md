@@ -48,6 +48,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A handed-over task's card carries the task's id.** `StartTask` with
+  `person` now writes the id it returns into the card when the card is
+  created — as the `claude:task_id` attribute and as one `Task: <id>` line
+  after the request — so a card and its `TaskStatus` entry match by id,
+  not by assignee and time, even when one person gets two tasks in the
+  same second. `TaskStatus` for such a task names its card's path. The id
+  is now unique across the board: `task-<tag>-<n>`, where `<tag>` is a
+  random per-process tag, because the plain `task-<n>` counter restarted
+  at 1 in every process and two sessions (or a restart) could each put a
+  `task-1` card on one board. The short `task-<n>` still works in
+  `TaskStatus` for a task of the same process. `Assign` cards and
+  `StartTask` without `person` are unchanged.
+
 - **The agent registry is now per-project, not process-wide.** Two project
   windows with different `.claude/agents/` each saw whichever loaded last,
   so `Ask` in one window could reach the other's roles. The sharper

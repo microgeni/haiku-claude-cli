@@ -303,6 +303,9 @@ ToolResult run_task_status(const json& input)
 	}
 
 	std::string out = describe_task(s) + "\n";
+	// The card this task is recorded on, so an id leads to its card as the
+	// card's claude:task_id leads back to the id.
+	if (!s.card.empty()) out += "card: " + s.card + "\n";
 	if (s.state == subagent::State::Running) {
 		out += "\nStill running. Do something else and check again later.";
 		return {out, false};

@@ -116,7 +116,7 @@ struct Status {
 	std::string result;
 	// The board card this task is recorded on, "" if it has none (a
 	// sub-agent, or a session with no project directory). Closed by
-	// Complete.
+	// Complete. TaskStatus reports it, so an id leads to its card.
 	std::string card;
 	int         input_tokens  = 0;
 	int         output_tokens = 0;
@@ -158,6 +158,16 @@ std::string Begin(const std::string& label, std::string* error);
 // it: the reply under "---- done ----", or the reason under
 // "---- failed ----" for a task that failed, was refused or was killed.
 //
+// ── The id ────────────────────────────────────────────────────────────
+// A task with a card is given a board-unique id, "task-<tag>-<n>": <n> is
+// this process's counter and <tag> is a random per-process tag, so a card
+// from another session or an earlier run of this one cannot share it. The
+// id is written into the card (claude:task_id, and a "Task: <id>" body
+// line) before the work starts, so the card and its TaskStatus entry match
+// by id rather than by assignee and time. A caller holding only the old
+// short "task-<n>" can still use it with Get() and TaskStatus. Tasks
+// without a card (Start, Begin) keep the plain "task-<n>".
+//
 // An empty `projectRoot`, or a board that cannot be written, is not an
 // error: the task still starts and simply has no card. Losing the record
 // is better than refusing the work, and a session with no project
@@ -176,6 +186,9 @@ void Complete(const std::string& id, bool ok, const std::string& result);
 // Look up one task by id. `known == false` for an unknown id. Completed
 // results stay retrievable for the life of the process — collecting a
 // result does not consume it.
+//
+// Accepts the id StartTask returned, and also the short "task-N" form for
+// a task of THIS process (see BeginOnBoard on why a card's id is longer).
 Status Get(const std::string& id);
 
 // Every task this process has started, oldest first. Used when

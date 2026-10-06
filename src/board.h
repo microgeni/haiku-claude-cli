@@ -38,6 +38,9 @@ struct Task {
 	std::string result;     // the Done note, "" until done
 	std::string assignee;   // claude:assignee — a person's name; "" = anyone
 	std::string from;       // claude:from — who posted it ("" = the user)
+	// claude:task_id — the id of the running task this card records, the
+	// one StartTask returned. "" for a card nothing runs (Assign's).
+	std::string taskId;
 	Status      status = Status::Todo;
 	time_t      created  = 0;
 	time_t      modified = 0;
@@ -63,9 +66,17 @@ std::string Dir(const std::string& projectRoot);
 // person — passes Doing, so the board never shows "To do" for work in
 // flight. Posting with the status it should have avoids a second write,
 // and so a second node-monitor event for a change that never happened.
+//
+// `taskId`, when given, names the running task the card records. It is
+// written as the claude:task_id attribute AND as one "Task: <id>" line
+// after the request, in the same write as the card itself, so it is there
+// from the first moment and not only once the task finishes. The line is
+// what survives a copy to a filesystem without attributes and what the
+// board view shows. Empty (Assign) writes neither: the card is unchanged.
 std::string Post(const std::string& projectRoot, const std::string& request,
                  const std::string& assignee, const std::string& from,
-                 Status initial = Status::Todo);
+                 Status initial = Status::Todo,
+                 const std::string& taskId = std::string());
 
 // All tasks on a project's board, newest first. Empty if there is none.
 std::vector<Task> List(const std::string& projectRoot);

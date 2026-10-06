@@ -791,6 +791,16 @@ $(UNIT_BUILDDIR)/board_handover_test: tests/unit/board_handover_test.cpp \
 	    tests/unit/board_handover_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
 
 UNIT_BINS += $(UNIT_BUILDDIR)/board_handover_test
+
+# The task id on a handed-over task's card, and its uniqueness across
+# processes. Has its own main(): one test re-runs the binary as a child to
+# get a genuine restart. Haiku-only for the same reason as the test above.
+$(UNIT_BUILDDIR)/board_task_id_test: tests/unit/board_task_id_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/board_task_id_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+UNIT_BINS += $(UNIT_BUILDDIR)/board_task_id_test
 endif
 
 test-unit: $(UNIT_BINS)

@@ -5,9 +5,14 @@
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <thread>
+
+#include <unistd.h>
 
 #include "agents.h"
 #include "api.h"
@@ -171,6 +176,9 @@ api::SendResult RunToolLoop(const SpawnParams& params, const std::string& model,
 // around it.
 struct Entry {
 	std::string       id;
+	// This process's running counter, whatever shape `id` takes. A
+	// board-unique id ends in it, and so does the short "task-N" alias.
+	int               seq = 0;
 	std::string       label;
 	std::atomic<int>  state { static_cast<int>(State::Running) };
 	std::mutex        resultLock;
@@ -206,6 +214,65 @@ std::vector<std::shared_ptr<Entry>>& Entries() {
 int& NextId() {
 	static int next = 1;
 	return next;
+}
+
+// A short random tag that tells this process's board-unique ids from every
+// other process's. The counter alone restarts at 1 in each process, so two
+// sessions or a restart would each mint a "task-1" and put two cards of
+// that name on one board.
+//
+// 32 bits drawn from the OS entropy source, mixed with the pid and the
+// clock so a weak random_device still differs between processes started in
+// the same instant. At 32 bits a board shared by a thousand sessions has
+// roughly a one in ten thousand chance of any two sharing a tag; the
+// counter then has to match as well to collide. Regenerated if the pid
+// changed, so a fork()ed child never inherits its parent's tag and
+// counter into the same ids. Called with the registry lock held.
+std::string SessionTag() {
+	static std::string tag;
+	static pid_t       tagPid = -1;
+	const pid_t pid = getpid();
+	if (tag.empty() || tagPid != pid) {
+		std::random_device rd;
+		uint64_t x = (static_cast<uint64_t>(rd()) << 32) ^ rd();
+		x ^= static_cast<uint64_t>(std::chrono::system_clock::now()
+		         .time_since_epoch().count());
+		x ^= static_cast<uint64_t>(pid) * 0x9E3779B97F4A7C15ull;
+		// splitmix64 finaliser: spread every input bit across the output.
+		x += 0x9E3779B97F4A7C15ull;
+		x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+		x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+		x ^= x >> 31;
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%08x", static_cast<unsigned>(x & 0xFFFFFFFFu));
+		tag    = buf;
+		tagPid = pid;
+	}
+	return tag;
+}
+
+// The entry for `id`, or null. Caller holds the registry lock.
+//
+// An exact match wins. Failing that, the short "task-N" form — what
+// StartTask used to return, and what any older transcript or habit still
+// holds — reaches the entry of this process whose counter is N. N is
+// unique within the process, so the alias is never ambiguous; it simply
+// cannot reach another process's task, which it never could.
+std::shared_ptr<Entry> FindLocked(const std::string& id) {
+	for (const auto& e : Entries())
+		if (e->id == id) return e;
+
+	static const char kPrefix[] = "task-";
+	const size_t plen = sizeof(kPrefix) - 1;
+	if (id.size() <= plen || id.compare(0, plen, kPrefix) != 0) return nullptr;
+	int seq = 0;
+	for (size_t i = plen; i < id.size(); ++i) {
+		if (id[i] < '0' || id[i] > '9' || seq > 100000000) return nullptr;
+		seq = seq * 10 + (id[i] - '0');
+	}
+	for (const auto& e : Entries())
+		if (e->seq == seq) return e;
+	return nullptr;
 }
 
 Status Snapshot(const std::shared_ptr<Entry>& e) {
@@ -282,7 +349,13 @@ namespace {
 
 // Reserve a registry slot, applying the running/total limits. Null and
 // *error on refusal.
-std::shared_ptr<Entry> NewEntry(const std::string& full_label, std::string* error)
+//
+// `boardUnique` picks the id's shape. A task with a card gets
+// "task-<tag>-<n>", unique across the board; every other task keeps the
+// plain "task-<n>" it always had, since nothing outside this process can
+// see it and there is nothing for it to collide with.
+std::shared_ptr<Entry> NewEntry(const std::string& full_label, std::string* error,
+                                bool boardUnique = false)
 {
 	auto fail = [error](const std::string& msg) -> std::shared_ptr<Entry> {
 		if (error) *error = msg;
@@ -314,7 +387,10 @@ std::shared_ptr<Entry> NewEntry(const std::string& full_label, std::string* erro
 		}
 
 		entry          = std::make_shared<Entry>();
-		entry->id      = "task-" + std::to_string(NextId()++);
+		entry->seq     = NextId()++;
+		entry->id      = boardUnique
+			? "task-" + SessionTag() + "-" + std::to_string(entry->seq)
+			: "task-" + std::to_string(entry->seq);
 		entry->label   = full_label;
 		entry->started = std::chrono::steady_clock::now();
 		entries.push_back(entry);
@@ -340,7 +416,9 @@ std::string BeginOnBoard(const std::string& label,
 	// The registry slot first: if the run limit refuses the task there is
 	// nothing to record, and a card for work that never started would be a
 	// lie on the board.
-	const std::shared_ptr<Entry> e = NewEntry(label, error);
+	// The id is minted first because the card is written with it: it has to
+	// name its task from the first moment, before the task finishes.
+	const std::shared_ptr<Entry> e = NewEntry(label, error, true);
 	if (!e) return {};
 
 	// Already in progress when the card appears — the work is about to
@@ -349,7 +427,7 @@ std::string BeginOnBoard(const std::string& label,
 	// not the work.
 	if (!projectRoot.empty() && !request.empty()) {
 		e->card = board::Post(projectRoot, request, assignee, from,
-		                      board::Status::Doing);
+		                      board::Status::Doing, e->id);
 	}
 	return e->id;
 }
@@ -359,8 +437,7 @@ void Complete(const std::string& id, bool ok, const std::string& result)
 	std::shared_ptr<Entry> found;
 	{
 		std::lock_guard<std::mutex> g(RegistryLock());
-		for (const auto& e : Entries())
-			if (e->id == id) { found = e; break; }
+		found = FindLocked(id);
 	}
 	if (!found) return;   // evicted — only possible once no longer running
 	{
@@ -517,8 +594,7 @@ Status Get(const std::string& id)
 	std::shared_ptr<Entry> found;
 	{
 		std::lock_guard<std::mutex> g(RegistryLock());
-		for (const auto& e : Entries())
-			if (e->id == id) { found = e; break; }
+		found = FindLocked(id);
 	}
 	if (!found) return {};
 	return Snapshot(found);

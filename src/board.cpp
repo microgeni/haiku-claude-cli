@@ -30,6 +30,9 @@ namespace {
 
 const char* kAttrAssignee = "claude:assignee";
 const char* kAttrFrom     = "claude:from";
+// The running task a card records (StartTask handed to a person). Written
+// at creation, so the card names its task while the task is still running.
+const char* kAttrTaskId   = "claude:task_id";
 const char* kAttrStatus   = "claude:status";
 const char* kAttrTitle    = "claude:title";
 const char* kAttrCreated  = "claude:created";
@@ -199,11 +202,11 @@ std::string Dir(const std::string& projectRoot)
 
 std::string Post(const std::string& projectRoot, const std::string& request,
                  const std::string& assignee, const std::string& from,
-                 Status initial)
+                 Status initial, const std::string& taskId)
 {
 #ifndef __HAIKU__
 	(void)projectRoot; (void)request; (void)assignee; (void)from;
-	(void)initial;
+	(void)initial; (void)taskId;
 	return {};
 #else
 	const std::string dir = Dir(projectRoot);
@@ -232,6 +235,10 @@ std::string Post(const std::string& projectRoot, const std::string& request,
 		if (!out) return {};
 		out << request;
 		if (request.back() != '\n') out << "\n";
+		// One visible line, after the request so the card still leads with
+		// the work. It is part of the request as far as Read() goes, which
+		// is what keeps it through the Done/failed rewrite.
+		if (!taskId.empty()) out << "\nTask: " << taskId << "\n";
 	}
 
 	BNode node(path.c_str());
@@ -239,6 +246,7 @@ std::string Post(const std::string& projectRoot, const std::string& request,
 	WriteStr (node, kAttrTitle,    TitleOf(request));
 	WriteStr (node, kAttrAssignee, assignee);
 	WriteStr (node, kAttrFrom,     from);
+	WriteStr (node, kAttrTaskId,   taskId);
 	WriteStr (node, kAttrStatus,   StatusName(initial));
 	WriteTime(node, kAttrCreated,  now);
 	WriteTime(node, kAttrModified, now);
@@ -269,6 +277,7 @@ std::vector<Task> List(const std::string& projectRoot)
 		t.title    = TitleOf(ReadStr(node, kAttrTitle));
 		t.assignee = ReadStr(node, kAttrAssignee);
 		t.from     = ReadStr(node, kAttrFrom);
+		t.taskId   = ReadStr(node, kAttrTaskId);
 		ParseStatus(ReadStr(node, kAttrStatus), t.status);
 		t.created  = ReadTime(node, kAttrCreated);
 		t.modified = ReadTime(node, kAttrModified);
@@ -296,6 +305,7 @@ bool Read(const std::string& path, Task& out)
 	out.title    = TitleOf(ReadStr(node, kAttrTitle));
 	out.assignee = ReadStr(node, kAttrAssignee);
 	out.from     = ReadStr(node, kAttrFrom);
+	out.taskId   = ReadStr(node, kAttrTaskId);
 	ParseStatus(ReadStr(node, kAttrStatus), out.status);
 	out.created  = ReadTime(node, kAttrCreated);
 	out.modified = ReadTime(node, kAttrModified);
@@ -449,6 +459,7 @@ void EnsureIndexes(const std::string& projectRoot)
 	fs_create_index(vol.Device(), kAttrFrom,     B_STRING_TYPE, 0);
 	fs_create_index(vol.Device(), kAttrStatus,   B_STRING_TYPE, 0);
 	fs_create_index(vol.Device(), kAttrTitle,    B_STRING_TYPE, 0);
+	fs_create_index(vol.Device(), kAttrTaskId,   B_STRING_TYPE, 0);
 	// Already-present indexes return EEXIST, which is the normal case and
 	// deliberately ignored.
 #else
