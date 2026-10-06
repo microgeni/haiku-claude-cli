@@ -114,6 +114,10 @@ struct Status {
 	std::string id;
 	std::string label;
 	std::string result;
+	// The board card this task is recorded on, "" if it has none (a
+	// sub-agent, or a session with no project directory). Closed by
+	// Complete.
+	std::string card;
 	int         input_tokens  = 0;
 	int         output_tokens = 0;
 	double      elapsed_seconds = 0;
@@ -138,6 +142,35 @@ std::string Start(const std::string& label,
 // an id (same limits as Start; "" and *error on refusal), and whoever runs
 // the work calls Complete exactly once when it ends.
 std::string Begin(const std::string& label, std::string* error);
+
+// Begin, plus a visible record of the work on a project's board.
+//
+// ── Why the board is passed in, not looked up ─────────────────────────
+// The registry is process-wide and the GUI has many project windows open
+// at once. A card has to land on the board of the project whose session
+// made the call — so `projectRoot` comes from the CALLING session, on the
+// calling thread, and is never derived from whichever window happens to
+// be in front. A StartTask from a WebPositive2 tab files its card under
+// WebPositive2 even while another project's window has focus.
+//
+// The card is written BEFORE the work starts and in the Doing state, so a
+// board read at any point while the task runs shows it. Complete() closes
+// it: the reply under "---- done ----", or the reason under
+// "---- failed ----" for a task that failed, was refused or was killed.
+//
+// An empty `projectRoot`, or a board that cannot be written, is not an
+// error: the task still starts and simply has no card. Losing the record
+// is better than refusing the work, and a session with no project
+// directory has nowhere to put one.
+std::string BeginOnBoard(const std::string& label,
+                         const std::string& projectRoot,
+                         const std::string& request,
+                         const std::string& assignee,
+                         const std::string& from,
+                         std::string* error);
+
+// Finish a task begun by Begin/BeginOnBoard. Called exactly once by
+// whoever ran the work; closes the board card if it has one.
 void Complete(const std::string& id, bool ok, const std::string& result);
 
 // Look up one task by id. `known == false` for an unknown id. Completed

@@ -11,6 +11,7 @@
 
 #include "agents.h"
 #include "api.h"
+#include "board.h"
 #include "output_sink.h"
 #include "tools.h"
 
@@ -174,6 +175,9 @@ struct Entry {
 	std::atomic<int>  state { static_cast<int>(State::Running) };
 	std::mutex        resultLock;
 	std::string       result;
+	// The board card this task is recorded on, "" if none. Written once at
+	// Begin time and only read afterwards, so it needs no lock.
+	std::string       card;
 	int               input_tokens  = 0;
 	int               output_tokens = 0;
 	std::chrono::steady_clock::time_point started;
@@ -209,6 +213,7 @@ Status Snapshot(const std::shared_ptr<Entry>& e) {
 	s.known = true;
 	s.id    = e->id;
 	s.label = e->label;
+	s.card  = e->card;
 	s.state = static_cast<State>(e->state.load());
 	{
 		std::lock_guard<std::mutex> g(e->resultLock);
@@ -325,6 +330,30 @@ std::string Begin(const std::string& label, std::string* error)
 	return e ? e->id : std::string();
 }
 
+std::string BeginOnBoard(const std::string& label,
+                         const std::string& projectRoot,
+                         const std::string& request,
+                         const std::string& assignee,
+                         const std::string& from,
+                         std::string* error)
+{
+	// The registry slot first: if the run limit refuses the task there is
+	// nothing to record, and a card for work that never started would be a
+	// lie on the board.
+	const std::shared_ptr<Entry> e = NewEntry(label, error);
+	if (!e) return {};
+
+	// Already in progress when the card appears — the work is about to
+	// start, and a board that showed "To do" for it would be wrong from
+	// the first moment. A board that cannot be written costs the record,
+	// not the work.
+	if (!projectRoot.empty() && !request.empty()) {
+		e->card = board::Post(projectRoot, request, assignee, from,
+		                      board::Status::Doing);
+	}
+	return e->id;
+}
+
 void Complete(const std::string& id, bool ok, const std::string& result)
 {
 	std::shared_ptr<Entry> found;
@@ -340,6 +369,19 @@ void Complete(const std::string& id, bool ok, const std::string& result)
 	}
 	found->elapsed.store(std::chrono::duration<double>(
 		std::chrono::steady_clock::now() - found->started).count());
+
+	// Close the card before publishing the state. A caller that sees a
+	// terminal state and then reads the board must not find the card still
+	// marked in progress.
+	//
+	// Failure is Blocked with the reason under "---- failed ----", never a
+	// Done note: a task that failed, was refused or was killed must not
+	// read as done to anyone skimming the board.
+	if (!found->card.empty()) {
+		if (ok) board::SetDone(found->card, result);
+		else    board::SetFailed(found->card, result);
+	}
+
 	found->state.store(static_cast<int>(ok ? State::Done : State::Failed));
 }
 

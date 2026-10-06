@@ -779,6 +779,18 @@ $(UNIT_BUILDDIR)/skills_role_test: tests/unit/skills_role_test.cpp \
 	    tests/unit/skills_role_test.cpp src/skills.cpp src/paths.cpp -lbe
 
 UNIT_BINS += $(UNIT_BUILDDIR)/skills_role_test
+
+# The board card behind a handed-over task (StartTask with `person`).
+# Links the real board.cpp and subagent.cpp through the CLI object set:
+# the card lifecycle is files plus BFS attributes, so there is nothing
+# worth testing against a mock. Haiku-only — board.cpp is a no-op stub
+# everywhere else, so every assertion here would be vacuous.
+$(UNIT_BUILDDIR)/board_handover_test: tests/unit/board_handover_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/board_handover_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+UNIT_BINS += $(UNIT_BUILDDIR)/board_handover_test
 endif
 
 test-unit: $(UNIT_BINS)

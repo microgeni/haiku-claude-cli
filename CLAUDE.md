@@ -208,6 +208,18 @@ Three things there are easy to get wrong:
   `subagent::Complete`. The claim is what keeps their session alive;
   their Stop cancels it; the asker's plan mode applies, so it stays
   read-only in Plan Mode. GUI-only (no hook in the CLI).
+- **A handed-over task gets a board card, and the board it goes on is the
+  caller's.** `subagent::BeginOnBoard` posts it `Doing` *before* the work
+  starts, and `subagent::Complete` closes it — the reply under
+  `---- done ----`, or the reason under `---- failed ----` for a task that
+  failed, was refused or was killed. A failure must never leave a Done
+  note: "done" is what a reader skims a board for. The project root is
+  passed in from the calling session on the calling thread, never derived
+  from the front window — the registry is process-wide and the GUI has
+  several project windows open, so anything window-derived would file one
+  project's task under another. A board that cannot be written costs the
+  card, not the work. Assign's cards are untouched and still post `Todo`,
+  waiting for the user to start them.
 - **Abandonment is documented behaviour.** Worker threads are detached;
   when the session ends or the user hits Stop, in-flight sub-tasks are
   dropped, not waited for. A join there would turn tab-close into a

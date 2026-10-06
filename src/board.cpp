@@ -47,6 +47,10 @@ const char* kAttrReadRequest = "claude:read_request";
 const char* kAttrReadReply   = "claude:read_reply";
 const char* kMime         = "text/x-claude-task";
 const char* kDoneSep      = "\n\n---- done ----\n";
+// The same idea for work that did not get done. A separate separator
+// rather than a Done note that happens to contain an error: "done" is
+// what a reader skims a card for, and a failed task must not carry it.
+const char* kFailSep      = "\n\n---- failed ----\n";
 
 #ifdef __HAIKU__
 void WriteStr(BNode& n, const char* name, const std::string& v)
@@ -194,10 +198,12 @@ std::string Dir(const std::string& projectRoot)
 }
 
 std::string Post(const std::string& projectRoot, const std::string& request,
-                 const std::string& assignee, const std::string& from)
+                 const std::string& assignee, const std::string& from,
+                 Status initial)
 {
 #ifndef __HAIKU__
 	(void)projectRoot; (void)request; (void)assignee; (void)from;
+	(void)initial;
 	return {};
 #else
 	const std::string dir = Dir(projectRoot);
@@ -233,7 +239,7 @@ std::string Post(const std::string& projectRoot, const std::string& request,
 	WriteStr (node, kAttrTitle,    TitleOf(request));
 	WriteStr (node, kAttrAssignee, assignee);
 	WriteStr (node, kAttrFrom,     from);
-	WriteStr (node, kAttrStatus,   StatusName(Status::Todo));
+	WriteStr (node, kAttrStatus,   StatusName(initial));
 	WriteTime(node, kAttrCreated,  now);
 	WriteTime(node, kAttrModified, now);
 	BNodeInfo(&node).SetType(kMime);
@@ -297,13 +303,22 @@ bool Read(const std::string& path, Task& out)
 	out.readRequest = ReadFlag(node, kAttrReadRequest);
 	out.readReply   = ReadFlag(node, kAttrReadReply);
 	const std::string body = Slurp(path);
-	const size_t sep = body.find(kDoneSep);
+	// Either separator ends the request: whichever appears first is where
+	// the outcome note begins. A card carries at most one of them, but
+	// looking for both means a failed card reads back with its reason in
+	// `result` rather than silently glued onto the request text.
+	const size_t done = body.find(kDoneSep);
+	const size_t fail = body.find(kFailSep);
+	const size_t sep  = std::min(done, fail);
+	const size_t sepLen = (sep == std::string::npos) ? 0
+	                    : (sep == done ? std::string(kDoneSep).size()
+	                                   : std::string(kFailSep).size());
 	if (sep == std::string::npos) {
 		out.request = body;
 		out.result.clear();
 	} else {
 		out.request = body.substr(0, sep);
-		out.result  = body.substr(sep + std::string(kDoneSep).size());
+		out.result  = body.substr(sep + sepLen);
 	}
 	return true;
 #endif
@@ -323,23 +338,28 @@ bool SetStatus(const std::string& path, Status status)
 #endif
 }
 
-bool SetDone(const std::string& path, const std::string& result)
+namespace {
+
+// Append an outcome note under `sep`, replacing any note already there so
+// a re-run does not stack them, and stamp `completed`. Shared by SetDone
+// and SetFailed: the only difference between closing a task well and
+// badly is the separator and the status it ends in.
+bool CloseWithNote(const std::string& path, const char* sep,
+                   const std::string& note)
 {
 #ifndef __HAIKU__
-	(void)path; (void)result;
+	(void)path; (void)sep; (void)note;
 	return false;
 #else
-	// Append the note once: a re-run replaces the previous note rather
-	// than stacking them.
 	Task t;
-	if (!Read(path, t)) return false;
+	if (!Read(path, t)) return false;      // Read() strips any previous note.
 	{
 		std::ofstream out(path, std::ios::trunc);
 		if (!out) return false;
 		out << t.request;
 		if (!t.request.empty() && t.request.back() != '\n') out << "\n";
-		out << kDoneSep << result;
-		if (!result.empty() && result.back() != '\n') out << "\n";
+		out << sep << note;
+		if (!note.empty() && note.back() != '\n') out << "\n";
 	}
 	// Before SetStatus, which rewrites `modified`: this is the timestamp
 	// that survives a later drag between columns.
@@ -348,8 +368,24 @@ bool SetDone(const std::string& path, const std::string& result)
 		if (node.InitCheck() == B_OK)
 			WriteTime(node, kAttrCompleted, std::time(nullptr));
 	}
-	return SetStatus(path, Status::Done);
+	return true;
 #endif
+}
+
+}  // namespace
+
+bool SetDone(const std::string& path, const std::string& result)
+{
+	if (!CloseWithNote(path, kDoneSep, result)) return false;
+	return SetStatus(path, Status::Done);
+}
+
+bool SetFailed(const std::string& path, const std::string& reason)
+{
+	if (!CloseWithNote(path, kFailSep, reason)) return false;
+	// Blocked, not Done: the board's existing failed state, the same one a
+	// task run from the board lands in when its turn fails.
+	return SetStatus(path, Status::Blocked);
 }
 
 bool SetRead(const std::string& path, bool reply, bool read)

@@ -1381,21 +1381,33 @@ ChatSession::InstallTeamHooks()
 		[=](const std::string& who, const std::string& label,
 		    const std::string& request) -> tools::ToolResult {
 			ChatSession* asker = tl_current;
+			if (asker == nullptr)
+				return {"error: StartTask needs a conversation to hand work "
+				        "over from", true};
 			const Claimed c = claimColleague(who);
 			if (c.target == nullptr) return c.error;
 			ChatSession* const target = c.target;
 
+			const std::string from = !asker->Person().empty()
+				? asker->Person() : asker->Label();
+
 			std::string refusal;
-			const std::string id = subagent::Begin(
+			// The card goes on the ASKER's project board, and the project is
+			// read HERE — on the asker's thread, from the asker's session.
+			// The sub-task registry is process-wide and the GUI has several
+			// project windows open, so anything derived from the front window
+			// would file a WebPositive2 task under whatever had focus.
+			const std::string id = subagent::BeginOnBoard(
 				c.name + ": " + (label.empty() ? std::string("task") : label),
-				&refusal);
+				asker->ProjectDir(), request, c.name, from, &refusal);
 			if (id.empty()) {
 				target->ReleaseClaim();
 				return {"error: " + refusal, true};
 			}
-
-			const std::string from = !asker->Person().empty()
-				? asker->Person() : asker->Label();
+			// So an open board view shows the card now rather than whenever
+			// the node monitor next fires.
+			asker->Target().SendMessage(gui::MSG_BOARD_CHANGED);
+			const BMessenger askerTarget = asker->Target();
 			// The request chain travels with the work, so a colleague who
 			// Asks onward still counts toward the depth limit and cannot
 			// loop back to anyone upstream.
@@ -1406,7 +1418,8 @@ ChatSession::InstallTeamHooks()
 			const bool plan = api::PlanModeActive();
 			const std::string name = c.name;
 
-			std::thread([target, from, request, id, chain, plan, name]() {
+			std::thread([target, from, request, id, chain, plan, name,
+			             askerTarget]() {
 				tl_chain = chain;
 				api::ScopedPlanMode planScope(plan);
 				// THEIR Stop: the tab the work shows up in is the one a user
@@ -1424,13 +1437,17 @@ ChatSession::InstallTeamHooks()
 				subagent::Complete(id, ok, ok
 					? name + " replies:\n\n" + reply
 					: "error: " + name + ": " + error);
+				// Complete() has closed the card; tell the board view so it
+				// moves out of In progress without waiting on the monitor.
+				askerTarget.SendMessage(gui::MSG_BOARD_CHANGED);
 			}).detach();
 
 			return {"Handed to " + name + " as " + id + ". They work on it in "
 			        "their own conversation (their tab shows it), with their own "
-			        "role and tools, while you carry on. Collect the reply with "
-			        "TaskStatus(id=\"" + id + "\") \xE2\x80\x94 do not poll in a "
-			        "tight loop.", false};
+			        "role and tools, while you carry on. It is on the board as "
+			        "\"In progress\" and closes itself when they finish. Collect "
+			        "the reply with TaskStatus(id=\"" + id + "\") \xE2\x80\x94 do "
+			        "not poll in a tight loop.", false};
 		});
 
 	// The Report tool. Not part of the team hooks — a report is addressed

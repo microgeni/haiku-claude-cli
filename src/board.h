@@ -56,8 +56,16 @@ struct Task {
 std::string Dir(const std::string& projectRoot);
 
 // Create a task. Returns its path, or "" on failure.
+//
+// `initial` is the status it lands in. Assign leaves it at the default,
+// Todo: its cards wait for the user to start them. A task that is
+// ALREADY running when the card is written — StartTask handing work to a
+// person — passes Doing, so the board never shows "To do" for work in
+// flight. Posting with the status it should have avoids a second write,
+// and so a second node-monitor event for a change that never happened.
 std::string Post(const std::string& projectRoot, const std::string& request,
-                 const std::string& assignee, const std::string& from);
+                 const std::string& assignee, const std::string& from,
+                 Status initial = Status::Todo);
 
 // All tasks on a project's board, newest first. Empty if there is none.
 std::vector<Task> List(const std::string& projectRoot);
@@ -69,6 +77,16 @@ bool Read(const std::string& path, Task& out);
 // Transitions. Done takes the assignee's reply as the Done note.
 bool SetStatus(const std::string& path, Status status);
 bool SetDone(const std::string& path, const std::string& result);
+
+// Close a task that did NOT get done: it failed, was refused, or was
+// killed. The reason is appended under its own separator and the status
+// goes to Blocked — the board's failed state, as used by a task run from
+// the board itself.
+//
+// Deliberately not SetDone with an error for a note: a reader (or a
+// script, or a person skimming a board) takes "---- done ----" as the
+// mark of finished work, and work that did not happen must not carry it.
+bool SetFailed(const std::string& path, const std::string& reason);
 
 // Mark one of a task's two messages read or unread. `reply` picks which:
 // false = the request, true = the Done note.
