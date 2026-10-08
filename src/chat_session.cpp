@@ -18,6 +18,7 @@
 #include "api.h"
 #include "board.h"
 #include "reports.h"
+#include "schedule.h"
 #include "config.h"
 #include "gui_messages.h"
 #include "gui_sink.h"
@@ -1475,6 +1476,284 @@ ChatSession::InstallTeamHooks()
 			return {"Filed. It is in Views \xE2\x96\xB8 Reports as \""
 			        + (title.empty() ? std::string("(untitled)") : title)
 			        + "\".", false};
+		});
+
+	// The Schedule tools. Like Report, these need the project directory
+	// and the caller's name, so they can only be installed by a live
+	// session. ScheduleList is the read-only half and is offered in Plan
+	// Mode; Schedule is not (tools.cpp IsReadOnly).
+	tools::SetScheduleHooks(
+		[=]() -> tools::ToolResult {
+			ChatSession* caller = tl_current;
+			if (caller == nullptr || caller->ProjectDir().empty())
+				return {"error: this window has no project directory, so it "
+				        "has no schedule", true};
+
+			const std::vector<schedule::Job> jobs =
+				schedule::List(caller->ProjectDir());
+			if (jobs.empty())
+				return {"This project has no scheduled jobs.", false};
+
+			const time_t now = std::time(nullptr);
+			std::string out = std::to_string(jobs.size())
+			                + (jobs.size() == 1 ? " scheduled job:\n"
+			                                    : " scheduled jobs:\n");
+			for (const schedule::Job& j : jobs) {
+				out += "\n- \"" + j.title + "\" — "
+				     + (j.assignee.empty() ? "anyone" : j.assignee)
+				     + ", " + schedule::FormatEvery(j.everyMin);
+				if (const std::string q = schedule::FormatQuiet(j); !q.empty())
+					out += ", quiet " + q;
+				if (!j.enabled) {
+					out += ", DISABLED";
+				} else if (const time_t due = schedule::NextDue(j); due > 0) {
+					const long mins = static_cast<long>(due - now) / 60;
+					out += mins <= 0 ? ", due now"
+					                 : ", next in " + std::to_string(mins) + "m";
+				}
+				if (j.lastRun == 0) {
+					out += ", never run";
+				} else {
+					const long ago = static_cast<long>(now - j.lastRun) / 60;
+					out += ", last run " + std::to_string(ago) + "m ago";
+					if (!j.lastStatus.empty()) out += " (" + j.lastStatus + ")";
+					else                       out += " (still running)";
+				}
+			}
+			return {out, false};
+		},
+		[=](const tools::json& input) -> tools::ToolResult {
+			ChatSession* caller = tl_current;
+			if (caller == nullptr || caller->ProjectDir().empty())
+				return {"error: this window has no project directory, so there "
+				        "is no schedule to manage", true};
+
+			const std::string root   = caller->ProjectDir();
+			const std::string action = input.value("action", std::string{});
+			const std::string title  = input.value("title",  std::string{});
+			const std::string who    = caller->Person().empty()
+			                         ? caller->Label() : caller->Person();
+
+			// Find an existing job by title, case-insensitively. Titles are
+			// what the model is given in ScheduleList, so they are the only
+			// handle it has; paths are an implementation detail it never
+			// sees.
+			auto findByTitle = [&root](const std::string& want,
+			                           schedule::Job& out) -> bool {
+				auto lower = [](std::string s) {
+					for (char& c : s)
+						c = static_cast<char>(
+							std::tolower(static_cast<unsigned char>(c)));
+					return s;
+				};
+				for (const schedule::Job& j : schedule::List(root)) {
+					if (lower(j.title) == lower(want)) { out = j; return true; }
+				}
+				return false;
+			};
+
+			const auto changed = [&caller]() {
+				caller->Target().SendMessage(gui::MSG_SCHEDULE_CHANGED);
+			};
+
+			// Does this assignee resolve to anybody? team::Match takes a
+			// name, a role, or a role's title and returns every holder, so an
+			// empty result means nothing on this team would ever pick the job
+			// up. Worth refusing at creation: a job with an unresolvable
+			// assignee is not an error anywhere later â it posts no card,
+			// makes no API call and leaves its clock alone, so it silently
+			// retries every minute and shows only as "never run".
+			auto resolves = [=](const std::string& who) {
+				return !team::Match(onDisk(root), who, jobOf).empty();
+			};
+			auto whoIsAvailable = [=]() {
+				std::vector<std::string> roles, names;
+				for (const team::Member& m : onDisk(root)) {
+					if (!m.role.empty()) {
+						const std::string t = jobOf(m.role);
+						if (std::find(roles.begin(), roles.end(), t) == roles.end())
+							roles.push_back(t);
+					}
+					if (!m.name.empty()) names.push_back(m.name);
+				}
+				std::string out;
+				for (const std::string& r : roles)
+					out += (out.empty() ? "Roles: " : ", ") + r;
+				for (size_t i = 0; i < names.size(); ++i)
+					out += (i == 0 ? (out.empty() ? "People: " : ". People: ") : ", ")
+					     + names[i];
+				return out.empty() ? std::string("(this project has no team)") : out;
+			};
+
+			// Quiet hours, as given. Returns false only when something
+			// was supplied that is not a time — an absent pair is not an
+			// error, and the words meaning "none" clear the window.
+			int quietFrom = -1, quietTo = -1;
+			bool clearQuiet = false;
+			{
+				const std::string qf = input.value("quiet_from", std::string{});
+				const std::string qt = input.value("quiet_to",   std::string{});
+				auto meansNone = [](const std::string& s) {
+					return s == "none" || s == "off" || s == "never";
+				};
+				if (meansNone(qf) || meansNone(qt)) {
+					clearQuiet = true;
+				} else if (!qf.empty() || !qt.empty()) {
+					if (!schedule::ParseTimeOfDay(qf, quietFrom)
+					    || !schedule::ParseTimeOfDay(qt, quietTo)) {
+						return {"error: a quiet window needs both "
+						        "`quiet_from` and `quiet_to` as times of day, "
+						        "like \"02:00\" and \"09:00\".", true};
+					}
+					if (quietFrom == quietTo) {
+						return {"error: a quiet window from and to the same "
+						        "time would silence the job completely. Use "
+						        "`disable` if that is what you want.", true};
+					}
+				}
+			}
+
+			if (action == "create") {
+				const std::string prompt = input.value("prompt", std::string{});
+				const std::string person = input.value("person", std::string{});
+				const std::string every  = input.value("every",  std::string{});
+				if (prompt.empty() || person.empty() || every.empty())
+					return {"error: creating a job needs `title`, `prompt`, "
+					        "`person` and `every`", true};
+				const int mins = agents::ParseSchedule(every);
+				if (mins <= 0)
+					return {"error: \"" + every + "\" is not an interval I "
+					        "understand. Use \"30m\", \"2h\", \"hourly\" or "
+					        "\"daily\" — at least a minute, at most a week.",
+					        true};
+				if (!resolves(person))
+					return {"error: nothing on this team matches \"" + person
+					        + "\", so the job could never run. Prefer a ROLE over a "
+					          "person for recurring work: a role runs as whoever in "
+					          "it is free, and survives someone being busy, renamed "
+					          "or retired. " + whoIsAvailable(), true};
+				// A duplicate title would make every later action ambiguous,
+				// since title is the handle.
+				schedule::Job clash;
+				if (findByTitle(title, clash))
+					return {"error: there is already a job called \"" + title
+					        + "\". Update it, or pick another title.", true};
+
+				const std::string path = schedule::Create(root, title, prompt,
+				                                          person, who, mins,
+				                                          quietFrom, quietTo);
+				if (path.empty())
+					return {"error: could not create the job", true};
+				changed();
+				std::string note = "Scheduled \"" + title + "\" for " + person
+				                 + ", " + schedule::FormatEvery(mins) + ".";
+				if (quietFrom >= 0) {
+					note += " Not between "
+					      + schedule::FormatTimeOfDay(quietFrom) + " and "
+					      + schedule::FormatTimeOfDay(quietTo)
+					      + " — a run falling in there waits until the end "
+					        "of the window.";
+				}
+				note += " First run in " + std::to_string(mins)
+				      + " minutes. It is in Views \xE2\x96\xB8 Scheduled Jobs.";
+				return {note, false};
+			}
+
+			if (title.empty())
+				return {"error: `" + action + "` needs `title` to say which "
+				        "job to act on", true};
+			schedule::Job job;
+			if (!findByTitle(title, job))
+				return {"error: there is no scheduled job called \"" + title
+				        + "\". Call ScheduleList to see what there is.", true};
+
+			if (action == "delete") {
+				if (!schedule::Delete(job.path))
+					return {"error: could not delete \"" + title + "\"", true};
+				changed();
+				return {"Deleted the scheduled job \"" + title + "\".", false};
+			}
+			if (action == "enable" || action == "disable") {
+				const bool on = (action == "enable");
+				if (!schedule::SetEnabled(job.path, on))
+					return {"error: could not change \"" + title + "\"", true};
+				changed();
+				return {std::string(on ? "Enabled" : "Disabled")
+				        + " \"" + title + "\"."
+				        + (on ? " Its clock restarts now, so the next run is "
+				                "one full interval away." : ""), false};
+			}
+			if (action == "run_now") {
+				// The dispatcher lives in the window: only it can claim the
+				// assignee's session. Posting keeps that on the window
+				// thread, where the tab pointers are known good.
+				BMessage run(gui::MSG_SCHEDULE_RUN_NOW);
+				run.AddString("path", job.path.c_str());
+				caller->Target().SendMessage(&run);
+				return {"Running \"" + title + "\" now. Its schedule is "
+				        "unchanged; the result lands on the board as usual.",
+				        false};
+			}
+			if (action == "update") {
+				std::string done;
+				if (const std::string p = input.value("prompt", std::string{});
+				    !p.empty()) {
+					if (!schedule::SetPrompt(job.path, p))
+						return {"error: could not rewrite the prompt", true};
+					done += "prompt";
+				}
+				if (const std::string e = input.value("every", std::string{});
+				    !e.empty()) {
+					const int mins = agents::ParseSchedule(e);
+					if (mins <= 0)
+						return {"error: \"" + e + "\" is not an interval I "
+						        "understand", true};
+					if (!schedule::SetInterval(job.path, mins))
+						return {"error: could not change the interval", true};
+					done += (done.empty() ? "" : ", ");
+					done += "interval to " + schedule::FormatEvery(mins);
+				}
+				if (const std::string p = input.value("person", std::string{});
+				    !p.empty()) {
+					if (!resolves(p))
+						return {"error: nothing on this team matches \"" + p + "\". "
+						        + whoIsAvailable(), true};
+					if (!schedule::SetAssignee(job.path, p))
+						return {"error: could not change the assignee", true};
+					done += (done.empty() ? "" : ", ");
+					done += "assignee to " + p;
+				}
+				if (const std::string t = input.value("new_title",
+				                                      std::string{});
+				    !t.empty()) {
+					if (!schedule::SetTitle(job.path, t))
+						return {"error: could not rename the job", true};
+					done += (done.empty() ? "" : ", ");
+					done += "renamed to \"" + t + "\"";
+				}
+				if (clearQuiet) {
+					if (!schedule::SetQuietHours(job.path, -1, -1))
+						return {"error: could not clear the quiet window",
+						        true};
+					done += (done.empty() ? "" : ", ");
+					done += "quiet window removed";
+				} else if (quietFrom >= 0) {
+					if (!schedule::SetQuietHours(job.path, quietFrom, quietTo))
+						return {"error: could not set the quiet window", true};
+					done += (done.empty() ? "" : ", ");
+					done += "quiet " + schedule::FormatTimeOfDay(quietFrom)
+					      + "-" + schedule::FormatTimeOfDay(quietTo);
+				}
+				if (done.empty())
+					return {"error: `update` needs at least one of `prompt`, "
+					        "`every`, `person`, `new_title` or a quiet "
+					        "window", true};
+				changed();
+				return {"Updated \"" + title + "\": " + done + ".", false};
+			}
+
+			return {"error: unknown action \"" + action + "\". Use create, "
+			        "update, enable, disable, delete or run_now.", true};
 		});
 
 	// The WriteSkill tool. Role-scoped: a person writes into their own

@@ -569,9 +569,16 @@ ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 		const float side = frame.Height() - 2.0f;
 		const BRect icon(frame.left + 2.0f, frame.top + 1.0f,
 		                 frame.left + 2.0f + side, frame.top + 1.0f + side);
-		if (fGlyph == kBoardGlyph)        glyph::DrawBoard(owner, icon);
-		else if (fGlyph == kReportsGlyph) glyph::DrawReports(owner, icon);
-		else                              glyph::DrawActivity(owner, icon);
+		// Explicit per kind, with no fallback: the chain used to end in
+		// `else → DrawActivity`, so a kind added later silently wore the
+		// feed's mark instead of its own.
+		switch (fGlyph) {
+			case kBoardGlyph:    glyph::DrawBoard(owner, icon);    break;
+			case kActivityGlyph: glyph::DrawActivity(owner, icon); break;
+			case kReportsGlyph:  glyph::DrawReports(owner, icon);  break;
+			case kScheduleGlyph: glyph::DrawSchedule(owner, icon); break;
+			case kNoGlyph:                                         break;
+		}
 		owner->SetDrawingMode(B_OP_COPY);
 		textLeft = icon.right + 4.0f;
 	}
@@ -640,6 +647,9 @@ ProjectTreeView::_Rebuild()
 	                         ViewTreeItem::kActivityGlyph));
 	AddItem(new ViewTreeItem("Reports", kLevelView, gui::MSG_SHOW_REPORTS,
 	                         ViewTreeItem::kReportsGlyph));
+	AddItem(new ViewTreeItem("Scheduled Jobs", kLevelView,
+	                         gui::MSG_SHOW_SCHEDULE,
+	                         ViewTreeItem::kScheduleGlyph));
 
 	// Benches: the project's shared test machines, when it lists any
 	// (.claude/benches). After the views — they are about the project's

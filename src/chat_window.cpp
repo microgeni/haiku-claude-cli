@@ -113,6 +113,37 @@
 // ---------------------------------------------------------------------------
 namespace {
 
+// The Settings "Working directory" field shows the directory the
+// conversation actually uses, so an inherited one is visible rather than
+// blank. These two functions are the translation between that display and
+// the stored value, and must stay a matched pair.
+//
+// A session's working directory is an *override*: empty means "follow the
+// project root" (ChatSession::EffectiveWorkingDir). So the field is filled
+// from the project root when there is no override, and any text naming the
+// project root is stored back as empty. Without that second half, merely
+// opening and closing Settings would turn a following tab into one pinned
+// at today's project path, and it would stay behind the next time the
+// project folder changed — silently, because the field would look right.
+//
+// paths::SameProject compares resolved paths, so the slash in `-w /x/Proj/`
+// does not read as a different directory from Open Project's /x/Proj.
+
+std::string
+working_dir_for_display(const std::string& override_dir,
+                        const std::string& projectDir)
+{
+	return override_dir.empty() ? projectDir : override_dir;
+}
+
+std::string
+working_dir_to_store(const std::string& fieldText,
+                     const std::string& projectDir)
+{
+	return paths::SameProject(fieldText, projectDir) ? std::string()
+	                                                 : fieldText;
+}
+
 // HiDPI scaling helpers moved to gui_scale.{h,cpp} (shared with the
 // extracted widget/dialog units). Thin file-local aliases keep the many
 // unqualified gui_scale()/ScalePx() call sites in this file unchanged.
@@ -224,11 +255,30 @@ public:
 	// person's face would use, so the board is picked out of the strip the
 	// same way a person is, rather than being the one unlabelled-looking
 	// tab among faces.
-	void SetBoardGlyph(bool isBoard);
+	// Mark this as one of the project's VIEW tabs: the matching glyph takes
+	// the slot a person's face would use, so a view is picked out of the
+	// strip the same way a person is, rather than being an unlabelled-
+	// looking tab among faces. The marks are the sidebar's own
+	// (gui_widgets.h, namespace glyph), so a row and the tab it opens read
+	// as one thing.
+	//
+	// Applied on every RefreshTabLabels pass, derived from the content
+	// view, rather than set once when the tab is made: set-once lost the
+	// mark whenever the strip rebuilt a tab, which reordering does.
+	enum ViewKind { kNotAView, kBoardView, kActivityView, kReportsView,
+	                kScheduleView };
+	void SetViewGlyph(ViewKind kind);
 
 	BSize MaxSize() override;
 	void  DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	                   bool isFront) override;
+	// Right-click opens the strip's context menu. Handled here rather than
+	// in TabsContainer::MouseDownOnTab — which has the empty secondary
+	// branch that would be the obvious home — because that is vendored
+	// code (src/gtab/README.md: prefer upstream over a local patch), and
+	// ClaudeTabView already supplies its own tab class through the virtual
+	// CreateTabView. So this needs no patch at all.
+	void  MouseDown(BPoint where) override;
 
 private:
 	float _AvatarWidth() const;
@@ -236,14 +286,16 @@ private:
 	// The kanban glyph, drawn rather than shipped as an icon for the same
 	// reason the faces are: it has to stay crisp at whatever height the
 	// tab strip happens to be.
-	static void _DrawBoardGlyph(BView* owner, BRect rect);
+	// The mark for whichever view this tab holds, shared with the sidebar
+	// row that opens it (gui_widgets.h, namespace glyph).
+	static void _DrawViewGlyph(BView* owner, BRect rect, ViewKind kind);
 
 	std::string fPerson;
 	std::string fSessionPath;
 	rgb_color   fColor;
 	bool        fHasColor = false;
 	bool        fWaiting  = false;
-	bool        fIsBoard  = false;
+	ViewKind    fViewKind = kNotAView;
 	int         fUnread   = 0;
 	BBitmap*    fPicture  = nullptr;   // owned; null = initials
 };
@@ -258,6 +310,61 @@ ClaudeTab::ClaudeTab(const char* label, const BHandler* handler)
 ClaudeTab::~ClaudeTab()
 {
 	delete fPicture;
+}
+
+
+// The tab strip's context menu.
+//
+// "Close Inactive Tabs" appears only when there is more than one tab,
+// because at one tab it is the one command that could not do anything:
+// there are no inactive tabs to close, and an item permanently greyed out
+// is worse than an item that is simply not there.
+//
+// Nothing destructive happens inline. BPopUpMenu::Go() is synchronous and
+// runs its own event loop, so acting on the choice here would destroy views
+// from inside a MouseDown on one of them; the choice is posted to
+// ClaudeTabView instead and carried out once this returns.
+void
+ClaudeTab::MouseDown(BPoint where)
+{
+	BMessage* const msg = Window() != nullptr ? Window()->CurrentMessage()
+	                                          : nullptr;
+	const int32 buttons = msg != nullptr ? msg->GetInt32("buttons", 0) : 0;
+	if ((buttons & B_SECONDARY_MOUSE_BUTTON) == 0) {
+		GTabCloseButton::MouseDown(where);
+		return;
+	}
+
+	TabsContainer* const container = Container();
+	if (container == nullptr) return;
+	const int32 index = container->IndexOfTab(this);
+	if (index < 0) return;
+	ClaudeTabView* const tabView =
+		dynamic_cast<ClaudeTabView*>(container->GetGTabView());
+
+	BPopUpMenu* menu = new BPopUpMenu("tabcontext", false, false);
+	menu->AddItem(new BMenuItem("Close Tab",
+		new BMessage(gui::MSG_TAB_CLOSE_AT)));
+	// Offered only when it would close something. That means at least one
+	// inactive CONVERSATION — view tabs do not count, because they are not
+	// closed — and only from a conversation's own tab: "inactive" is
+	// relative to an active conversation, and right-clicking the board
+	// would otherwise offer to close every chat in the window at once.
+	if (tabView != nullptr && tabView->IsConversationTab(this)
+	    && tabView->CountInactiveConversations(this) > 0) {
+		menu->AddItem(new BMenuItem("Close Inactive Tabs",
+			new BMessage(gui::MSG_TAB_CLOSE_INACTIVE)));
+	}
+
+	BMenuItem* const chosen = menu->Go(ConvertToScreen(where), false, true);
+	if (chosen != nullptr && chosen->Message() != nullptr) {
+		BMessage out(chosen->Message()->what);
+		// The clicked tab, not the front one: a right-click does not
+		// select, so the two are routinely different.
+		out.AddInt32("index", index);
+		BMessenger(container->GetGTabView()).SendMessage(&out);
+	}
+	delete menu;
 }
 
 
@@ -291,16 +398,16 @@ ClaudeTab::_AvatarWidth() const
 	// Face plus its gap, or nothing: a plain conversation's tab is
 	// unchanged. The board's glyph uses the same slot, so it measures the
 	// same — otherwise the label would be drawn over the top of it.
-	return (fPerson.empty() && !fIsBoard)
+	return (fPerson.empty() && fViewKind == kNotAView)
 		? 0.0f : Bounds().Height() - 4.0f + 4.0f;
 }
 
 
 void
-ClaudeTab::SetBoardGlyph(bool isBoard)
+ClaudeTab::SetViewGlyph(ViewKind kind)
 {
-	if (isBoard == fIsBoard) return;
-	fIsBoard = isBoard;
+	if (kind == fViewKind) return;
+	fViewKind = kind;
 	// Takes width like a face does, so the strip must re-measure rather
 	// than merely repaint.
 	InvalidateLayout();
@@ -308,12 +415,20 @@ ClaudeTab::SetBoardGlyph(bool isBoard)
 }
 
 
-// The board's mark, shared with the sidebar row that opens it
-// (gui_widgets.h, namespace glyph) so the two read as one thing.
+// The mark for whichever view this tab holds, shared with the sidebar row
+// that opens it (gui_widgets.h, namespace glyph) so the two read as one
+// thing. No default case: a kind added later must be given a mark here
+// rather than quietly inheriting the board's.
 void
-ClaudeTab::_DrawBoardGlyph(BView* owner, BRect rect)
+ClaudeTab::_DrawViewGlyph(BView* owner, BRect rect, ViewKind kind)
 {
-	glyph::DrawBoard(owner, rect);
+	switch (kind) {
+		case kBoardView:    glyph::DrawBoard(owner, rect);    break;
+		case kActivityView: glyph::DrawActivity(owner, rect); break;
+		case kReportsView:  glyph::DrawReports(owner, rect);  break;
+		case kScheduleView: glyph::DrawSchedule(owner, rect); break;
+		case kNotAView:                                       break;
+	}
 }
 
 
@@ -407,7 +522,7 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 		owner->SetFont(&bold);
 	}
 
-	if (fPerson.empty() && !fIsBoard) {
+	if (fPerson.empty() && fViewKind == kNotAView) {
 		GTabCloseButton::DrawContents(owner, frame, updateRect, isFront);
 		if (fUnread > 0) owner->SetFont(&previous);
 		return;
@@ -418,8 +533,8 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	const float side = frame.Height() - 6.0f;
 	const BRect face(frame.left + 6.0f, frame.top + 3.0f,
 	                 frame.left + 6.0f + side, frame.top + 3.0f + side);
-	if (fIsBoard) {
-		_DrawBoardGlyph(owner, face);
+	if (fViewKind != kNotAView) {
+		_DrawViewGlyph(owner, face, fViewKind);
 	} else if (fPicture != nullptr) {
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->DrawBitmap(fPicture, fPicture->Bounds(), face,
@@ -542,7 +657,26 @@ ClaudeTabView::OnTabAdded(GTab* tab, BView* view)
 {
 	if (ChatTabView* chatTab = dynamic_cast<ChatTabView*>(view))
 		fTabViews[tab] = chatTab;
+	// Every tab, whatever it holds — see fTabContent.
+	if (tab != nullptr && view != nullptr)
+		fTabContent[tab] = view;
 	_UpdateTabBarVisibility();
+
+	// Re-derive labels and glyphs for the whole strip.
+	//
+	// This is what keeps a VIEW tab's icon through a reorder. Dragging a
+	// tab does not move it: GTabView::MoveTabs removes it, builds a fresh
+	// one from its label alone (CreateTabView(GTab*)) and adds that, so the
+	// new tab carries no glyph. For a conversation the glyph came back
+	// anyway, because OnTabSelected posts MSG_TAB_STATE and
+	// _SyncChromeToSession rebuilds it — but that function returns early
+	// when _Session() is null, which is exactly the case for a view tab.
+	// So the view's own mark was the one thing a reorder lost.
+	//
+	// Posted, not called: we are inside GTabView::AddTab, and relabelling
+	// mid-add triggers layout on a strip that is not finished changing.
+	if (Looper() != nullptr)
+		Looper()->PostMessage(kRefreshTabStrip, this);
 }
 
 
@@ -559,6 +693,7 @@ void
 ClaudeTabView::OnTabRemoved(GTab* tab)
 {
 	fTabViews.erase(tab);
+	fTabContent.erase(tab);
 	_UpdateTabBarVisibility();
 
 	// Never leave the card view with nothing showing. GTabView::SelectTab
@@ -705,6 +840,90 @@ ClaudeTabView::_CloseTab(GTab* tab)
 }
 
 
+// Close every tab except `keep` — the strip's "Close Inactive Tabs".
+//
+// The tabs are snapshotted before anything is destroyed: closing one
+// mutates the container, so walking it by index while closing would skip
+// tabs and eventually run off the end.
+//
+// A tab whose session a colleague is using cannot be freed — the same
+// hazard _CloseTab guards, for the same reason — so those are left open
+// and counted, and the user is told once at the end rather than once per
+// tab. The window is never quit here: `keep` survives by construction, so
+// the count cannot reach zero and _CloseTab's last-tab rule has nothing to
+// do.
+void
+ClaudeTabView::_CloseInactiveTabs(GTab* keep)
+{
+	if (keep == nullptr || Container() == nullptr) return;
+
+	std::vector<GTab*> doomed;
+	for (int32 i = 0; i < Container()->CountTabs(); ++i) {
+		GTab* const tab = Container()->TabAt(i);
+		if (tab == nullptr || tab == keep) continue;
+		// Conversations only. A tab absent from fTabViews is a VIEW — the
+		// board, the activity feed, the reports, the schedule — which the
+		// map deliberately never holds (OnTabAdded only records a
+		// ChatTabView). Those are workspace furniture, not conversations:
+		// closing them here would throw away the board because two chats
+		// were tidied up, and they cost nothing to leave open.
+		if (fTabViews.find(tab) == fTabViews.end()) continue;
+		doomed.push_back(tab);
+	}
+
+	int busy = 0;
+	for (GTab* const tab : doomed) {
+		auto it = fTabViews.find(tab);
+		ChatTabView* const view = (it != fTabViews.end()) ? it->second : nullptr;
+		// Retire() makes the "is anyone using this" test atomic with the
+		// claim an Ask takes, so a tab cannot be freed a microsecond after
+		// passing the check.
+		if (view != nullptr && view->Session() != nullptr
+		    && !view->Session()->Retire()) {
+			++busy;
+			continue;
+		}
+		if (view != nullptr)
+			view->Shutdown();
+		DestroyTabAndView(tab);
+	}
+
+	if (busy > 0) {
+		const std::string text = busy == 1
+			? std::string("One conversation is being used by a colleague to "
+			              "answer a request, so its tab was left open.")
+			: std::to_string(busy) + " conversations are being used by "
+			  "colleagues to answer requests, so their tabs were left open.";
+		BAlert* alert = new BAlert("Close Inactive Tabs", text.c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		alert->Go();
+	}
+}
+
+
+// Whether `tab` holds a conversation. fTabViews is the authority: it only
+// ever records a ChatTabView (OnTabAdded), so a tab missing from it is one
+// of the views — the board, the feed, the reports, the schedule.
+bool
+ClaudeTabView::IsConversationTab(GTab* tab) const
+{
+	return tab != nullptr && fTabViews.find(tab) != fTabViews.end();
+}
+
+
+int32
+ClaudeTabView::CountInactiveConversations(GTab* keep) const
+{
+	if (Container() == nullptr) return 0;
+	int32 n = 0;
+	for (int32 i = 0; i < Container()->CountTabs(); ++i) {
+		GTab* const tab = Container()->TabAt(i);
+		if (tab != nullptr && tab != keep && IsConversationTab(tab)) ++n;
+	}
+	return n;
+}
+
+
 void
 ClaudeTabView::SelectLastTab()
 {
@@ -765,17 +984,6 @@ ClaudeTabView::ContentAt(int32 index) const
 		return nullptr;
 	BLayoutItem* const item = layout->ItemAt(index);
 	return item != nullptr ? item->View() : nullptr;
-}
-
-
-// The board tab wears a kanban glyph where a person's tab wears their
-// face, so the strip reads the same way whatever is in it.
-void
-ClaudeTabView::MarkBoardTab(int32 index)
-{
-	if (Container() == nullptr) return;
-	if (ClaudeTab* ct = dynamic_cast<ClaudeTab*>(Container()->TabAt(index)))
-		ct->SetBoardGlyph(true);
 }
 
 
@@ -869,7 +1077,41 @@ ClaudeTabView::RefreshTabLabels(){
 		// Each tab is labelled from the view it actually owns, so a tab can
 		// never end up wearing another conversation's name.
 		auto it = fTabViews.find(tab);
-		if (it == fTabViews.end() || it->second == nullptr) continue;
+		if (it == fTabViews.end() || it->second == nullptr) {
+			// Not a conversation: one of the project's views. These used to
+			// be skipped entirely, which left their glyph to whatever set
+			// it once at creation — and so lost it the moment the strip
+			// rebuilt the tab, which reordering does. Deriving it here, on
+			// the strip's own pass, means a view tab cannot lose its mark.
+			if (ClaudeTab* ct = dynamic_cast<ClaudeTab*>(tab)) {
+				const auto found = fTabContent.find(tab);
+				BView* const content =
+					found != fTabContent.end() ? found->second : nullptr;
+				ClaudeTab::ViewKind kind = ClaudeTab::kNotAView;
+				std::string label;
+				if (dynamic_cast<board_ui::BoardView*>(content) != nullptr) {
+					kind  = ClaudeTab::kBoardView;
+					label = "Board";
+				} else if (activity_ui::ActivityView* a =
+						dynamic_cast<activity_ui::ActivityView*>(content)) {
+					kind  = ClaudeTab::kActivityView;
+					label = a->TabLabel();
+				} else if (reports_ui::ReportsView* r =
+						dynamic_cast<reports_ui::ReportsView*>(content)) {
+					kind  = ClaudeTab::kReportsView;
+					label = r->TabLabel();
+				} else if (schedule_ui::ScheduleView* s =
+						dynamic_cast<schedule_ui::ScheduleView*>(content)) {
+					kind  = ClaudeTab::kScheduleView;
+					label = s->TabLabel();
+				}
+				ct->SetViewGlyph(kind);
+				if (!label.empty()
+				    && label != std::string(tab->Label().String()))
+					tab->SetLabel(label.c_str());
+			}
+			continue;
+		}
 		const std::string label = it->second->TabLabel();
 		if (label != std::string(tab->Label().String()))
 			tab->SetLabel(label.c_str());
@@ -967,6 +1209,9 @@ void
 ClaudeTabView::MessageReceived(BMessage* msg)
 {
 	if (msg->what == kRefreshTabStrip) {
+		// Labels and glyphs first: a tab added or moved needs its mark
+		// back regardless of whether the strip's visibility changed.
+		RefreshTabLabels();
 		if (Container() != nullptr) {
 			// A tab added while the strip was hidden is itself left hidden,
 			// and nothing ever shows it again: ShiftTabs(0) looks like the
@@ -999,6 +1244,17 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 	if (msg->what == GTabCloseButton::kTVCloseTab) {
 		const int32 index = msg->GetInt32("index", -1);
 		CloseTabAt(index);
+		return;
+	}
+	// The tab strip's context menu (ClaudeTab::MouseDown). Both carry the
+	// CLICKED tab's index, which a right-click does not make the front one.
+	if (msg->what == gui::MSG_TAB_CLOSE_AT) {
+		CloseTabAt(msg->GetInt32("index", -1));
+		return;
+	}
+	if (msg->what == gui::MSG_TAB_CLOSE_INACTIVE) {
+		if (Container() != nullptr)
+			_CloseInactiveTabs(Container()->TabAt(msg->GetInt32("index", -1)));
 		return;
 	}
 #ifdef HCC_BENCH
@@ -1303,6 +1559,15 @@ void ChatWindow::_BuildMenuBar()
 	viewMenu->AddItem(new BMenuItem("Reports in New Window" B_UTF8_ELLIPSIS,
 		new BMessage(gui::MSG_SHOW_REPORTS_WIN)));
 
+	// The schedule, after the three that look backwards: this is the only
+	// view whose contents look forwards — what the project will do next,
+	// on its own.
+	viewMenu->AddItem(new BMenuItem("Scheduled Jobs",
+		new BMessage(gui::MSG_SHOW_SCHEDULE), 'J', B_SHIFT_KEY));
+	viewMenu->AddItem(new BMenuItem(
+		"Scheduled Jobs in New Window" B_UTF8_ELLIPSIS,
+		new BMessage(gui::MSG_SHOW_SCHEDULE_WIN)));
+
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
 	fSidebarItem->SetMarked(true);
@@ -1433,7 +1698,8 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	fSettings = new SettingsDialog(this, _Session()->SystemPrompt(),
 	                               _Session()->MaxTokens(),
 	                               _Session()->NotifyMinSeconds(),
-	                               _Session()->WorkingDir());
+	                               working_dir_for_display(
+	                                   _Session()->WorkingDir(), fProjectDir));
 
 	// ── Project sidebar + tabs, side by side ─────────────────────────────────
 	// The tree is the Genio-style project panel: this window's saved
@@ -1720,7 +1986,9 @@ void ChatWindow::MessageReceived(BMessage* msg)
 					session->SetNotificationsEnabled(
 						fSettings->NotificationsEnabled());
 					session->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
-					session->SetWorkingDir(fSettings->WorkingDir());
+					session->SetWorkingDir(
+						working_dir_to_store(fSettings->WorkingDir(),
+						                     fProjectDir));
 
 					// Role change re-files the conversation in the tree; the
 					// attribute follows on the next auto-save.
@@ -2148,6 +2416,48 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_SCHEDULE_TICK:
 		_ScheduleTick();
 		break;
+
+	// A job was created, edited, paused or deleted — by the view, by the
+	// Schedule tool, or on disk. Re-read the directory; the view ignores
+	// it when it is not open.
+	case gui::MSG_SCHEDULE_CHANGED:
+		_FeedSchedule();
+		break;
+
+	case gui::MSG_SHOW_SCHEDULE:
+		_ToggleSchedule();
+		break;
+
+	case gui::MSG_SHOW_SCHEDULE_WIN:
+		_ShowScheduleInWindow();
+		break;
+
+	case gui::MSG_SCHEDULE_RUN_NOW:
+		_RunScheduledJobNow(msg);
+		break;
+
+	// The editor dialog asking for a new job. Created here rather than in
+	// the view because the project root lives on the window, and a second
+	// copy of it in the view could only go stale when the project changes.
+	case gui::MSG_SCHEDULE_NEW: {
+		const char* title  = nullptr;
+		const char* person = nullptr;
+		const char* prompt = nullptr;
+		int32 every = 0;
+		int32 quietFrom = -1, quietTo = -1;
+		if (fProjectDir.empty()) break;
+		msg->FindInt32("quietfrom", &quietFrom);
+		msg->FindInt32("quietto",   &quietTo);
+		if (msg->FindString("title",  &title)  != B_OK || title  == nullptr
+		    || msg->FindString("person", &person) != B_OK || person == nullptr
+		    || msg->FindString("prompt", &prompt) != B_OK || prompt == nullptr
+		    || msg->FindInt32("every", &every) != B_OK || every <= 0)
+			break;
+		schedule::Create(fProjectDir, title, prompt, person,
+		                 std::string(), every, quietFrom, quietTo);
+		_FeedSchedule();
+		break;
+	}
 
 	case gui::MSG_RAISE_CHAT:
 		Activate(true);
@@ -2627,6 +2937,12 @@ bool ChatWindow::QuitRequested()
 		fReportsWindow->Quit();
 	fReportsWindow = nullptr;
 
+	// And the schedule window, which hides on close for the same reason
+	// and would veto shutdown the same way.
+	if (fScheduleWindow && fScheduleWindow->Lock())
+		fScheduleWindow->Quit();
+	fScheduleWindow = nullptr;
+
 	// Stop the timer before the tabs go: a tick delivered during teardown
 	// would walk sessions that are being destroyed.
 	fScheduleRunner.reset();
@@ -2948,6 +3264,10 @@ void ChatWindow::_SyncChromeToSession()
 	session->SetProjectDir(fProjectDir);
 	session->SetAgents(_Agents());
 
+	// The input pane follows the front tab's role: a person you delegate to
+	// rather than type at gets no prompt box. Applied here so it survives
+	// a role change, a session load and a tab switch alike.
+	_ApplyInputPolicy(_Tab());
 	if (fInputItem && _Tab() != nullptr) fInputItem->SetMarked(_Tab()->InputVisible());
 	// The skills menu is role-scoped, and the role belongs to the front
 	// tab, so it has to follow a tab switch like the model checkmark does.
@@ -2983,7 +3303,9 @@ void ChatWindow::_SyncChromeToSession()
 	// touching its views from this thread.
 	if (fSettings && fSettings->Lock()) {
 		fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
-		                     session->NotifyMinSeconds(), session->WorkingDir());
+		                     session->NotifyMinSeconds(),
+		                     working_dir_for_display(session->WorkingDir(),
+		                                             fProjectDir));
 		fSettings->SetRoleChoices(_RoleNames(), session->Role());
 		fSettings->Unlock();
 	}
@@ -3024,9 +3346,10 @@ void ChatWindow::_OnTabTurnDone(const BMessage* msg)
 
 	// Any turn may now have written a SKILL.md, not just a /learn one:
 	// skills are created automatically when something worth repeating is
-	// finished. Rescanning unconditionally is what makes a freshly
-	// written skill appear without a restart — gating this on `learn` was
-	// correct only while /learn was the sole way one could appear.
+	// finished. The rescan that makes a freshly written skill appear is in
+	// _RefreshSessionList() just below, which reloads this project's skills
+	// and rebuilds the menu on every tree refresh — node-monitor ones
+	// included — so it is not repeated here.
 	(void)learn;
 
 	// Keep the project tree current: the title or turn count may have
@@ -3206,6 +3529,22 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 		follow(session);
 	}
 
+	// Settings may be open, still showing the previous project in the
+	// working-directory field. That text is what gets written back when the
+	// dialog closes, so refresh it here: otherwise closing a dialog that
+	// was open across a project change would pin the tab to the project it
+	// just left. The project section is re-read for the same reason.
+	if (fSettings != nullptr && fSettings->Lock()) {
+		if (ChatSession* session = _Session()) {
+			fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
+			                     session->NotifyMinSeconds(),
+			                     working_dir_for_display(session->WorkingDir(),
+			                                             fProjectDir));
+		}
+		fSettings->SetProject(fProjectDir, fProjectDefaultModel, _ModelIds());
+		fSettings->Unlock();
+	}
+
 	// The session browser is per-project, so its contents follow this.
 	_RefreshSessionList();
 }
@@ -3265,6 +3604,38 @@ void ChatWindow::_RefsReceived(BMessage* msg)
 			if (_Tab() != nullptr) _Tab()->InsertFileContent(path.Path());
 	}
 }
+
+// Show or hide a tab's input pane according to its role. See the
+// declaration in chat_window.h for why this exists.
+void ChatWindow::_ApplyInputPolicy(ChatTabView* tab)
+{
+	if (tab == nullptr) return;
+	// A tab the user has taken charge of is theirs, not the policy's.
+	if (tab->InputOverridden()) return;
+
+	ChatSession* const session = tab->Session();
+	if (session == nullptr) return;
+
+	const std::string role = session->Role();
+	// No role at all is the ordinary Claude conversation — the one you are
+	// always meant to be able to type into, so it is never hidden. This is
+	// also what keeps a window with no project, and so no roles, behaving
+	// exactly as it did before.
+	if (role.empty()) {
+		tab->SetInputVisible(true);
+		return;
+	}
+
+	const agents::RegistryPtr registry = _Agents();
+	const agents::Agent* const agent =
+		registry ? registry->Find(role) : nullptr;
+	// An unknown role — a session carrying a role whose file has since gone
+	// — is treated as typeable rather than silently muted: losing a role
+	// file should not cost the user the ability to speak in that
+	// conversation.
+	tab->SetInputVisible(agent == nullptr || agent->acceptsInput);
+}
+
 
 void ChatWindow::_ShowDiagnostics()
 {

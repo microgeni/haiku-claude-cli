@@ -2571,6 +2571,10 @@ void
 ChatTabView::ToggleInput()
 {
 	if (!fInputPane) return;
+	// A hand toggle takes the pane out of the role policy's hands for the
+	// life of this tab. Otherwise the next chrome resync — a tab switch, a
+	// finished turn — would immediately undo it.
+	fInputOverridden = true;
 	if (fInputPane->IsHidden()) {
 		fInputPane->Show();
 		FocusInput();
@@ -2588,6 +2592,23 @@ bool
 ChatTabView::InputVisible() const
 {
 	return fInputPane != nullptr && !fInputPane->IsHidden();
+}
+
+
+// Apply a visibility decision that is NOT the user's own, so it does not
+// set fInputOverridden. Idempotent: the split is only relaid out when the
+// state actually changes, because this is called from every chrome resync.
+void
+ChatTabView::SetInputVisible(bool visible)
+{
+	if (fInputPane == nullptr) return;
+	if (visible == !fInputPane->IsHidden()) return;
+	if (visible) fInputPane->Show();
+	else         fInputPane->Hide();
+	if (fVSplit) {
+		fVSplit->InvalidateLayout(true);
+		fVSplit->Relayout();
+	}
 }
 
 

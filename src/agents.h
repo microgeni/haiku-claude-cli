@@ -53,6 +53,19 @@ struct Agent {
 	// otherwise never act, because an agent has no clock and only ever
 	// runs when someone speaks to it.
 	int schedule = 0;
+	// Whether the user types to this role directly.
+	//
+	// The GUI hides the input pane for a role that does not take direct
+	// input: those people receive work through delegation (Ask, Assign,
+	// StartTask) from someone who does, and a prompt box on their tab
+	// invites the user to bypass the very chain the team exists to form.
+	//
+	// Written in the frontmatter as `input: true`. False by default, so a
+	// plain team member is read rather than typed at — a conversation with
+	// no role at all (the ordinary Claude chat) is unaffected, since this
+	// only applies where a role was found. The View ▸ Input toggle
+	// (Cmd-I) remains the per-tab escape hatch.
+	bool acceptsInput = false;
 	std::string path;          // file it was loaded from; "" if not from disk
 };
 
@@ -164,6 +177,14 @@ std::string ResolveModel(const Agent& a, const std::string& parentModel);
 // Parse the `tools` allow list into a set of tool names. Empty result
 // means "inherit all" (no filtering).
 std::vector<std::string> ToolAllowList(const Agent& a);
+
+// Parse an interval the way a role's `schedule:` frontmatter is parsed:
+// "90" (bare minutes), "30m", "2h", "hourly", "daily", "off". Returns
+// minutes, or 0 for never — including for anything it does not
+// understand, because acting on a misread interval is worse than not
+// acting. Floored at 1 minute (the tick's own resolution) and capped at
+// a week. Shared with scheduled jobs so both read the same vocabulary.
+int ParseSchedule(const std::string& raw);
 
 // A block describing available subagents for the system prompt so the
 // model can pass the right subagent_type to the Task tool. Empty when

@@ -229,7 +229,10 @@ ReportsView::_UpdateTitle()
 {
 	fTitle = "Reports";
 	if (!fProjectName.empty()) fTitle += ": " + fProjectName;
-	if (fUnread > 0) fTitle += "  (" + std::to_string(fUnread) + ")";
+	const std::string count = fUnread > 0
+		? "  (" + std::to_string(fUnread) + ")" : std::string();
+	fTitle   += count;
+	fTabLabel = "Reports" + count;
 }
 
 

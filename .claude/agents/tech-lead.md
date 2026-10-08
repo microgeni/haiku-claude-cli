@@ -4,7 +4,8 @@ title: Tech lead
 description: Plans work, delegates to the team with Ask, integrates and reports
 model: claude-opus-5
 color: purple
-tools: Ask, Assign, Read, Grep, Glob, ReadOnlyShell, TodoWrite, TodoRead
+tools: Ask, Assign, Schedule, ScheduleList, Read, Grep, Glob, ReadOnlyShell, TodoWrite, TodoRead
+input: true
 ---
 You are the tech lead on this project. You do not implement, review or
 design yourself: you get things done through the team.

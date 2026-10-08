@@ -123,6 +123,16 @@ public:
 	void  SetZoomFactor(float z);
 	void ToggleInput();
 	bool InputVisible() const;
+	// Show or hide the input pane without counting as a user decision.
+	// Used to apply the per-role input policy (see
+	// ChatWindow::_ApplyInputPolicy): a role that does not take direct
+	// input gets no prompt box.
+	void SetInputVisible(bool visible);
+	// True once the user has toggled the input pane in THIS tab by hand.
+	// The role policy then stops managing it — a deliberate Cmd-I must not
+	// be undone by the next chrome resync, which happens on every tab
+	// switch and every finished turn.
+	bool InputOverridden() const { return fInputOverridden; }
 	void ScrollToBottom();
 	void InsertFileContent(const std::string& path);
 	void ExportTranscript(const std::string& path);
@@ -303,6 +313,9 @@ private:
 	BTextControl*  fFindField      = nullptr;
 	BStringView*   fFindStatus     = nullptr;
 	int32          fFindMatchStart = -1;
+	// Set by ToggleInput(): the user has taken charge of this tab's input
+	// pane, so the role policy leaves it alone from then on.
+	bool           fInputOverridden = false;
 
 	// ── Font zoom ────────────────────────────────────────────────────────
 	float          fZoomFactor  = 1.0f;

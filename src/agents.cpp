@@ -150,6 +150,14 @@ void parse_frontmatter(const std::string& fm, Agent& agent) {
 		else if (key == "title")       agent.title = val;
 		else if (key == "schedule" || key == "every")
 			agent.schedule = parse_schedule(val);
+		else if (key == "input" || key == "direct_input") {
+			std::string v;
+			for (unsigned char c : val)
+				if (!std::isspace(c))
+					v += static_cast<char>(std::tolower(c));
+			agent.acceptsInput = (v == "true" || v == "yes" || v == "on"
+			                      || v == "1");
+		}
 	}
 }
 
@@ -191,6 +199,19 @@ void scan_dir(std::vector<Agent>& out, const std::string& root) {
 }
 
 } // namespace
+
+
+// The public spelling of the frontmatter `schedule:` vocabulary.
+//
+// Scheduled jobs (schedule.cpp) accept the same intervals a role's
+// frontmatter does — "90", "30m", "2h", "hourly", "daily", "off" — by
+// calling this rather than growing a second dialect that would drift
+// from it. The floor and ceiling, and the rule that anything
+// unrecognised is 0 (never), are therefore shared too.
+int ParseSchedule(const std::string& raw)
+{
+	return parse_schedule(raw);
+}
 
 
 // ── Registry ───────────────────────────────────────────────────────────
@@ -318,6 +339,7 @@ std::string Save(const Agent& agent, const std::string& dir) {
 	if (!agent.color.empty())       out << "color: "       << quoted(agent.color)       << "\n";
 	if (!agent.tools.empty())       out << "tools: "       << quoted(agent.tools)       << "\n";
 	if (agent.schedule > 0)         out << "schedule: "    << agent.schedule << "m\n";
+	if (agent.acceptsInput)         out << "input: true\n";
 	out << "---\n";
 	out << agent.prompt;
 	if (agent.prompt.empty() || agent.prompt.back() != '\n') out << "\n";
@@ -388,6 +410,14 @@ std::vector<std::string> ToolAllowList(const Agent& a) {
 		return false;
 	};
 	if (has("StartTask") && !has("TaskStatus")) out.push_back("TaskStatus");
+	// The same applies to the schedule's two halves. Schedule's own
+	// description tells the caller to list the existing jobs before adding
+	// one; a role granted only the mutating half would be unable to, and
+	// would create duplicate jobs on different clocks. Managing something
+	// you cannot read is not a privilege worth having, so the grant
+	// includes the read side. Not the reverse: ScheduleList alone is a
+	// perfectly sensible grant, and is what a read-only role should get.
+	if (has("Schedule") && !has("ScheduleList")) out.push_back("ScheduleList");
 	return out;
 }
 

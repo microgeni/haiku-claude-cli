@@ -93,6 +93,9 @@ public:
 	// as its label, which is why the view computes it rather than setting
 	// a title it may not have.
 	const std::string& Title() const { return fTitle; }
+	// The label for a TAB: "Activity (4)", without the project name — a
+	// tab is already inside that project's window.
+	const std::string& TabLabel() const { return fTabLabel; }
 
 	void MessageReceived(BMessage* msg) override;
 
@@ -116,6 +119,7 @@ private:
 	std::vector<board_ui::Person> fRoster;
 	std::string fProjectName;
 	std::string fTitle;
+	std::string fTabLabel;
 	int         fUnread = 0;
 	// False until the first SetTasks has put rows in. The first fill
 	// always jumps to the newest message; later ones only do when the

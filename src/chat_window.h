@@ -38,6 +38,8 @@
 #include "activity_window.h"
 #include "board_window.h"
 #include "reports_window.h"
+#include "schedule.h"
+#include "schedule_window.h"
 #include "dir_watch.h"
 #include "bench.h"
 #include "chat_session.h"
@@ -151,10 +153,6 @@ public:
 	void SetUnreadByPerson(const std::map<std::string, int>& unread);
 
 	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
-	// Give tab `index` the board glyph in place of a face. ClaudeTab is
-	// private to chat_window.cpp, so the tab cannot be reached from the
-	// file that creates the board tab; this is the way in.
-	void MarkBoardTab(int32 index);
 
 	void SelectTabAt(int32 index);
 
@@ -170,6 +168,17 @@ public:
 	// App-global preference (docs/TABS_PLAN.md §5.5). When true the bar is
 	// shown even at one tab. Applied live, as WebPositive does.
 	void SetAlwaysShowTabBar(bool on);
+
+	// How many tabs "Close Inactive Tabs" would actually close if `keep`
+	// were the active one: inactive CONVERSATIONS, excluding view tabs.
+	// Public because ClaudeTab's context menu uses it to decide whether to
+	// offer the item at all — an item that cannot do anything is worse
+	// than one that is not there.
+	int32 CountInactiveConversations(GTab* keep) const;
+
+	// True when `tab` is a conversation rather than a view (board,
+	// activity, reports, schedule).
+	bool IsConversationTab(GTab* tab) const;
 
 	// Re-runs the strip's shift/visibility pass after the layout has
 	// settled. Posted to self, never called inline — see the comment in
@@ -190,6 +199,12 @@ private:
 	// leaves the tab alone; otherwise it destroys the tab.
 	void _CloseTab(GTab* tab);
 
+	// Close every tab but `keep` — the strip's "Close Inactive Tabs".
+	// Deliberately not a loop over _CloseTab: that one alerts per refusal,
+	// which would stack a dialog per busy tab, and its last-tab rule would
+	// quit the window — neither is right when one tab is being kept by
+	// construction.
+	void _CloseInactiveTabs(GTab* keep);
 	bool fAlwaysShowTabBar = false;
 
 	std::map<std::string, int> fUnreadByPerson;
@@ -199,6 +214,15 @@ private:
 	// recorded when the tab is added. Needed to join a closing tab's worker
 	// before GTabView deletes the view out from under it.
 	std::map<GTab*, ChatTabView*> fTabViews;
+
+	// Every tab's content view, conversations AND the project's views.
+	// fTabViews above holds only conversations, so it cannot answer "what
+	// does this view tab hold" — and deriving that from the container index
+	// instead would depend on the tab order and the card order never
+	// drifting apart, which is precisely what a reorder puts in doubt. A
+	// glyph landing on the wrong tab is worse than no glyph, so the
+	// association is kept explicitly.
+	std::map<GTab*, BView*> fTabContent;
 };
 
 
@@ -419,6 +443,47 @@ private:
 	// The project timer. Fires once a minute; wakes any role whose
 	// frontmatter declares a `schedule:` and whose interval has elapsed.
 	void _ScheduleTick();
+	// Show or hide a tab's input pane according to its role.
+	//
+	// You type to the ordinary Claude conversation and to roles that
+	// declare `input: true` (the tech lead). Everyone else receives work
+	// by delegation, so their tab is a record to read rather than a prompt
+	// to type into — a prompt box there invites the user to go round the
+	// very chain the team exists to form.
+	//
+	// A tab the user has toggled by hand is left alone (see
+	// ChatTabView::InputOverridden), so Cmd-I remains a working escape
+	// hatch rather than something the next resync undoes.
+	void _ApplyInputPolicy(ChatTabView* tab);
+	// The scheduled-jobs half of the same tick (schedule.h): every job
+	// whose interval has elapsed is started. Separate from the role
+	// `schedule:` sweep above because the two mean different things — a
+	// role check-in wakes a person, a job runs one named piece of work —
+	// and only one clock is wanted for both.
+	void _ScheduleJobsTick(time_t now);
+	// Start one scheduled job: post it as a board card and run that card.
+	// Reusing the board is what gives a job its assignee resolution, its
+	// tab-opening, its claim, and the Doing/Done/Blocked record, without a
+	// second copy of any of it. Returns whether it started.
+	bool _RunScheduledJob(const schedule::Job& job);
+	// MSG_SCHEDULE_RUN_NOW: run one job by its file path, out of turn,
+	// without touching its interval.
+	void _RunScheduledJobNow(const BMessage* msg);
+	// The schedule in a window of its own.
+	void _ShowScheduleInWindow();
+	// True when there is a project to keep a schedule in; alerts and
+	// returns false when there is not. Shared by the tab and the window so
+	// both refuse for the same reason, in the same words.
+	bool _HasProjectForSchedule();
+	// View ▸ Scheduled Jobs: show the tab, or close it when it is already
+	// in front — the same toggle the board and the reports use.
+	void _ToggleSchedule();
+	void _ShowScheduleTab();
+	// The open schedule tab and its index, or null / -1. Never cached: a
+	// tab can be closed, reordered or moved to another window.
+	schedule_ui::ScheduleView* _ScheduleTab(int32* indexOut = nullptr) const;
+	// Re-read .claude/schedules and push it at whichever surfaces are open.
+	void _FeedSchedule();
 	// The roster the board and the feed draw faces from: everyone in this
 	// project with a claude:person name, their session file and their
 	// role colour.
@@ -445,6 +510,13 @@ private:
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
 	reports_ui::ReportsWindow* fReportsWindow = nullptr;  // View ▸ Reports
+	schedule_ui::ScheduleWindow* fScheduleWindow = nullptr;  // View ▸ Scheduled Jobs
+	// Board cards started by a scheduled job, card path → job path, so
+	// _TaskFinished can record the run's outcome against the job it came
+	// from. In memory only: a card carries no back-pointer, and a quit
+	// mid-run leaves the job's last status empty, which the view reads as
+	// "still running" — honest, and overwritten by the next run.
+	std::map<std::string, std::string> fScheduledCards;
 	// The project timer and what it has already done. Keyed by person,
 	// holding when they were last woken.
 	//

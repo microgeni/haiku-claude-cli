@@ -346,3 +346,43 @@ glyph::DrawReports(BView* view, BRect rect)
 	}
 	view->PopState();
 }
+
+
+void
+glyph::DrawSchedule(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect dial = rect;
+	dial.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.20f);
+	if (dial.Width() <= 0.0f || dial.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// The face. Filled rather than stroked so it stays solid when scaled
+	// down to a tree row, where a one-pixel outline disappears.
+	view->SetHighColor(255, 255, 255, 235);
+	view->FillEllipse(dial);
+
+	// Two hands, from the centre. Drawn as thin rects rather than lines so
+	// they keep their weight at any size; the angles are the conventional
+	// "ten past ten" of a clock face, which reads as a clock even when the
+	// hands are only a few pixels long.
+	const BPoint centre(dial.left + dial.Width() / 2.0f,
+	                    dial.top + dial.Height() / 2.0f);
+	const float thick = std::max(1.0f, dial.Width() * 0.09f);
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	// Hour hand: up and a little left.
+	view->FillRect(BRect(centre.x - thick, centre.y - dial.Height() * 0.28f,
+	                     centre.x, centre.y + thick * 0.5f));
+	// Minute hand: right, slightly above centre.
+	view->FillRect(BRect(centre.x - thick * 0.5f, centre.y - thick,
+	                     centre.x + dial.Width() * 0.30f, centre.y));
+	view->PopState();
+}

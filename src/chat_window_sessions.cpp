@@ -123,8 +123,12 @@ void ChatWindow::_ShowBoardTab()
 		board->SetProjectName(paths::Leaf(fProjectDir));
 		fTabView->AddTab("Board", board);
 		index = fTabView->CountTabs() - 1;
-		fTabView->MarkBoardTab(index);
 	}
+	// Derives every view tab's glyph and label from the view it holds.
+	// Called explicitly because _SyncChromeToSession below returns early
+	// with a view tab in front (_Session() is null), so it cannot be
+	// relied on to run this.
+	fTabView->RefreshTabLabels();
 	_FeedBoard();
 	if (index >= 0) {
 		fTabView->SelectTabAt(index);
@@ -189,7 +193,7 @@ void ChatWindow::_FeedBoard()
 		feedTab->SetRoster(roster);
 		feedTab->SetTasks(tasks);
 		if (feedIndex >= 0)
-			fTabView->SetTabLabelAt(feedIndex, feedTab->Title().c_str());
+			fTabView->SetTabLabelAt(feedIndex, feedTab->TabLabel().c_str());
 	}
 
 	if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
@@ -315,9 +319,10 @@ void ChatWindow::_ShowActivityWindow()
 		activity_ui::ActivityView* feed =
 			new activity_ui::ActivityView(BMessenger(this));
 		feed->SetProjectName(paths::Leaf(fProjectDir));
-		fTabView->AddTab(feed->Title().c_str(), feed);
+		fTabView->AddTab(feed->TabLabel().c_str(), feed);
 		index = fTabView->CountTabs() - 1;
 	}
+	fTabView->RefreshTabLabels();
 	_FeedBoard();
 	if (index >= 0) {
 		fTabView->SelectTabAt(index);
@@ -398,9 +403,10 @@ void ChatWindow::_ShowReportsTab()
 		reports_ui::ReportsView* view =
 			new reports_ui::ReportsView(BMessenger(this));
 		view->SetProjectName(paths::Leaf(fProjectDir));
-		fTabView->AddTab(view->Title().c_str(), view);
+		fTabView->AddTab(view->TabLabel().c_str(), view);
 		index = fTabView->CountTabs() - 1;
 	}
+	fTabView->RefreshTabLabels();
 	_FeedReports();
 	if (index >= 0) {
 		fTabView->SelectTabAt(index);
@@ -436,6 +442,190 @@ void ChatWindow::_ShowReportsInWindow()
 }
 
 
+// The assignees a scheduled job may be given, for the editor's menu.
+//
+// Roles first, and only roles that someone actually holds: offering an
+// empty role would create a job that can never run, which is the same
+// silent failure as a misspelled name by another route. Then the
+// individuals, for the case where a specific person is wanted.
+//
+// The stored value is a bare name or a canonical role name, because that
+// is what team::Match resolves — a decorated label would match nothing.
+// Labels show the role's title where it has one, since that is what the
+// rest of the UI calls it.
+static std::vector<schedule_ui::Assignee> ScheduleAssignees(
+	const std::vector<team::Member>& members,
+	const agents::RegistryPtr& registry)
+{
+	auto titleOf = [&registry](const std::string& role) {
+		const agents::Agent* a = registry ? registry->Find(role) : nullptr;
+		return (a != nullptr && !a->title.empty()) ? a->title : role;
+	};
+
+	std::vector<schedule_ui::Assignee> out;
+	// Distinct roles, in the order the team file lists them, with a count
+	// so the user can see which have cover and which rest on one person.
+	std::vector<std::string> seen;
+	for (const team::Member& m : members) {
+		if (m.role.empty()) continue;
+		if (std::find(seen.begin(), seen.end(), m.role) != seen.end()) continue;
+		seen.push_back(m.role);
+		int holders = 0;
+		for (const team::Member& other : members)
+			if (other.role == m.role) ++holders;
+		schedule_ui::Assignee a;
+		a.value  = m.role;
+		a.label  = titleOf(m.role);
+		if (holders > 1)
+			a.label += "  (" + std::to_string(holders) + " people)";
+		a.isRole = true;
+		out.push_back(a);
+	}
+	for (const team::Member& m : members) {
+		if (m.name.empty()) continue;
+		schedule_ui::Assignee a;
+		a.value  = m.name;
+		a.label  = m.role.empty() ? m.name
+		                          : m.name + "  (" + titleOf(m.role) + ")";
+		a.isRole = false;
+		out.push_back(a);
+	}
+	return out;
+}
+
+
+// A schedule is project state, so without a project there is nowhere to
+// keep one. Said plainly rather than opening an empty view whose New
+// button would silently do nothing.
+bool ChatWindow::_HasProjectForSchedule()
+{
+	if (!fProjectDir.empty()) return true;
+	BAlert* a = new BAlert("Scheduled Jobs",
+		"Choose a project directory first: scheduled jobs are kept with the "
+		"project, in .claude/schedules.",
+		"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+	a->Go(nullptr);
+	return false;
+}
+
+
+schedule_ui::ScheduleView* ChatWindow::_ScheduleTab(int32* indexOut) const
+{
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (schedule_ui::ScheduleView* view =
+				dynamic_cast<schedule_ui::ScheduleView*>(
+					fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return view;
+		}
+	}
+	return nullptr;
+}
+
+
+void ChatWindow::_ToggleSchedule()
+{
+	int32 index = -1;
+	schedule_ui::ScheduleView* const view = _ScheduleTab(&index);
+	if (view != nullptr && index >= 0) {
+		if (fTabView->FrontContent() == view)
+			fTabView->CloseTabAt(index);
+		else
+			fTabView->SelectTabAt(index);
+		return;
+	}
+	_ShowScheduleTab();
+}
+
+
+void ChatWindow::_ShowScheduleTab()
+{
+	if (fTabView == nullptr) return;
+	if (!_HasProjectForSchedule()) return;
+
+	int32 index = -1;
+	if (_ScheduleTab(&index) == nullptr) {
+		schedule_ui::ScheduleView* view =
+			new schedule_ui::ScheduleView(BMessenger(this));
+		view->SetProjectName(paths::Leaf(fProjectDir));
+		fTabView->AddTab(view->TabLabel().c_str(), view);
+		index = fTabView->CountTabs() - 1;
+	}
+	fTabView->RefreshTabLabels();
+	_FeedSchedule();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	// The schedule is not a conversation, so the chrome derived from one
+	// has to be re-synced: _Session() is null with this tab in front.
+	_SyncChromeToSession();
+}
+
+
+void ChatWindow::_ShowScheduleInWindow()
+{
+	if (!_HasProjectForSchedule()) return;
+
+	if (fScheduleWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(80), gui::ScalePx(80));
+		frame.right  = frame.left + gui::ScalePx(640);
+		frame.bottom = frame.top  + gui::ScalePx(520);
+		fScheduleWindow = new schedule_ui::ScheduleWindow(frame,
+			BMessenger(this));
+		fScheduleWindow->SetProjectName(paths::Leaf(fProjectDir));
+		_FeedSchedule();
+		fScheduleWindow->Show();
+		return;
+	}
+
+	_FeedSchedule();
+	if (fScheduleWindow->Lock()) {
+		if (fScheduleWindow->IsHidden()) fScheduleWindow->Show();
+		fScheduleWindow->Activate(true);
+		fScheduleWindow->Unlock();
+	}
+}
+
+
+// Push the current schedule at the window, if it is open. Called whenever
+// a job changes, and whenever one runs — a run rewrites last_run, which is
+// half of what each row shows.
+void ChatWindow::_FeedSchedule()
+{
+	int32 index = -1;
+	schedule_ui::ScheduleView* const tab = _ScheduleTab(&index);
+	if (tab == nullptr && fScheduleWindow == nullptr) return;
+
+	const std::vector<schedule::Job> jobs = schedule::List(fProjectDir);
+	const std::vector<schedule_ui::Assignee> roster =
+		ScheduleAssignees(team::Load(fProjectDir), _Agents());
+
+	// The tab lives in this window's looper, so it is fed directly — no
+	// Lock(), which would deadlock on our own thread.
+	if (tab != nullptr) {
+		tab->SetProjectName(paths::Leaf(fProjectDir));
+		tab->SetRoster(roster);
+		tab->SetJobs(jobs);
+		// The label carries the live-job count, as the feed's does its
+		// unread count: RefreshTabLabels only relabels conversations, so
+		// nothing overwrites this.
+		if (index >= 0)
+			fTabView->SetTabLabelAt(index, tab->TabLabel().c_str());
+	}
+
+	if (fScheduleWindow != nullptr && fScheduleWindow->Lock()) {
+		fScheduleWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fScheduleWindow->SetRoster(roster);
+		fScheduleWindow->SetJobs(jobs);
+		fScheduleWindow->Unlock();
+	}
+}
+
+
 // Read the reports directory once and push the result at whichever
 // surfaces are open. Mirrors _FeedBoard: the directory is the single
 // source, and a view that is not open costs nothing.
@@ -451,7 +641,7 @@ void ChatWindow::_FeedReports()
 		tab->SetReports(list);
 		int32 index = -1;
 		if (_ReportsTab(&index) != nullptr && index >= 0)
-			fTabView->SetTabLabelAt(index, tab->Title().c_str());
+			fTabView->SetTabLabelAt(index, tab->TabLabel().c_str());
 	}
 	if (fReportsWindow != nullptr && fReportsWindow->Lock()) {
 		fReportsWindow->SetReports(list);
@@ -575,6 +765,81 @@ void ChatWindow::_ScheduleTick()
 			me.SendMessage(gui::MSG_BOARD_CHANGED);
 		}).detach();
 	}
+
+	// The jobs half of the same tick.
+	_ScheduleJobsTick(now);
+}
+
+
+// Start every scheduled job whose interval has elapsed (schedule.h).
+//
+// Unlike the role sweep above, this does not need a tab to be open: a job
+// names its assignee, and _RunTask opens and claims them on demand. A job
+// is therefore the only kind of scheduled work that happens whether or
+// not the person is on screen — which is the point, since a schedule the
+// user has to keep a tab open for is not a schedule.
+void ChatWindow::_ScheduleJobsTick(time_t now)
+{
+	if (fProjectDir.empty()) return;
+	for (const schedule::Job& job : schedule::Due(fProjectDir, now))
+		_RunScheduledJob(job);
+}
+
+
+// Start one job: post it as a board card, then run that card.
+//
+// Going through the board is deliberate and not merely convenient. A job
+// run needs exactly what a card already has — an assignee resolved
+// through the team file, a session opened and claimed, a detached turn, a
+// Doing/Done/Blocked record and a reply filed where the user can read it
+// — and none of that is worth a second implementation that would drift
+// from the first.
+//
+// The clock is advanced only if the run actually started. A job whose
+// assignee is busy or missing makes no API call and leaves its interval
+// alone, so the next tick tries again a minute later rather than waiting
+// a full period; the card is removed so a person busy for an hour does
+// not leave sixty dead cards behind.
+bool ChatWindow::_RunScheduledJob(const schedule::Job& job)
+{
+	schedule::Job full;
+	// List() does not read bodies, and the body IS the prompt.
+	if (!schedule::Read(job.path, full) || full.prompt.empty()) return false;
+
+	const std::string cardPath = board::Post(fProjectDir, full.prompt,
+		full.assignee, "the schedule (" + full.title + ")",
+		board::Status::Todo);
+	if (cardPath.empty()) return false;
+
+	if (!_RunTask(cardPath, /*quiet=*/true)) {
+		// Nobody free to take it. No alert: the timer fires with nobody
+		// watching, and a dialog raised by a clock is a dialog the user
+		// did not ask for.
+		board::Delete(cardPath);
+		return false;
+	}
+
+	fScheduledCards[cardPath] = full.path;
+	// From the start, not the finish: a job whose run takes longer than
+	// its interval must not become a job that runs continuously.
+	schedule::NoteRun(full.path, std::time(nullptr), cardPath);
+	_FeedSchedule();
+	return true;
+}
+
+
+void ChatWindow::_RunScheduledJobNow(const BMessage* msg)
+{
+	const char* path = nullptr;
+	if (msg == nullptr || msg->FindString("path", &path) != B_OK
+	    || path == nullptr)
+		return;
+	schedule::Job job;
+	if (!schedule::Read(path, job)) return;
+	// Deliberately ignores both the interval and the enabled flag: "run
+	// now" is the user (or the tech lead) asking for this one run, which
+	// is a different question from whether the job is due or live.
+	_RunScheduledJob(job);
 }
 
 
@@ -1655,6 +1920,15 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 	msg->FindString("result", &result);
 	msg->FindBool("ok", &ok);
 	fRunningTasks.erase(path);
+
+	// A card started by a scheduled job records its verdict against the
+	// job, so the view can say how the last run ended rather than only
+	// when it was.
+	if (auto it = fScheduledCards.find(path); it != fScheduledCards.end()) {
+		schedule::NoteOutcome(it->second, ok ? "ok" : "failed");
+		fScheduledCards.erase(it);
+		_FeedSchedule();
+	}
 
 	board::Task task;
 	board::Read(path, task);

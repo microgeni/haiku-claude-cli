@@ -66,6 +66,11 @@ public:
 	// "Reports: project  (2)", carrying the unread count the way the feed
 	// does. Used as the window title, or as the tab's label.
 	const std::string& Title() const { return fTitle; }
+	// The label for a TAB, which is narrow and already sits inside the
+	// project's own window: "Reports (2)", never "Reports: project (2)".
+	// Separate from Title() because that is also the standalone window's
+	// title, where naming the project does earn its space.
+	const std::string& TabLabel() const { return fTabLabel; }
 
 	void MessageReceived(BMessage* msg) override;
 
@@ -78,6 +83,7 @@ private:
 	BTextView*  fDetail = nullptr;
 	std::string fProjectName;
 	std::string fTitle;
+	std::string fTabLabel;
 	int         fUnread = 0;
 	// Kept so a rebuild can restore the selection: the view is refreshed
 	// whenever the directory changes, and losing the open report each

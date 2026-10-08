@@ -125,6 +125,12 @@ void DrawActivity(BView* view, BRect rect);
 // thing at a glance.
 void DrawReports(BView* view, BRect rect);
 
+// A clock face in a rounded tile: work that happens at a time rather than
+// on request. Deliberately the only round mark of the four, so it is told
+// apart from the board, the feed and the reports at a glance and at
+// tree-row size, where their rectangles all read alike.
+void DrawSchedule(BView* view, BRect rect);
+
 } // namespace glyph
 
 #endif // HAIKU_CLAUDE_CLI_GUI_WIDGETS_H

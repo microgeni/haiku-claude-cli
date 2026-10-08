@@ -129,6 +129,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
     $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
     $(SRCDIR)/avatar_picker.cpp     \
@@ -298,8 +299,10 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/session_store.cpp     \
     $(SRCDIR)/team.cpp              \
     $(SRCDIR)/board.cpp             \
+    $(SRCDIR)/schedule.cpp          \
     $(SRCDIR)/reports.cpp           \
     $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/telegram.cpp          \

@@ -102,6 +102,24 @@ using ReportHandler = std::function<ToolResult(const std::string& title,
                                                const std::string& markdown)>;
 void SetReportHook(ReportHandler report);
 
+// The Schedule tools: recurring work for the team (schedule.h).
+//
+// Two tools, deliberately, because the read-only allowlist is per tool
+// and not per action. Listing a project's schedule is inspection and must
+// stay plan-safe, so the tech lead can read it while planning; creating,
+// editing or deleting a job changes what the project will go and do on
+// its own, with nobody watching, and must never be trusted to run
+// unsupervised. One tool with a `list` action would have had to be
+// non-read-only as a whole, making the safe half unavailable in Plan Mode.
+//
+// Installed by the GUI for the same reason Assign and Report are: a job
+// needs the project directory and the creator's name, and only a live
+// session knows either. With none installed — the CLI — neither tool is
+// offered.
+using ScheduleLister  = std::function<ToolResult()>;
+using ScheduleManager = std::function<ToolResult(const json& input)>;
+void SetScheduleHooks(ScheduleLister list, ScheduleManager manage);
+
 // The WriteSkill tool: a role records or corrects a procedure in its own
 // skill library. Installed by the GUI for the same reason Report is — it
 // needs the project directory and the caller's role, and only a live

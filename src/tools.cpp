@@ -91,6 +91,8 @@ AskHandler     g_assign;
 ReportHandler  g_report;
 SkillWriter    g_skillWrite;
 HandoverHandler g_handover;
+ScheduleLister  g_scheduleList;
+ScheduleManager g_scheduleManage;
 }
 
 void SetHandoverHook(HandoverHandler handover)
@@ -108,6 +110,12 @@ void SetTeamHooks(RosterProvider roster, AskHandler ask, AskHandler assign)
 void SetReportHook(ReportHandler report)
 {
 	g_report = std::move(report);
+}
+
+void SetScheduleHooks(ScheduleLister list, ScheduleManager manage)
+{
+	g_scheduleList   = std::move(list);
+	g_scheduleManage = std::move(manage);
 }
 
 void SetSkillHook(SkillWriter write)
@@ -360,6 +368,137 @@ ToolResult run_report(const json& input)
 	const std::string markdown = input.value("markdown", std::string{});
 	if (markdown.empty()) return {"error: Report requires `markdown`", true};
 	return g_report(title, markdown);
+}
+
+
+// ── Schedule: recurring work for the team ───────────────────────────────
+// Two tools over one model, split along the read-only line. See
+// tools.h SetScheduleHooks for why the split is not cosmetic.
+
+json schedule_list_definition()
+{
+	if (!g_scheduleList) return nullptr;
+	return {
+		{"name", "ScheduleList"},
+		{"description",
+			"List this project's scheduled jobs: recurring work that runs "
+			"on its own, with nobody present. Shows each job's title, who "
+			"it is for, how often it runs, when it next runs, and how its "
+			"last run ended. Read this before proposing a schedule change "
+			"\xE2\x80\x94 a job that already exists does not need creating, "
+			"and two jobs doing the same work on different clocks is a mess "
+			"to unpick. Takes no arguments."},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", json::object()},
+		}},
+	};
+}
+
+ToolResult run_schedule_list()
+{
+	if (!g_scheduleList)
+		return {"error: there is no project schedule in this process", true};
+	return g_scheduleList();
+}
+
+json schedule_definition()
+{
+	if (!g_scheduleManage) return nullptr;
+	std::string who;
+	if (g_roster) {
+		for (const TeamMember& m : g_roster()) {
+			if (!who.empty()) who += "; ";
+			who += m.name;
+			if (!m.role.empty()) who += " (" + m.role + ")";
+		}
+	}
+	return {
+		{"name", "Schedule"},
+		{"description",
+			"Manage this project's scheduled jobs \xE2\x80\x94 recurring "
+			"work that runs itself on an interval, with nobody watching. "
+			"Use it for work that is genuinely periodic: a daily summary, "
+			"an hourly board sweep. Do not use it to run something once "
+			"\xE2\x80\x94 that is Ask (now) or Assign (when the user is "
+			"ready).\n\n"
+			"A scheduled job acts on its own and keeps acting, so create "
+			"one deliberately: call ScheduleList first to see what already "
+			"runs, give the job a prompt that is self-contained (its "
+			"assignee sees no conversation, not even this one), and prefer "
+			"the longest interval that still does the job."
+			+ (who.empty() ? std::string()
+			               : "\n\nTeam: " + who + ".")},
+		{"input_schema", {
+			{"type", "object"},
+			{"properties", {
+				{"action", {
+					{"type", "string"},
+					{"enum", json::array({"create", "update", "enable",
+					                      "disable", "delete", "run_now"})},
+					{"description",
+						"What to do. `create` needs title, prompt, person "
+						"and every; the rest need `title` to name an "
+						"existing job. `run_now` runs it once immediately "
+						"without altering its schedule."}}},
+				{"title", {
+					{"type", "string"},
+					{"description",
+						"The job's short label. For `create` this names the "
+						"new job; for every other action it identifies the "
+						"existing one to act on."}}},
+				{"prompt", {
+					{"type", "string"},
+					{"description",
+						"What the assignee is asked to do, each time it "
+						"runs. Self-contained: they see no conversation and "
+						"have no memory of previous runs, so say what to "
+						"look at and what done looks like. Required for "
+						"`create`; with `update` it replaces the prompt."}}},
+				{"person", {
+					{"type", "string"},
+					{"description",
+						"Who runs it: a team member's name, or a role. "
+						"Required for `create`."}}},
+				{"every", {
+					{"type", "string"},
+					{"description",
+						"How often: \"30m\", \"2h\", \"hourly\", \"daily\". "
+						"Minimum one minute, maximum one week. Required for "
+						"`create`."}}},
+				{"new_title", {
+					{"type", "string"},
+					{"description",
+						"With `update`, rename the job to this."}}},
+				{"quiet_from", {
+					{"type", "string"},
+					{"description",
+						"Optional. Start of a daily window during which the "
+						"job must NOT run, as \"HH:MM\" local time — e.g. "
+						"\"02:00\" to leave the small hours alone. Needs "
+						"`quiet_to` as well. A run falling inside the window "
+						"is deferred to the end of it, not skipped. With "
+						"`update`, pass \"none\" to remove the window."}}},
+				{"quiet_to", {
+					{"type", "string"},
+					{"description",
+						"Optional. End of the quiet window, as \"HH:MM\". "
+						"The window may cross midnight (\"22:00\" to "
+						"\"06:00\")."}}},
+			}},
+			{"required", json::array({"action"})},
+		}},
+	};
+}
+
+ToolResult run_schedule(const json& input)
+{
+	if (!g_scheduleManage)
+		return {"error: there is no project schedule in this process", true};
+	const std::string action = input.value("action", std::string{});
+	if (action.empty())
+		return {"error: Schedule requires `action`", true};
+	return g_scheduleManage(input);
 }
 
 json write_skill_definition()
@@ -2434,6 +2573,13 @@ json Definitions() {
 		if (!report.is_null()) out.push_back(report);
 		const json writeSkill = write_skill_definition();
 		if (!writeSkill.is_null()) out.push_back(writeSkill);
+		// Likewise the schedule: project state, installed by the same GUI
+		// hook. ScheduleList survives the plan-mode filter below;
+		// Schedule does not, by design.
+		const json schedList = schedule_list_definition();
+		if (!schedList.is_null()) out.push_back(schedList);
+		const json sched = schedule_definition();
+		if (!sched.is_null()) out.push_back(sched);
 	}
 
 	// Plan mode: strip every tool that could mutate state so the model can
@@ -2479,6 +2625,8 @@ ToolResult Run(const std::string& name, const json& input) {
 	if (name == "Ask")       return run_ask(input);
 	if (name == "Assign")    return run_assign(input);
 	if (name == "Report")    return run_report(input);
+	if (name == "ScheduleList") return run_schedule_list();
+	if (name == "Schedule")  return run_schedule(input);
 	if (name == "WriteSkill") return run_write_skill(input);
 	if (name == "Skill")     return run_skill(input);
 	if (name == "Task")      return {"error: Task is handled by the agent loop", true};
@@ -2569,6 +2717,12 @@ bool IsReadOnly(const std::string& name) {
 	// Skill is plan-safe: run_skill suppresses !`cmd` execution while
 	// plan mode is active, so loading a skill only ever returns text.
 	if (name == "Skill") return true;
+	// ScheduleList only reads the project's schedule — the same standing
+	// as Read. Its mutating half is a SEPARATE tool (Schedule), which is
+	// deliberately absent from this allowlist: a job, once created, runs
+	// itself repeatedly with nobody watching, which is the last thing
+	// Plan Mode should be able to set going. Do not merge the two tools.
+	if (name == "ScheduleList") return true;
 #ifdef __HAIKU__
 	if (name == "Query" || name == "ReadAttr") return true;
 #endif
@@ -2606,6 +2760,31 @@ std::string Preview(const std::string& name, const json& input) {
 		return "WriteSkill " + input.value("name", std::string{})
 		     + (input.value("shared", false) ? " (shared)" : " (your role)")
 		     + "\n" + input.value("description", std::string{}) + "\n\n" + body;
+	}
+	if (name == "Schedule") {
+		// A scheduled job is the one tool call that keeps acting after the
+		// conversation ends, so the preview shows the whole thing: the
+		// clock, the assignee, and the prompt that will run each time.
+		const std::string action = input.value("action", std::string{});
+		const std::string title  = input.value("title",  std::string{});
+		std::string out = "Schedule " + action
+		                + (title.empty() ? std::string() : " \xE2\x80\x94 " + title);
+		const std::string person = input.value("person", std::string{});
+		const std::string every  = input.value("every",  std::string{});
+		if (!person.empty()) out += "\nRuns as: " + person;
+		if (!every.empty())  out += "\nEvery: "   + every;
+		const std::string qFrom = input.value("quiet_from", std::string{});
+		const std::string qTo    = input.value("quiet_to",   std::string{});
+		if (!qFrom.empty() || !qTo.empty())
+			out += "\nQuiet: " + qFrom + "-" + qTo;
+		const std::string newTitle = input.value("new_title", std::string{});
+		if (!newTitle.empty()) out += "\nRename to: " + newTitle;
+		std::string prompt = input.value("prompt", std::string{});
+		if (!prompt.empty()) {
+			if (prompt.size() > 600) prompt = prompt.substr(0, 597) + "\xE2\x80\xA6";
+			out += "\n\n" + prompt;
+		}
+		return out;
 	}
 	if (name == "StartTask") {
 		// StartTask does not prompt (see RequiresPermission), but a
@@ -2797,6 +2976,16 @@ std::string ArgSummary(const std::string& name, const json& input,
 			out = t + ": " + out;
 		if (const std::string p = str("person"); !p.empty())
 			out = "\xE2\x86\x92 " + p + ": " + out;   // →
+	} else if (name == "ScheduleList") {
+		out = "(the project schedule)";
+	} else if (name == "Schedule") {
+		out = str("action");
+		if (const std::string t = str("title"); !t.empty())
+			out += " " + t;
+		if (const std::string e = str("every"); !e.empty())
+			out += " (" + e + ")";
+		if (const std::string p = str("person"); !p.empty())
+			out += " \xE2\x86\x92 " + p;              // →
 	}
 
 	// Fall back to a compact JSON dump when no field matched.

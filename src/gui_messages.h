@@ -98,6 +98,28 @@ constexpr uint32_t MSG_SHOW_REPORTS_WIN = 'RPWN'; // View: reports in their own 
 // The project timer, once a minute. Roles whose frontmatter carries a
 // `schedule:` are woken from it; everyone else ignores it.
 constexpr uint32_t MSG_SCHEDULE_TICK   = 'SCTK';
+// ── Scheduled jobs (schedule.h) ─────────────────────────────────────────
+// View: the schedule, as a tab or in its own window — the same pair as the
+// board, the feed and the reports. The tab is the default; the window is
+// for keeping the schedule open beside a conversation.
+constexpr uint32_t MSG_SHOW_SCHEDULE     = 'SJSH';
+constexpr uint32_t MSG_SHOW_SCHEDULE_WIN = 'SJWN';
+// A job was created, edited, enabled or deleted, so the view must re-read
+// the directory. Posted by the Schedule tool's handler, by the view's own
+// edits, and by the node monitor.
+constexpr uint32_t MSG_SCHEDULE_CHANGED  = 'SJCH';
+// A row was selected in the schedule view.
+constexpr uint32_t MSG_SCHEDULE_SELECT   = 'SJSL';
+// Run one job once, right now, without touching its interval. Carries
+// string "path". Posted by the view's Run Now button and by the Schedule
+// tool's run_now action — both of which reach the dispatcher this way
+// because only the window can claim an assignee's session.
+constexpr uint32_t MSG_SCHEDULE_RUN_NOW  = 'SJRN';
+// The view's own edit commands, each carrying string "path".
+constexpr uint32_t MSG_SCHEDULE_TOGGLE   = 'SJTG'; // enable / disable
+constexpr uint32_t MSG_SCHEDULE_DELETE   = 'SJDL';
+constexpr uint32_t MSG_SCHEDULE_EDIT     = 'SJED'; // open the editor dialog
+constexpr uint32_t MSG_SCHEDULE_NEW      = 'SJNW'; // create a job from the view
 constexpr uint32_t MSG_REPORTS_SELECT  = 'RPSL'; // a report row was selected
 // A report was filed or removed on disk, so the view must re-read the
 // directory. Posted by the Report tool's handler and by the node monitor.
@@ -111,6 +133,12 @@ constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation c
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
 constexpr uint32_t MSG_CLOSE_TAB       = 'XTAB'; // Cmd-W: close the front tab
+// Tab strip context menu (right-click on a tab). Both carry int32 "index":
+// the tab that was CLICKED, which is not necessarily the front one — a
+// right-click does not select, so these cannot be folded into
+// MSG_CLOSE_TAB.
+constexpr uint32_t MSG_TAB_CLOSE_AT       = 'TBCA';
+constexpr uint32_t MSG_TAB_CLOSE_INACTIVE = 'TBCI';
 constexpr uint32_t MSG_SELECT_TAB      = 'STAB'; // Cmd-1..9; int32 "index", -1 = last
 constexpr uint32_t MSG_TOGGLE_TAB_BAR  = 'TTBR'; // View: always show the tab bar
 constexpr uint32_t MSG_NEW_TAB         = 'NTAB'; // File: new tab in this window

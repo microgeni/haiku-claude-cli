@@ -346,8 +346,10 @@ ActivityView::_UpdateTitle()
 {
 	std::string title = fProjectName.empty() ? "Activity"
 	                                         : "Activity: " + fProjectName;
-	if (fUnread > 0) title += "  (" + std::to_string(fUnread) + ")";
-	fTitle = title;
+	const std::string count = fUnread > 0
+		? "  (" + std::to_string(fUnread) + ")" : std::string();
+	fTitle    = title + count;
+	fTabLabel = "Activity" + count;
 }
 
 
