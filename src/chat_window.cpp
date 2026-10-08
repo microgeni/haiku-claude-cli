@@ -806,6 +806,29 @@ ClaudeTabView::_CloseTab(GTab* tab)
 	auto it = fTabViews.find(tab);
 	ChatTabView* const view = (it != fTabViews.end()) ? it->second : nullptr;
 
+	// A VIEW tab — the board, the feed, the reports, the schedule — is not
+	// a conversation, and closing one must never quit the application.
+	//
+	// The last-tab rule below is right for a conversation: Cmd-W on your
+	// last chat closing the window is ordinary behaviour. Applied to a
+	// view it meant that toggling Activity off while it was the only tab
+	// quit the app outright — from a View menu item, with no prompt, no
+	// log line (this path prints nothing) and no debug_server entry (it is
+	// an orderly exit), which made it look like a crash and left no
+	// evidence anywhere.
+	//
+	// A view also has no session, so there is nothing to retire and
+	// nothing to shut down.
+	if (view == nullptr) {
+		// Never empty the window: OnTabRemoved's backstop would quit it,
+		// which is the very thing being prevented. Leaving the view open
+		// is the lesser surprise — the user asked to hide a panel, not to
+		// end the session.
+		if (CountTabs() <= 1) return;
+		DestroyTabAndView(tab);
+		return;
+	}
+
 	// Refuse while a colleague is answering an Ask in this tab. That turn
 	// runs on the ASKER's thread inside this session, so Shutdown() cannot
 	// stop it: Cancel() returns early because this session's own worker is
