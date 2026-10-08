@@ -132,7 +132,7 @@ JobItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	owner->SetHighColor(selected ? textColor : kColorToolLine);
 
 	std::string sub = fJob.assignee.empty() ? "anyone" : fJob.assignee;
-	sub += "  \xC2\xB7  " + schedule::FormatEvery(fJob.everyMin);
+	sub += "  \xC2\xB7  " + schedule::FormatCadence(fJob);
 	if (const std::string q = schedule::FormatQuiet(fJob); !q.empty())
 		sub += " (not " + q + ")";
 	if (!fJob.enabled) {
@@ -231,6 +231,10 @@ JobDialog::JobDialog(BRect frame, const BMessenger& target,
 	fEvery  = new BTextControl("every",  "Every:",
 		creating ? "daily" : schedule::FormatEvery(job.everyMin).c_str(),
 		nullptr);
+	// The time of day. Blank is the old behaviour — count from the last
+	// run — so an existing job is unchanged by this field existing.
+	fAt = new BTextControl("at", "At:",
+		schedule::FormatTimeOfDay(job.atMin).c_str(), nullptr);
 
 	// A role matches every holder and the runner takes whoever is free, so
 	// say so: it is the difference between a job that survives someone
@@ -241,8 +245,9 @@ JobDialog::JobDialog(BRect frame, const BMessenger& target,
 	rosterHint->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DARKEN_2_TINT);
 
 	BStringView* everyHint = new BStringView("everyhint",
-		"\"30m\", \"2h\", \"hourly\", \"daily\" \xE2\x80\x94 at least a "
-		"minute, at most a week.");
+		"\"30m\", \"2h\", \"daily\", \"2d\", \"weekly\" \xE2\x80\x94 at "
+		"least a minute, at most a week. At: optional \"HH:MM\" to pin the "
+		"hour (whole-day intervals only); blank counts from the last run.");
 	everyHint->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DARKEN_2_TINT);
 
 	fQuietFrom = new BTextControl("quietfrom", "Not between:",
@@ -278,7 +283,10 @@ JobDialog::JobDialog(BRect frame, const BMessenger& target,
 		.Add(fTitle)
 		.Add(fPerson)
 		.Add(rosterHint)
-		.Add(fEvery)
+		.AddGroup(B_HORIZONTAL, gui::ScalePx(6))
+			.Add(fEvery)
+			.Add(fAt)
+		.End()
 		.Add(everyHint)
 		.AddGroup(B_HORIZONTAL, gui::ScalePx(6))
 			.Add(fQuietFrom)
@@ -348,8 +356,31 @@ JobDialog::_Apply()
 	const int mins = agents::ParseSchedule(every);
 	if (mins <= 0) {
 		complain("That is not an interval I understand. Use \"30m\", \"2h\", "
-		         "\"hourly\" or \"daily\".");
+		         "\"daily\", \"2d\" or \"weekly\".");
 		return;
+	}
+
+	// The time of day. Blank means none, which is the interval-only
+	// behaviour every job had before this field existed.
+	const std::string atText = fAt != nullptr ? fAt->Text() : "";
+	int atMin = -1;
+	if (!atText.empty()) {
+		if (!schedule::ParseTimeOfDay(atText, atMin)) {
+			complain("Give the time of day as \"HH:MM\", for example 09:00 "
+			         "\xE2\x80\x94 or leave At blank to count from the last "
+			         "run.");
+			return;
+		}
+		// Refused rather than quietly dropped: the user typed an hour and
+		// expects it to apply, and silently ignoring it would leave a job
+		// that looks pinned and is not.
+		if (!schedule::AtIsUsableWith(atMin, mins)) {
+			complain("A time of day needs an interval of whole days \xE2\x80\x94 "
+			         "\"daily\", \"2d\", \"weekly\". An interval shorter than "
+			         "a day runs several times a day, so one hour cannot say "
+			         "when.");
+			return;
+		}
 	}
 
 	// Quiet hours: both blank means none, both set means a window. One of
@@ -379,6 +410,7 @@ JobDialog::_Apply()
 	out.AddString("person", person.c_str());
 	out.AddString("prompt", prompt.c_str());
 	out.AddInt32 ("every",  mins);
+	out.AddInt32 ("at",     atMin);
 	out.AddInt32 ("quietfrom", quietFrom);
 	out.AddInt32 ("quietto",   quietTo);
 	fTarget.SendMessage(&out);
@@ -613,12 +645,14 @@ ScheduleView::_ApplyEdit(const BMessage* msg)
 	const char* person = nullptr;
 	const char* prompt = nullptr;
 	int32 every = 0;
+	int32 atMin = -1;
 	int32 quietFrom = -1, quietTo = -1;
 	msg->FindString("path",   &path);
 	msg->FindString("title",  &title);
 	msg->FindString("person", &person);
 	msg->FindString("prompt", &prompt);
 	msg->FindInt32 ("every",  &every);
+	msg->FindInt32 ("at",     &atMin);
 	msg->FindInt32 ("quietfrom", &quietFrom);
 	msg->FindInt32 ("quietto",   &quietTo);
 	if (title == nullptr || prompt == nullptr || person == nullptr
@@ -634,6 +668,7 @@ ScheduleView::_ApplyEdit(const BMessage* msg)
 		out.AddString("person", person);
 		out.AddString("prompt", prompt);
 		out.AddInt32 ("every",  every);
+		out.AddInt32 ("at",     atMin);
 		out.AddInt32 ("quietfrom", quietFrom);
 		out.AddInt32 ("quietto",   quietTo);
 		fTarget.SendMessage(&out);
@@ -644,7 +679,11 @@ ScheduleView::_ApplyEdit(const BMessage* msg)
 	schedule::SetTitle(path, title);
 	schedule::SetAssignee(path, person);
 	schedule::SetPrompt(path, prompt);
+	// Interval before time of day: SetInterval drops an `at` the new
+	// interval cannot carry, so setting them the other way round would
+	// throw away the hour the user just typed.
 	schedule::SetInterval(path, every);
+	schedule::SetAt(path, atMin);
 	schedule::SetQuietHours(path, quietFrom, quietTo);
 	_Changed();
 }

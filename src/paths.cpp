@@ -99,6 +99,22 @@ std::string ProjectAgentsDir(const std::string& root) {
 	return base + "/.claude/agents";
 }
 
+// See paths.h for the search order and why a miss returns "".
+std::string TemplateDir(const std::string& name) {
+	if (name.empty()) return {};
+	const std::string candidates[] = {
+		ConfigDir() + "/templates/" + name,
+		"/boot/system/non-packaged/data/claude-cli/templates/" + name,
+		"/boot/system/data/claude-cli/templates/" + name,
+		"templates/" + name,
+	};
+	for (const std::string& dir : candidates) {
+		struct stat st;
+		if (stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return dir;
+	}
+	return {};
+}
+
 // Walk `path` one component at a time and mkdir each prefix. mkdir(2)
 // returning EEXIST is fine — someone (maybe a previous call, maybe the
 // user) already created it. Any other error aborts the walk.

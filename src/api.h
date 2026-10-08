@@ -95,8 +95,13 @@ extern std::atomic<bool> g_plan_mode;
 extern EscInterruptGuardHandle* g_active_esc_guard;
 
 // Response-header cache populated by the SSE client. Keys are the
-// lowercased `anthropic-*` header names. Consumed by /usage.
-extern std::map<std::string, std::string> g_last_rate_headers;
+// lowercased `anthropic-*` header names. Consumed by /usage. Returned as
+// a copy under a lock — the cache is written by whichever threads are
+// streaming, and several stream at once in the GUI, so handing out a
+// reference would hand out the race the lock exists to stop.
+std::map<std::string, std::string> LastRateHeaders();
+// Record one header. Called by the curl header callback only.
+void NoteRateHeader(const std::string& name, const std::string& value);
 
 // Session-scoped allowlist of tool names the user has explicitly
 // approved with "(a)lways". Exposed so the bridge can clear it on

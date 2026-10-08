@@ -437,6 +437,21 @@ with "Session Settings…".
 
 ## 7. Detach / attach
 
+> **DECIDED AGAINST, and removed (user directive).** Conversations and
+> tabs do **not** move between windows. §12.1 makes a window a project,
+> so handing a tab to another window means re-filing a conversation under
+> a different project — which this app does not do. §7.1 (reorder within
+> one window) stands and is all that ships.
+>
+> What was built and then deleted: `File ▸ Move Tab to Window` with its
+> dynamic window menu, `ClaudeTabView::DetachTab` / `AdoptTab`,
+> `MSG_MOVE_TAB_TO` / `MSG_ADOPT_TAB`, `ChatWindow::_MoveFrontTabTo`,
+> `ProjectLabel()`, the app-side `_RequestTabFrom` handoff, and
+> `tests/unit/tab_move_test.cpp` (which pinned the BeAPI premise that a
+> `BView` survives a move between windows — true, and no longer relied
+> on). The rest of §7 is kept as the record of what was investigated, not
+> as a plan.
+
 ### 7.1 Reorder within a window
 
 Works today, no code needed.

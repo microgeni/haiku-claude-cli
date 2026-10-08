@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_ACTIVITY_WINDOW_H
 #define HAIKU_CLAUDE_CLI_ACTIVITY_WINDOW_H
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,12 +47,13 @@ struct FeedEvent {
 	bool        read    = false;   // claude:read_request / claude:read_reply
 };
 
-// One row. Draws the sender's face, "From → To", the time, and the
-// first line of the body; the full text goes to the detail pane.
+// One row. Draws the sender's face, a chat bubble with the message, and
+// the time. The face is BORROWED from ActivityView's per-person cache —
+// decoding it per row is what made opening the feed take seconds.
 class EventItem : public BListItem {
 public:
-	EventItem(const FeedEvent& event, const board_ui::Person* sender);
-	~EventItem() override;
+	EventItem(const FeedEvent& event, const board_ui::Person* sender,
+	          BBitmap* face);
 
 	void DrawItem(BView* owner, BRect frame, bool complete) override;
 	void Update(BView* owner, const BFont* font) override;
@@ -63,9 +65,18 @@ public:
 	void MarkRead() { fEvent.read = true; }
 
 private:
+	// Word-wrap the body for the bubble, capped so one long reply cannot
+	// eat the feed. Cached per item; recomputed by Update, which runs
+	// when the item is added — the feed rebuilds on every board change,
+	// so a resized list is never stale for long.
+	void _WrapBody(const BFont* font, float maxWidth);
+
 	FeedEvent fEvent;
-	BBitmap*           fFace = nullptr;   // owned; null = draw initials
+	BBitmap*           fFace = nullptr;   // borrowed from the view's cache
 	rgb_color          fColor = { 128, 128, 128, 255 };
+	std::vector<std::string> fLines;      // wrapped body, capped
+	float              fTextWidth = 0.0f; // widest wrapped line, px
+	bool               fMine = false;     // the user's own message
 };
 
 // The feed's content and behaviour. Hosted either by ActivityWindow or,
@@ -74,10 +85,33 @@ private:
 class ActivityView : public BView {
 public:
 	explicit ActivityView(const BMessenger& target);
+	~ActivityView() override;
 
 	// The list's target needs a BMessenger to this view, which is only
 	// valid once the view belongs to a looper.
 	void AttachedToWindow() override;
+
+	// Called by the list (FeedList in the .cpp) whenever ITS frame
+	// changes. The feed is filled before the layout pass sizes the list
+	// — the tab is created, fed, then selected — so bubbles are wrapped
+	// for a stale width and the scroll offset is computed against row
+	// heights that are about to change: the view opened parked in the
+	// blank space past the last message. The parent view's FrameResized
+	// and a self-posted message both run BEFORE the layout pass lays the
+	// child out, which is why this must hang off the list's own resize —
+	// the one moment its geometry is known to be final. It also fires
+	// when the list/detail splitter moves, which no parent hook sees.
+	void ListGeometryChanged();
+
+	// Called by the list after every scroll, wherever it came from.
+	// Keeps two things truthful that used to go stale: fFollowTail — so
+	// scrolling back to read means a later resize or refresh leaves you
+	// there, and scrolling to the end means the feed follows the news
+	// again — and the jump button, which now lights the moment the
+	// newest message is out of view rather than only when a new one
+	// arrived while you were away. That is how a chat client's
+	// jump-to-latest behaves.
+	void ScrollPositionChanged();
 
 	// The people whose faces the rows draw. Set before SetTasks.
 	void SetRoster(const std::vector<board_ui::Person>& roster);
@@ -101,12 +135,17 @@ public:
 
 private:
 	void _ShowDetail(EventItem* item);
+	// The button: every unread message marked read in one pass, the
+	// window told once at the end.
+	void _MarkAllRead();
 	void _UpdateTitle();
 	const board_ui::Person* _PersonNamed(const std::string& name) const;
-	// Put the newest row at the bottom of the viewport. Safe to call
-	// before the list has been laid out — it simply does nothing then,
-	// which is why SetTasks also posts a deferred one.
+	// Put the newest row at the bottom of the viewport. Computed from the
+	// rows' real frames and clamped, so it can position exactly at the
+	// last message or not move at all — never beyond the content.
 	void _ScrollToLatest();
+	// Recompute every bubble's wrap for the list's current width.
+	void _RewrapRows();
 	// Whether the viewport is already at the end, so a rebuild should
 	// follow the news rather than yank the reader away from an older
 	// message they had scrolled back to.
@@ -114,8 +153,40 @@ private:
 
 	BMessenger  fTarget;
 	BListView*  fList   = nullptr;
+
+	// ── Why opening the feed used to take seconds ────────────────────────
+	// Every rebuild re-read every card's body and decoded the sender's
+	// picture once PER MESSAGE, all on the window thread. Both are
+	// memoised now, so a rebuild costs disk only for cards that changed
+	// and a decode only for people not seen before.
+
+	// Face per person, decoded once and borrowed by every row that
+	// person sent. Presence in the map means "tried"; the value may be
+	// null (no picture — rows draw initials). Cleared by SetRoster: a
+	// changed picture or colour arrives as a roster refresh, and every
+	// call site follows SetRoster with SetTasks, which rebuilds the rows
+	// that borrow from it. SetRoster also empties the list itself, so no
+	// row can dangle even if a future caller forgets the second half.
+	BBitmap* _FaceFor(const board_ui::Person* person);
+	std::map<std::string, BBitmap*> fFaceCache;
+
+	// Card bodies by path, valid while claude:modified is unchanged.
+	// Sound because every body change bumps it — SetDone/SetFailed close
+	// the body and then SetStatus stamps the time — while SetRead, the
+	// one write a feed click makes, deliberately leaves it alone (it
+	// would reorder the board otherwise). Attributes are NOT cached:
+	// List() delivers those fresh, read flags included.
+	struct CachedBody {
+		time_t      modified = 0;
+		std::string request;
+		std::string result;
+	};
+	std::map<std::string, CachedBody> fBodyCache;
+
 	BTextView*  fDetail = nullptr;
 	BButton*    fJumpBtn = nullptr;
+	BButton*    fReadAllBtn = nullptr;
+	BButton*    fClearOldBtn = nullptr;
 	std::vector<board_ui::Person> fRoster;
 	std::string fProjectName;
 	std::string fTitle;
@@ -125,6 +196,13 @@ private:
 	// always jumps to the newest message; later ones only do when the
 	// reader was already there.
 	bool        fPopulated = false;
+	// Whether the view is "at the tail": newest message kept in view
+	// across fills and layout changes. True until the reader scrolls
+	// back; a fill that finds them back there leaves them alone.
+	bool        fFollowTail = true;
+	// The list width the bubbles were last wrapped for; a resize to a
+	// different width re-wraps them.
+	float       fWrapWidth = -1.0f;
 };
 
 // A window with nothing in it but an ActivityView, for watching the feed

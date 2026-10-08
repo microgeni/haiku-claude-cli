@@ -95,17 +95,25 @@ void split_frontmatter(const std::string& content,
 }
 
 // How often a role wants waking, in minutes. Accepts "90" (bare minutes),
-// "30m", "2h", and the words "hourly" / "daily" / "off". Anything it does
-// not understand is 0 — never — because a role woken when it was not
-// meant to be is worse than one that is never woken at all.
+// "30m", "2h", "2d", and the words "hourly" / "daily" / "weekly" / "off".
+// Anything it does not understand is 0 — never — because a role woken
+// when it was not meant to be is worse than one that is never woken at
+// all.
 int parse_schedule(const std::string& raw) {
 	std::string v;
 	for (unsigned char c : raw)
 		if (!std::isspace(c)) v += static_cast<char>(std::tolower(c));
+	// Accept the form this vocabulary is PRINTED in: FormatEvery() renders
+	// 120 as "every 2h", and the job dialog pre-fills its interval field
+	// with exactly that, so without this a job on any interval but hourly
+	// or daily could not be saved again without the user retyping the
+	// field — the parser rejected the string its own formatter produced.
+	if (v.compare(0, 5, "every") == 0) v.erase(0, 5);
 	if (v.empty() || v == "off" || v == "never" || v == "none" || v == "0")
 		return 0;
 	if (v == "hourly") return 60;
 	if (v == "daily")  return 60 * 24;
+	if (v == "weekly") return 60 * 24 * 7;
 
 	size_t digits = 0;
 	while (digits < v.size() && std::isdigit(static_cast<unsigned char>(v[digits])))
@@ -117,6 +125,11 @@ int parse_schedule(const std::string& raw) {
 	const std::string unit = v.substr(digits);
 	if (unit == "h" || unit == "hr" || unit == "hour" || unit == "hours")
 		n *= 60;
+	// Days, so that a job with a time of day can say "2d" instead of
+	// "48h". A time of day is only meaningful on a whole number of days
+	// (schedule.h Job::atMin), which made the unit worth having.
+	else if (unit == "d" || unit == "day" || unit == "days")
+		n *= 60 * 24;
 	else if (!(unit.empty() || unit == "m" || unit == "min" || unit == "mins"
 	           || unit == "minute" || unit == "minutes"))
 		return 0;
@@ -157,6 +170,7 @@ void parse_frontmatter(const std::string& fm, Agent& agent) {
 					v += static_cast<char>(std::tolower(c));
 			agent.acceptsInput = (v == "true" || v == "yes" || v == "on"
 			                      || v == "1");
+			agent.acceptsInputSet = true;
 		}
 	}
 }
@@ -173,6 +187,12 @@ void load_agent_file(std::vector<Agent>& out, const std::string& path,
 	split_frontmatter(content, fm, body);
 	parse_frontmatter(fm, agent);
 	if (agent.name.empty()) agent.name = fileStem;
+	// The tech lead is the team's doorway, so it speaks by default: a
+	// role FILE that never mentions `input:` still yields a tab the user
+	// can type into. An explicit `input: false` is honoured — see
+	// Agent::acceptsInput in the header.
+	if (!agent.acceptsInputSet && agent.name == "tech-lead")
+		agent.acceptsInput = true;
 	agent.prompt = trim(body);
 	if (agent.prompt.empty()) return;  // a subagent needs a system prompt
 

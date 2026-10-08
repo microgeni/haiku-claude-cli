@@ -386,3 +386,51 @@ glyph::DrawSchedule(BView* view, BRect rect)
 	                     centre.x + dial.Width() * 0.30f, centre.y));
 	view->PopState();
 }
+
+
+void
+glyph::DrawDocs(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.18f, rect.Height() * 0.24f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// Two facing pages, tilted up toward the centre spine the way an
+	// open book lies. Drawn as two quads so the valley at the spine is
+	// part of the outline and survives tree-row size.
+	const float midX = (inner.left + inner.right) / 2.0f;
+	const float sag  = inner.Height() * 0.18f;   // spine sits lower
+	view->SetHighColor(255, 255, 255, 235);
+	BPoint leftPage[4] = {
+		BPoint(inner.left,  inner.top + sag),
+		BPoint(midX,        inner.top),
+		BPoint(midX,        inner.bottom),
+		BPoint(inner.left,  inner.bottom - sag * 0.4f),
+	};
+	view->FillPolygon(leftPage, 4);
+	BPoint rightPage[4] = {
+		BPoint(midX,         inner.top),
+		BPoint(inner.right,  inner.top + sag),
+		BPoint(inner.right,  inner.bottom - sag * 0.4f),
+		BPoint(midX,         inner.bottom),
+	};
+	view->FillPolygon(rightPage, 4);
+
+	// The spine: the one line that makes two quads read as a book.
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->SetPenSize(std::max(1.0f, rect.Width() * 0.05f));
+	view->StrokeLine(BPoint(midX, inner.top),
+	                 BPoint(midX, inner.bottom));
+	view->SetPenSize(1.0f);
+	view->PopState();
+}

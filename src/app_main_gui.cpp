@@ -248,13 +248,24 @@ public:
 	ClaudeGuiApp() : BApplication(identity::AppSignature().c_str()) {}
 
 	// Called by the app server when the binary is launched with arguments.
-	// Parses -w / --working-dir <path> and stores it for ReadyToRun().
+	// Stores the directory this launch is about for ReadyToRun().
 	//
-	// Genio's Tools ▸ Claude extension launcher also passes the active
-	// project and file: --project-dir <path>, --file <path>, --line <n>.
-	// Their presence means we were started by Genio, so we mark the editor
-	// integration live (Claude's file writes/edits open back in Genio) and
-	// adopt --project-dir as the working directory.
+	// -w, --working-dir and Genio's --project-dir are three spellings of
+	// ONE concept, so they share a branch: whichever arrives, ChatWindow
+	// adopts it as the window's project directory when the window has none
+	// and then drops the per-session override, so the working path follows
+	// a later change of project folder instead of staying pinned to the
+	// launch path (see chat_window.cpp, just after _SetProjectDir). Keeping
+	// them together is deliberate — as separate branches the two paths
+	// drift, and the published contract in docs/IPC.md §2 promises they
+	// mean the same thing.
+	//
+	// They differ in exactly one respect. Genio's Tools ▸ Claude launcher
+	// passes --project-dir <path>, --file <path> and --line <n>; the first
+	// two mean *another tool started us*, so they also mark the editor
+	// integration live and Claude's file writes/edits open back in Genio.
+	// A bare -w does not: it is what a shell script or `make run-dev`
+	// passes, and those must not spawn an editor round-trip.
 	void ArgvReceived(int32 argc, char** argv) override
 	{
 		auto next = [&](int32& i) -> std::string {
@@ -262,29 +273,43 @@ public:
 		};
 
 		for (int32 i = 1; i < argc; i++) {
-			std::string arg = argv[i];
-			if ((arg == "-w" || arg == "--working-dir") && i + 1 < argc) {
-				fWorkingDir = argv[++i];
-			} else if (arg.rfind("--working-dir=", 0) == 0) {
-				fWorkingDir = arg.substr(14);
-			} else if (arg == "--project-dir") {
-				fWorkingDir = next(i);
-				fFromGenio  = true;
-			} else if (arg.rfind("--project-dir=", 0) == 0) {
-				fWorkingDir = arg.substr(14);
-				fFromGenio  = true;
-			} else if (arg == "--file" || arg.rfind("--file=", 0) == 0) {
+			const std::string arg = argv[i];
+			// True when `arg` is `flag` or `flag=<value>`.
+			auto is = [&arg](const char* flag) {
+				const std::string f(flag);
+				return arg == f
+					|| (arg.size() > f.size()
+						&& arg.compare(0, f.size(), f) == 0
+						&& arg[f.size()] == '=');
+			};
+			// The value of `--flag <value>` or `--flag=<value>`; empty when
+			// the flag ends the argument list.
+			auto value = [&]() -> std::string {
+				const size_t eq = arg.find('=');
+				return eq == std::string::npos ? next(i) : arg.substr(eq + 1);
+			};
+
+			if (is("-w") || is("--working-dir") || is("--project-dir")) {
+				// One concept, three spellings — see the comment above.
+				// Guarded on empty so a trailing flag with no path is
+				// ignored rather than blanking a directory set earlier.
+				const std::string dir = value();
+				if (!dir.empty())
+					fWorkingDir = dir;
+				if (is("--project-dir"))
+					fFromGenio = true;
+			} else if (is("--file")) {
 				// Genio passes the focused file; keep it as provenance and
 				// remember it so it can seed the prompt / working dir.
-				fFile = (arg == "--file") ? next(i) : arg.substr(7);
+				fFile      = value();
 				fFromGenio = true;
-			} else if (arg == "--line" || arg.rfind("--line=", 0) == 0) {
-				fLine = (arg == "--line") ? next(i) : arg.substr(7);
-			} else if (arg == "--prompt" || arg.rfind("--prompt=", 0) == 0) {
+			} else if (is("--line")) {
+				fLine = value();
+			} else if (is("--prompt")) {
 				// Initial prompt to seed the input box (e.g. Genio's
 				// "Ask Claude to fix this"). Not auto-sent from the CLI so
 				// the user can review it first.
-				fInitialPrompt = (arg == "--prompt") ? next(i) : arg.substr(9);
+				fInitialPrompt = value();
 			} else if (arg == "--send") {
 				// Auto-submit the seeded --prompt without waiting for Enter.
 				fAutoSend = true;
@@ -440,21 +465,6 @@ public:
 			_SpawnWindow(i);
 	}
 
-	// Tell the window just created to collect a tab from `source`. The
-	// message goes to the SOURCE window, which detaches on its own thread
-	// and posts the view to the new one — the same asynchronous handoff
-	// used between two existing windows.
-	void _RequestTabFrom(void* source)
-	{
-		if (CountWindows() == 0) return;
-		BWindow* fresh = WindowAt(CountWindows() - 1);
-		if (fresh == nullptr) return;
-
-		BMessage move(gui::MSG_MOVE_TAB_TO);
-		move.AddPointer("window", fresh);
-		static_cast<BWindow*>(source)->PostMessage(&move);
-	}
-
 	// Create one chat window with the stored spawn parameters and show it.
 	// Each window self-registers as a live remote-control session in its
 	// constructor, so the phone can list/switch between them. Used for the
@@ -538,20 +548,10 @@ public:
 				// Either "open this project in a window" (from Open
 				// Project / Open Recent, which name one) or File ▸ New
 				// Window, which opens an empty one and then asks.
-				// A window opened to receive a tab being moved out of
-				// another one (§7.4a "Move to New Window"). The new
-				// window asks the source for the tab once it exists;
-				// the source cannot hand it over before then.
-				void* adoptFrom = nullptr;
-				const bool moving =
-					msg->FindPointer("adopt_from", &adoptFrom) == B_OK
-					&& adoptFrom != nullptr;
-
 				const char* project = nullptr;
 				if (msg->FindString("project_dir", &project) == B_OK
 				    && project != nullptr && project[0] != '\0') {
 					_SpawnWindow(-1, project);
-					if (moving) _RequestTabFrom(adoptFrom);
 					break;
 				}
 				_SpawnWindow(-1, "");
@@ -619,7 +619,10 @@ public:
 	static constexpr uint32 kMsgAskPrompt = 'ASKP';
 
 private:
-	std::string    fWorkingDir; // resolved from -w / --working-dir or env.
+	// The directory this launch is about, from -w / --working-dir /
+	// --project-dir, the 'ASKP' working_dir field, or CLAUDE_WORKING_DIR.
+	// ChatWindow adopts it as the window's project directory.
+	std::string    fWorkingDir;
 	bool           fFromGenio = false; // launched via Genio Tools ▸ Claude.
 	std::string    fRawArgv;    // joined argv, logged once in ReadyToRun.
 	std::string    fFile;       // --file: focused file (provenance).

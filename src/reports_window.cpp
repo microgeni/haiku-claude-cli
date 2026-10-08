@@ -74,9 +74,25 @@ void
 ReportItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 {
 	const bool selected = IsSelected();
-	const rgb_color bg = selected
-		? ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)
-		: ui_color(B_LIST_BACKGROUND_COLOR);
+
+	// Zebra rows, the classic ledger ribbon: even rows on the base
+	// colour, odd rows a shade apart, so the eye can ride one stripe
+	// across both text lines without drifting into the neighbour. The
+	// tint leans whichever way the theme has room to go — lighter on a
+	// dark list, darker on a light one — because tinting toward a wall
+	// is invisible. Selection still paints over either stripe.
+	rgb_color bg;
+	if (selected) {
+		bg = ui_color(B_LIST_SELECTED_BACKGROUND_COLOR);
+	} else {
+		bg = ui_color(B_LIST_BACKGROUND_COLOR);
+		BListView* const list = dynamic_cast<BListView*>(owner);
+		const int32 index = list != nullptr ? list->IndexOf(this) : 0;
+		if ((index & 1) == 1) {
+			const bool darkTheme = bg.red + bg.green + bg.blue < 3 * 128;
+			bg = tint_color(bg, darkTheme ? 0.82f : B_DARKEN_1_TINT);
+		}
+	}
 	owner->SetHighColor(bg);
 	owner->SetLowColor(bg);
 	owner->FillRect(frame);
@@ -259,6 +275,7 @@ ReportsView::_ShowDetail(ReportItem* item)
 	fDetail->SetText("");
 	md::MdRenderer renderer(fDetail);
 	renderer.SetAutoScroll(false);
+	renderer.SetZoom(fZoom);
 
 	// Fenced code passes through as monospace runs: MdRenderer never sees
 	// fences (ChatWindow strips them in the transcript), so this view has
@@ -282,6 +299,35 @@ ReportsView::_ShowDetail(ReportItem* item)
 	}
 	renderer.Flush();
 	fDetail->ScrollToOffset(0);
+}
+
+
+ReportItem*
+ReportsView::_Selected() const
+{
+	if (fList == nullptr) return nullptr;
+	return dynamic_cast<ReportItem*>(
+		fList->ItemAt(fList->CurrentSelection()));
+}
+
+
+void
+ReportsView::Zoom(int delta)
+{
+	// The chat's stepping exactly, so Cmd-+ means one thing everywhere.
+	constexpr float kStep = 0.05f;
+	constexpr float kMin  = 0.6f;
+	constexpr float kMax  = 2.5f;
+	if (delta == 0) {
+		fZoom = 1.0f;
+	} else {
+		fZoom += (delta > 0 ? kStep : -kStep);
+		if (fZoom < kMin) fZoom = kMin;
+		if (fZoom > kMax) fZoom = kMax;
+	}
+	// Re-render the open report at the new size. Marking-read is a no-op
+	// here: a report can only be selected by being read.
+	_ShowDetail(_Selected());
 }
 
 
@@ -314,6 +360,10 @@ ReportsView::MessageReceived(BMessage* msg)
 			break;
 		}
 
+		case gui::MSG_ZOOM_IN:    Zoom(+1); break;
+		case gui::MSG_ZOOM_OUT:   Zoom(-1); break;
+		case gui::MSG_ZOOM_RESET: Zoom(0);  break;
+
 		case gui::MSG_SHOW_REPORTS:
 			// ChatWindow owns the toggle, the same way it does the
 			// board's: doing half of it here would leave the two
@@ -338,6 +388,13 @@ ReportsWindow::ReportsWindow(BRect frame, const BMessenger& target)
 	BLayoutBuilder::Group<>(this, B_VERTICAL, 0.0f)
 		.Add(fReports)
 	.End();
+
+	// Zoom shortcuts, because this window has no menu bar to carry them.
+	// '=' doubles for '+' so zooming in needs no Shift, as in the chat.
+	AddShortcut('+', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_IN));
+	AddShortcut('=', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_IN));
+	AddShortcut('-', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_OUT));
+	AddShortcut('0', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_RESET));
 }
 
 
@@ -362,6 +419,18 @@ ReportsWindow::SetProjectName(const std::string& name)
 void
 ReportsWindow::MessageReceived(BMessage* msg)
 {
+	switch (msg->what) {
+		case gui::MSG_ZOOM_IN:
+		case gui::MSG_ZOOM_OUT:
+		case gui::MSG_ZOOM_RESET:
+			if (fReports != nullptr) {
+				fReports->MessageReceived(msg);
+				return;
+			}
+			break;
+		default:
+			break;
+	}
 	BWindow::MessageReceived(msg);
 }
 

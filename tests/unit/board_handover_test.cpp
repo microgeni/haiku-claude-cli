@@ -27,6 +27,9 @@
 #include <string>
 #include <vector>
 
+#include <Node.h>
+#include <TypeConstants.h>
+
 #include "board.h"
 #include "subagent.h"
 
@@ -72,8 +75,19 @@ private:
 	void _Remove()
 	{
 		// Depth-first by hand: no <filesystem> in this build, and the tree
-		// is known to be at most <root>/.claude/board/*.task.
+		// is known to be at most <root>/.claude/board/{archive/,}*.task.
 		const std::string boardDir = board::Dir(fRoot);
+		const std::string archive  = boardDir + "/archive";
+		DIR* sub = opendir(archive.c_str());
+		if (sub != nullptr) {
+			while (dirent* e = readdir(sub)) {
+				const std::string name = e->d_name;
+				if (name == "." || name == "..") continue;
+				unlink((archive + "/" + name).c_str());
+			}
+			closedir(sub);
+		}
+		rmdir(archive.c_str());
 		DIR* dir = opendir(boardDir.c_str());
 		if (dir != nullptr) {
 			while (dirent* e = readdir(dir)) {
@@ -279,4 +293,110 @@ TEST_CASE("a task with no project has no board, and runs anyway")
 	subagent::Complete(id, true, "done anyway");
 	CHECK(subagent::Get(id).state == subagent::State::Done);
 	CHECK(subagent::Get(id).result == "done anyway");
+}
+
+
+// ── Clearing old activity archives, and only what is safe ──────────────
+//
+// The feed's "Clear old…" button rests on two promises made in board.h:
+// only FINISHED, DATED cards are offered, and archiving moves them —
+// attributes intact, still on disk — rather than deleting anything.
+
+namespace {
+
+// Backdate a card's closing time. The attribute name is the on-disk
+// format, spelled out for the same reason kDoneSep is.
+void BackdateCompleted(const std::string& path, time_t when)
+{
+	BNode node(path.c_str());
+	REQUIRE(node.InitCheck() == B_OK);
+	const int64 v = static_cast<int64>(when);
+	REQUIRE(node.WriteAttr("claude:completed", B_INT64_TYPE, 0, &v,
+	                       sizeof(v)) == (ssize_t)sizeof(v));
+}
+
+}  // namespace
+
+TEST_CASE("only finished, dated cards are offered for archiving")
+{
+	TempProject project("archive-pick");
+	const time_t now = time(nullptr);
+
+	// An old finished card, a fresh finished card, an old OPEN card, and
+	// an old finished card with no usable date.
+	const std::string oldDone =
+		board::Post(project.Root(), "old done", "a", "");
+	board::SetDone(oldDone, "done long ago");
+	BackdateCompleted(oldDone, now - 8 * 24 * 60 * 60);
+
+	const std::string freshDone =
+		board::Post(project.Root(), "fresh done", "a", "");
+	board::SetDone(freshDone, "done just now");
+
+	const std::string oldOpen =
+		board::Post(project.Root(), "old open", "a", "");
+
+	const std::string undated =
+		board::Post(project.Root(), "undated done", "a", "");
+	board::SetDone(undated, "done, date unknown");
+	{
+		BNode node(undated.c_str());
+		REQUIRE(node.InitCheck() == B_OK);
+		node.RemoveAttr("claude:completed");
+		node.RemoveAttr("claude:modified");
+	}
+
+	const std::vector<std::string> old =
+		board::ArchivableBefore(project.Root(), now - 7 * 24 * 60 * 60);
+	REQUIRE(old.size() == 1);
+	// Compared by leaf: /tmp is a symlink on Haiku, and List() hands back
+	// the resolved path while Post() returned the symlinked one.
+	CHECK(old[0].substr(old[0].rfind('/'))
+	      == oldDone.substr(oldDone.rfind('/')));
+}
+
+TEST_CASE("archiving moves the card out of the board, not off the disk")
+{
+	TempProject project("archive-move");
+	const time_t now = time(nullptr);
+
+	const std::string card =
+		board::Post(project.Root(), "finished work", "a", "");
+	board::SetDone(card, "all done");
+	BackdateCompleted(card, now - 8 * 24 * 60 * 60);
+	REQUIRE(board::List(project.Root()).size() == 1);
+
+	const std::vector<std::string> old =
+		board::ArchivableBefore(project.Root(), now - 7 * 24 * 60 * 60);
+	CHECK(board::Archive(project.Root(), old) == 1);
+
+	// Gone from every view…
+	CHECK(board::List(project.Root()).empty());
+
+	// …but alive in the archive, body and attributes intact.
+	const size_t slash = card.rfind('/');
+	const std::string moved = project.BoardDir() + "/archive"
+	                        + card.substr(slash);
+	CHECK(access(moved.c_str(), F_OK) == 0);
+	CHECK(Has(ReadFile(moved), "finished work"));
+	CHECK(Has(ReadFile(moved), "all done"));
+	{
+		BNode node(moved.c_str());
+		REQUIRE(node.InitCheck() == B_OK);
+		char status[16] = {};
+		REQUIRE(node.ReadAttr("claude:status", B_STRING_TYPE, 0, status,
+		                      sizeof(status) - 1) > 0);
+		CHECK(std::string(status) == "done");
+	}
+
+	// A second card with the same title archives beside the first, never
+	// over it.
+	const std::string again =
+		board::Post(project.Root(), "finished work", "a", "");
+	board::SetDone(again, "done again");
+	BackdateCompleted(again, now - 9 * 24 * 60 * 60);
+	CHECK(board::Archive(project.Root(),
+		board::ArchivableBefore(project.Root(),
+		                        now - 7 * 24 * 60 * 60)) == 1);
+	CHECK(Has(ReadFile(moved), "all done"));   // the first is untouched
 }

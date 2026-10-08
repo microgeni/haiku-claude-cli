@@ -25,6 +25,9 @@ namespace {
 
 const float kRowPad   = 5.0f;
 const float kFaceSize = 24.0f;
+// How much of a message a bubble shows before deferring to the detail
+// pane. Six lines holds a typical handoff; past that it is a document.
+const size_t kBubbleLines = 6;
 
 // "you" rather than "" — a task the user posted by hand carries no
 // sender, and a blank name in a feed reads as a bug.
@@ -50,41 +53,108 @@ std::string WhenText(time_t when)
 	return buf;
 }
 
-// The first non-empty line of the body, for the row's preview.
-std::string FirstLine(const std::string& text)
-{
-	std::istringstream in(text);
-	std::string line;
-	while (std::getline(in, line)) {
-		const size_t at = line.find_first_not_of(" \t\r");
-		if (at == std::string::npos) continue;
-		if (line.rfind("```", 0) == 0) continue;
-		return line.substr(at);
-	}
-	return "";
-}
 
 } // namespace
 
 
-// ── EventItem ──────────────────────────────────────────────────────────
+// ── FeedList ───────────────────────────────────────────────────────────
+// The feed's BListView, existing for one override: geometry work must
+// run when the LIST's frame is final, and only its own FrameResized
+// knows that moment. See ActivityView::ListGeometryChanged.
 
+class FeedList : public BListView {
+public:
+	explicit FeedList(ActivityView* owner)
+		:
+		BListView("feed", B_SINGLE_SELECTION_LIST),
+		fOwner(owner)
+	{
+	}
+
+	void FrameResized(float width, float height) override
+	{
+		BListView::FrameResized(width, height);
+		if (fOwner != nullptr) fOwner->ListGeometryChanged();
+	}
+
+	// Every scroll funnels through here — the wheel, the bar, a drag,
+	// and our own _ScrollToLatest — so this is the one place the view
+	// can keep "is the reader at the tail?" truthful. BView's
+	// ScrollTo(float, float) is a non-virtual convenience that calls
+	// this overload.
+	void ScrollTo(BPoint where) override
+	{
+		BListView::ScrollTo(where);
+		if (fOwner != nullptr) fOwner->ScrollPositionChanged();
+	}
+
+private:
+	ActivityView* fOwner;
+};
+
+
+// ── EventItem ──────────────────────────────────────────────────────────
 EventItem::EventItem(const activity_ui::FeedEvent& event,
-                     const board_ui::Person* sender)
+                     const board_ui::Person* sender, BBitmap* face)
 	:
 	BListItem(),
-	fEvent(event)
+	fEvent(event),
+	fFace(face),
+	fMine(event.from.empty())
 {
-	if (sender == nullptr) return;
-	if (sender->hasColor) fColor = sender->color;
-	if (!sender->sessionPath.empty())
-		fFace = avatar::LoadPicture(sender->sessionPath, gui::ScalePx(kFaceSize));
+	if (sender != nullptr && sender->hasColor) fColor = sender->color;
 }
 
 
-EventItem::~EventItem()
+// Wrap the body to `maxWidth`, at most kBubbleLines lines, the last one
+// ellipsised when more follows — the full text is one click away in the
+// detail pane, so the bubble is a reading surface, not an archive.
+void
+EventItem::_WrapBody(const BFont* font, float maxWidth)
 {
-	delete fFace;
+	fLines.clear();
+	fTextWidth = 0.0f;
+
+	std::istringstream in(fEvent.body);
+	std::string line;
+	bool inCode = false;
+	bool truncated = false;
+	while (std::getline(in, line) && fLines.size() < kBubbleLines) {
+		if (line.rfind("```", 0) == 0) { inCode = !inCode; continue; }
+		if (inCode) continue;              // code belongs to the pane
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+			line.pop_back();
+		if (line.empty()) {
+			if (!fLines.empty() && !fLines.back().empty())
+				fLines.push_back("");
+			continue;
+		}
+		// Greedy word wrap.
+		std::istringstream words(line);
+		std::string word, current;
+		while (words >> word) {
+			const std::string tryLine =
+				current.empty() ? word : current + " " + word;
+			if (font->StringWidth(tryLine.c_str()) <= maxWidth
+			    || current.empty()) {
+				current = tryLine;
+				continue;
+			}
+			fLines.push_back(current);
+			current = word;
+			if (fLines.size() >= kBubbleLines) { truncated = true; break; }
+		}
+		if (!truncated && !current.empty()) fLines.push_back(current);
+	}
+	if (in.peek() != EOF || truncated) {
+		while (fLines.size() > kBubbleLines) fLines.pop_back();
+		if (!fLines.empty()) fLines.back() += " \xE2\x80\xA6";   // …
+	}
+	while (!fLines.empty() && fLines.back().empty()) fLines.pop_back();
+	if (fLines.empty()) fLines.push_back("(empty message)");
+
+	for (const std::string& l : fLines)
+		fTextWidth = std::max(fTextWidth, font->StringWidth(l.c_str()));
 }
 
 
@@ -92,13 +162,22 @@ void
 EventItem::Update(BView* owner, const BFont* font)
 {
 	BListItem::Update(owner, font);
-	// Two text lines — the "who and when" header, then the preview — but
-	// the face is taller than both, so it sets the floor.
+
+	const float pad    = gui::ScalePx(kRowPad);
+	const float face   = gui::ScalePx(kFaceSize);
+	const float gutter = gui::ScalePx(11.0f);
+	// Bubble text may use at most the row minus face, gutter and the
+	// breathing room a chat keeps on the far side of a bubble.
+	const float avail = owner->Bounds().Width() - gutter - face - pad * 6.0f;
+	_WrapBody(font, std::max(avail, gui::ScalePx(80.0f)));
+
 	font_height fh;
 	font->GetHeight(&fh);
 	const float line = fh.ascent + fh.descent + fh.leading;
-	SetHeight(std::max(line * 2.0f, gui::ScalePx(kFaceSize))
-	          + gui::ScalePx(kRowPad) * 2.0f);
+	// Header line + body lines, inside the bubble's padding, plus the
+	// row's own margin; never shorter than the face.
+	const float bubble = line * (1 + fLines.size()) + pad * 2.0f;
+	SetHeight(std::max(bubble, face) + pad * 2.0f);
 }
 
 
@@ -118,32 +197,11 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	const float line = fh.ascent + fh.descent + fh.leading;
 	const float pad  = gui::ScalePx(kRowPad);
 	const float face = gui::ScalePx(kFaceSize);
-
-	// The sender's face on the left, so the eye can follow one column
-	// down the feed to find a person. Inset past the unread gutter.
 	const float gutter = gui::ScalePx(11.0f);
-	BRect faceRect(frame.left + gutter, frame.top + pad,
-	               frame.left + gutter + face, frame.top + pad + face);
-	if (fFace != nullptr) {
-		owner->SetDrawingMode(B_OP_ALPHA);
-		owner->DrawBitmap(fFace, fFace->Bounds(), faceRect,
-		                  B_FILTER_BITMAP_BILINEAR);
-		owner->SetDrawingMode(B_OP_COPY);
-	} else {
-		avatar::DrawInitials(owner, faceRect, NameOr(fEvent.from, "you"),
-		                     fColor);
-		owner->SetDrawingMode(B_OP_COPY);
-	}
-
-	const float textLeft = faceRect.right + pad * 1.5f;
-	const rgb_color textColor = selected
-		? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
-		: ui_color(B_LIST_ITEM_TEXT_COLOR);
 	const bool unread = !fEvent.read;
 
-	// An unread marker in the left margin, the way a mail or chat client
-	// does it. Weight alone is hard to judge on a single row with nothing
-	// beside it to compare against; a dot is unambiguous.
+	// Unread marker in the left margin, as before: the gutter is the one
+	// column that never moves, whichever side the bubble sits on.
 	if (unread) {
 		const float dot = gui::ScalePx(6.0f);
 		BRect mark(frame.left + gui::ScalePx(2.0f),
@@ -154,53 +212,94 @@ EventItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 		owner->FillEllipse(mark);
 	}
 
-	// Header: who → who, then the time hard right.
-	const std::string when = WhenText(fEvent.when);
-	float timeWidth = 0.0f;
-	if (!when.empty()) {
-		timeWidth = owner->StringWidth(when.c_str()) + pad;
-		rgb_color dim = textColor;
-		dim.alpha = 150;
-		owner->SetDrawingMode(B_OP_ALPHA);
-		owner->SetHighColor(dim);
-		owner->DrawString(when.c_str(),
-			BPoint(frame.right - timeWidth, frame.top + pad + fh.ascent));
-		owner->SetDrawingMode(B_OP_COPY);
+	// Header text: sender, a dim "→ recipient" (direction still matters —
+	// a handoff has an addressee, unlike idle chatter), and the time.
+	const std::string sender = NameOr(fEvent.from, "you");
+	const std::string when   = WhenText(fEvent.when);
+
+	// The bubble hugs its text, Telegram-fashion: as wide as the longest
+	// line (or the header), no wider than the room. The user's own
+	// messages sit on the RIGHT with no face — the one convention every
+	// chat client shares, and what makes the feed read as a conversation
+	// you are in rather than a log you are auditing.
+	BFont headerFont(unread ? be_bold_font : be_plain_font);
+	const std::string headerLeft = sender + "  \xE2\x86\x92 "
+	                             + NameOr(fEvent.to, "anyone");
+	float headerW = headerFont.StringWidth(headerLeft.c_str()) + pad
+	              + owner->StringWidth(when.c_str());
+	const float textW   = std::max(fTextWidth, headerW);
+	const float bubbleH = line * (1 + fLines.size()) + pad * 2.0f;
+	const float bubbleW = textW + pad * 2.0f;
+
+	BRect bubble;
+	BRect faceRect;
+	if (fMine) {
+		bubble.Set(frame.right - pad - bubbleW, frame.top + pad,
+		           frame.right - pad, frame.top + pad + bubbleH);
+	} else {
+		faceRect.Set(frame.left + gutter, frame.top + pad,
+		             frame.left + gutter + face, frame.top + pad + face);
+		if (fFace != nullptr) {
+			owner->SetDrawingMode(B_OP_ALPHA);
+			owner->DrawBitmap(fFace, fFace->Bounds(), faceRect,
+			                  B_FILTER_BITMAP_BILINEAR);
+			owner->SetDrawingMode(B_OP_COPY);
+		} else {
+			avatar::DrawInitials(owner, faceRect, sender, fColor);
+			owner->SetDrawingMode(B_OP_COPY);
+		}
+		bubble.Set(faceRect.right + pad, frame.top + pad,
+		           faceRect.right + pad + bubbleW, frame.top + pad + bubbleH);
 	}
 
-	// An arrow, not the word "to": the direction is the whole point of
-	// the line and it has to survive being read at a glance. Bold while
-	// unread, plain once read — the chat-client convention.
-	const std::string who = NameOr(fEvent.from, "you")
-		+ " \xE2\x86\x92 " + NameOr(fEvent.to, "anyone");
-	BFont headerFont(unread ? be_bold_font : be_plain_font);
+	// The bubble: the sender's role colour for others, the user-label
+	// blue for the user's own — both at a wash, so the text keeps its
+	// contrast and the colour only says WHO, the way a group chat tints
+	// names. Replies are not tinted differently: in a chat, an answer
+	// looks like any other message.
+	rgb_color fill = fMine ? kColorUserLabel : fColor;
+	fill.alpha = 36;
+	owner->PushState();
+	owner->SetDrawingMode(B_OP_ALPHA);
+	owner->SetHighColor(fill);
+	owner->FillRoundRect(bubble, gui::ScalePx(7), gui::ScalePx(7));
+	owner->PopState();
+
+	const rgb_color textColor = selected
+		? ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR)
+		: ui_color(B_LIST_ITEM_TEXT_COLOR);
+
+	// Header inside the bubble: bold sender while unread (the chat-client
+	// convention), dim recipient, time at the bubble's far corner.
+	float y = bubble.top + pad + fh.ascent;
 	owner->SetFont(&headerFont);
 	owner->SetHighColor(textColor);
-	BString header(who.c_str());
-	owner->TruncateString(&header, B_TRUNCATE_END,
-		frame.right - textLeft - timeWidth - pad);
-	owner->DrawString(header.String(),
-		BPoint(textLeft, frame.top + pad + fh.ascent));
+	owner->DrawString(sender.c_str(), BPoint(bubble.left + pad, y));
+	float x = bubble.left + pad + headerFont.StringWidth(sender.c_str());
 	owner->SetFont(be_plain_font);
-
-	// Preview: the reply's first line, or the request's. The task title
-	// is not repeated — for a request it IS the first line.
-	std::string preview = FirstLine(fEvent.body);
-	if (fEvent.isReply && !fEvent.title.empty())
-		preview = fEvent.title + ": " + preview;
-	rgb_color previewColor = fEvent.isReply ? kColorModelLabel : textColor;
-	// Opacity carries read state on the second line, where bold would
-	// make the row shout. The reply tint stays either way, so a reply
-	// still reads as a reply.
-	previewColor.alpha = unread ? 255 : 150;
+	rgb_color dim = textColor;
+	dim.alpha = 140;
+	owner->PushState();
 	owner->SetDrawingMode(B_OP_ALPHA);
-	owner->SetHighColor(previewColor);
-	BString previewStr(preview.c_str());
-	owner->TruncateString(&previewStr, B_TRUNCATE_END,
-		frame.right - textLeft - pad);
-	owner->DrawString(previewStr.String(),
-		BPoint(textLeft, frame.top + pad + line + fh.ascent));
-	owner->SetDrawingMode(B_OP_COPY);
+	owner->SetHighColor(dim);
+	owner->DrawString(("  \xE2\x86\x92 " + NameOr(fEvent.to, "anyone")).c_str(),
+	                  BPoint(x, y));
+	if (!when.empty())
+		owner->DrawString(when.c_str(),
+			BPoint(bubble.right - pad - owner->StringWidth(when.c_str()), y));
+	owner->PopState();
+
+	// The body, read-state carried by opacity as before.
+	rgb_color body = textColor;
+	body.alpha = unread ? 255 : 170;
+	owner->PushState();
+	owner->SetDrawingMode(B_OP_ALPHA);
+	owner->SetHighColor(body);
+	for (const std::string& l : fLines) {
+		y += line;
+		owner->DrawString(l.c_str(), BPoint(bubble.left + pad, y));
+	}
+	owner->PopState();
 }
 
 
@@ -215,7 +314,7 @@ ActivityView::ActivityView(const BMessenger& target)
 	// when it is hosted in a tab rather than a window.
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
-	fList = new BListView("feed", B_SINGLE_SELECTION_LIST);
+	fList = new FeedList(this);
 	fList->SetSelectionMessage(new BMessage(gui::MSG_ACTIVITY_SELECT));
 	// Target deferred to AttachedToWindow(): a BMessenger to a view needs
 	// a looper, which this view does not have yet.
@@ -242,14 +341,29 @@ ActivityView::ActivityView(const BMessenger& target)
 		fJumpBtn->SetExplicitSize(BSize(sbW + 1.0f, rowH));
 	}
 
-	// The list and its button travel together as one pane, so the splitter
-	// below still divides "the feed" from "the message".
+	// The list and its buttons travel together as one pane, so the
+	// splitter below still divides "the feed" from "the message".
+	// "Mark all as read" sits at the leading edge of the same row the
+	// jump button parks in: the two are both "deal with what is below
+	// the fold", and a chat client keeps exactly this pair.
+	fReadAllBtn = new BButton("feedreadall", "Mark all as read",
+	                          new BMessage(gui::MSG_ACTIVITY_READ_ALL));
+	fReadAllBtn->SetEnabled(false);   // enabled while anything is unread
+	// "Clear old" ARCHIVES finished conversations (see MSG handler in
+	// ChatWindow): the feed is the board, so this button must not be able
+	// to delete history or touch live cards. It goes to the window, which
+	// owns the project root and the confirm dialog.
+	fClearOldBtn = new BButton("feedclearold",
+	                           "Clear old" B_UTF8_ELLIPSIS,
+	                           new BMessage(gui::MSG_ACTIVITY_CLEAR_OLD));
 	BGroupView* listPane = new BGroupView(B_VERTICAL, 0.0f);
 	BLayoutBuilder::Group<>(listPane)
 		.Add(listScroll, 1.0f)
 		.AddGroup(B_HORIZONTAL, 0.0f)
-			// Glue rather than a weight: the button parks hard right,
-			// under the scroll bar it belongs to.
+			.Add(fReadAllBtn, 0.0f)
+			.Add(fClearOldBtn, 0.0f)
+			// Glue rather than a weight: the jump button parks hard
+			// right, under the scroll bar it belongs to.
 			.AddGlue()
 			.Add(fJumpBtn, 0.0f)
 		.End()
@@ -290,46 +404,97 @@ ActivityView::AttachedToWindow()
 	BView::AttachedToWindow();
 	if (fList != nullptr)    fList->SetTarget(this);
 	if (fJumpBtn != nullptr) fJumpBtn->SetTarget(this);
+	if (fReadAllBtn != nullptr) fReadAllBtn->SetTarget(this);
+	if (fClearOldBtn != nullptr) fClearOldBtn->SetTarget(this);
 	// The list has a size and a scroll range only now, so this is the
 	// first point at which jumping to the newest row can actually work.
 	_ScrollToLatest();
 }
 
 
-// Scroll so the last row sits at the bottom of the viewport.
+// Scroll so the last row sits at the bottom of the viewport — or, when
+// everything fits, park at the top.
 //
-// Driven from the scroll bar's range rather than from ItemFrame() and
-// Bounds(): before the first layout pass the list has no height, so the
-// arithmetic yields a negative offset and the feed stays parked at the
-// top — which is exactly what it used to do.
+// Derived from the rows' REAL frames, never from the scroll bar's range:
+// the range lags the truth around fills and layout passes, and trusting
+// it is what used to scroll past the end of the feed. A reader opening
+// the view then saw the blank space below the last message — a black
+// pane with the entire conversation hiding above it — with no hint that
+// scrolling up was the answer. ItemFrame is computed from the items'
+// own heights, so the worst this can do is land exactly on the last
+// message.
 void
 ActivityView::_ScrollToLatest()
 {
 	if (fList == nullptr || fList->CountItems() <= 0) return;
-	BScrollBar* const sb = fList->ScrollBar(B_VERTICAL);
-	if (sb != nullptr) {
-		float min = 0.0f, max = 0.0f;
-		sb->GetRange(&min, &max);
-		if (max > min) sb->SetValue(max);
-	} else {
-		const BRect last = fList->ItemFrame(fList->CountItems() - 1);
-		const float over = last.bottom - fList->Bounds().Height();
-		if (over > 0.0f) fList->ScrollTo(0.0f, over);
-	}
+	const float height = fList->Bounds().Height();
+	if (height <= 0.0f) return;   // not laid out yet; FrameResized retries
+	const float bottom = fList->ItemFrame(fList->CountItems() - 1).bottom;
+	const float over   = bottom - height;
+	fList->ScrollTo(0.0f, std::max(over, 0.0f));
+	fFollowTail = true;
 	if (fJumpBtn != nullptr) fJumpBtn->SetEnabled(false);
+}
+
+
+// Re-wrap every bubble for the list's current width. Update() recomputes
+// the wrap and the row height; the list re-derives its frames from item
+// heights, so an invalidate after the pass is all it takes.
+void
+ActivityView::_RewrapRows()
+{
+	if (fList == nullptr) return;
+	BFont font;
+	fList->GetFont(&font);
+	for (int32 i = 0; i < fList->CountItems(); ++i)
+		if (BListItem* item = fList->ItemAt(i))
+			item->Update(fList, &font);
+	fList->Invalidate();
+}
+
+
+void
+ActivityView::ListGeometryChanged()
+{
+	if (fList == nullptr) return;
+	// Note tail-ness BEFORE re-wrapping moves everything, with the
+	// have-not-measured state counting as "at the tail" — the first real
+	// layout after a fill must settle on the newest message.
+	const bool follow = fFollowTail || _IsNearBottom();
+	const float listWidth = fList->Bounds().Width();
+	if (listWidth > 0.0f && listWidth != fWrapWidth) {
+		fWrapWidth = listWidth;
+		_RewrapRows();
+	}
+	if (follow) _ScrollToLatest();
+}
+
+
+void
+ActivityView::ScrollPositionChanged()
+{
+	fFollowTail = _IsNearBottom();
+	if (fJumpBtn != nullptr)
+		fJumpBtn->SetEnabled(!fFollowTail
+		                     && fList != nullptr
+		                     && fList->CountItems() > 0);
 }
 
 
 bool
 ActivityView::_IsNearBottom() const
 {
-	if (fList == nullptr) return true;
-	const BScrollBar* const sb = fList->ScrollBar(B_VERTICAL);
-	if (sb == nullptr) return true;
-	float min = 0.0f, max = 0.0f;
-	sb->GetRange(&min, &max);
+	if (fList == nullptr || fList->CountItems() <= 0) return true;
+	// Geometry, not the scroll bar's range, for the same reason
+	// _ScrollToLatest uses it: the range lags the truth around fills.
+	// A list not yet laid out counts as "at the end" — the first layout
+	// should settle on the newest message.
+	const BRect bounds = fList->Bounds();
+	if (bounds.Height() <= 0.0f) return true;
+	const float bottom =
+		fList->ItemFrame(fList->CountItems() - 1).bottom;
 	// The same tolerance the transcript uses, so the two feel alike.
-	return (max - sb->Value()) < 24.0f;
+	return bottom - bounds.bottom < 24.0f;
 }
 
 
@@ -357,6 +522,40 @@ void
 ActivityView::SetRoster(const std::vector<board_ui::Person>& roster)
 {
 	fRoster = roster;
+	// The face cache keys off the OLD roster's pictures, so it goes with
+	// it — and the rows borrowing those bitmaps go first. Every caller
+	// follows SetRoster with SetTasks, which rebuilds them; clearing here
+	// too just means a caller that forgets cannot leave a dangling face.
+	if (fList != nullptr) {
+		while (BListItem* old = fList->RemoveItem(int32(0)))
+			delete old;
+	}
+	for (auto& [name, bitmap] : fFaceCache)
+		delete bitmap;
+	fFaceCache.clear();
+}
+
+
+ActivityView::~ActivityView()
+{
+	for (auto& [name, bitmap] : fFaceCache)
+		delete bitmap;
+}
+
+
+// The person's face at feed size, decoded at most once per roster. A
+// null in the map is a real answer ("no picture; draw initials"), so
+// presence is the tried-marker, not the value.
+BBitmap*
+ActivityView::_FaceFor(const board_ui::Person* person)
+{
+	if (person == nullptr || person->sessionPath.empty()) return nullptr;
+	const auto found = fFaceCache.find(person->name);
+	if (found != fFaceCache.end()) return found->second;
+	BBitmap* const face =
+		avatar::LoadPicture(person->sessionPath, gui::ScalePx(kFaceSize));
+	fFaceCache[person->name] = face;
+	return face;
 }
 
 
@@ -393,13 +592,24 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 		delete old;
 
 	// Flatten: every task is its request, plus its reply if it has one.
+	// Bodies come from the cache when the card is unchanged — List()
+	// fills every attribute, so `modified` is fresh and so are the read
+	// flags — and from disk only for cards that actually moved.
 	std::vector<activity_ui::FeedEvent> events;
+	std::map<std::string, CachedBody> keep;
 	for (const board::Task& listed : tasks) {
-		// List() fills attributes but not bodies, so each task is read.
-		// Boards are small — one directory of small files — and this only
-		// runs when the board changes.
 		board::Task task;
-		if (!board::Read(listed.path, task)) continue;
+		const auto cached = fBodyCache.find(listed.path);
+		if (cached != fBodyCache.end()
+		    && cached->second.modified == listed.modified
+		    && listed.modified != 0) {
+			task         = listed;
+			task.request = cached->second.request;
+			task.result  = cached->second.result;
+		} else {
+			if (!board::Read(listed.path, task)) continue;
+		}
+		keep[task.path] = { task.modified, task.request, task.result };
 
 		activity_ui::FeedEvent request;
 		request.taskPath = task.path;
@@ -428,6 +638,10 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 		events.push_back(reply);
 	}
 
+	// Swap rather than merge, so a deleted card's body does not sit in
+	// memory for the life of the window.
+	fBodyCache.swap(keep);
+
 	std::sort(events.begin(), events.end(),
 		[](const activity_ui::FeedEvent& a, const activity_ui::FeedEvent& b) {
 			return a.when < b.when;
@@ -436,12 +650,14 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 	int32 restore = -1;
 	fUnread = 0;
 	for (const activity_ui::FeedEvent& e : events) {
-		fList->AddItem(new EventItem(e, _PersonNamed(e.from)));
+		const board_ui::Person* const sender = _PersonNamed(e.from);
+		fList->AddItem(new EventItem(e, sender, _FaceFor(sender)));
 		if (!e.read) ++fUnread;
 		if (e.taskPath == selectedPath && e.isReply == selectedWasReply)
 			restore = fList->CountItems() - 1;
 	}
 	_UpdateTitle();
+	if (fReadAllBtn != nullptr) fReadAllBtn->SetEnabled(fUnread > 0);
 
 	if (restore >= 0) {
 		fList->Select(restore);
@@ -450,12 +666,13 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 		// it on the first fill, and after that only when the reader was
 		// already at the end — a refresh must not yank them away from an
 		// older message they had scrolled back to.
-		if (!fPopulated || stick) {
+		fFollowTail = !fPopulated || stick;
+		if (fFollowTail) {
 			_ScrollToLatest();
-			// And again once the layout has caught up. On the first fill
-			// the list has no scroll range yet, so the call above is a
-			// no-op; posting one to ourselves runs it after this message
-			// is done and the range exists.
+			// And again once the layout has caught up: on the first fill
+			// the list has no height yet, so the call above did nothing
+			// — FrameResized settles it when the size arrives, and the
+			// deferred jump covers a fill whose layout was already live.
 			BMessenger(this).SendMessage(gui::MSG_ACTIVITY_JUMP);
 		} else if (fJumpBtn != nullptr) {
 			fJumpBtn->SetEnabled(true);   // news below the fold
@@ -463,6 +680,28 @@ ActivityView::SetTasks(const std::vector<board::Task>& tasks)
 		_ShowDetail(nullptr);
 	}
 	fPopulated = fList->CountItems() > 0;
+}
+
+
+// Every message read at once — the whole point of a busy morning. One
+// pass over the rows already in the list: each unread one gets its
+// attribute written and its row repainted, and the window hears once at
+// the end rather than once per message.
+void
+ActivityView::_MarkAllRead()
+{
+	if (fList == nullptr || fUnread == 0) return;
+	for (int32 i = 0; i < fList->CountItems(); ++i) {
+		EventItem* const item = dynamic_cast<EventItem*>(fList->ItemAt(i));
+		if (item == nullptr || item->Event().read) continue;
+		board::SetRead(item->Event().taskPath, item->Event().isReply, true);
+		item->MarkRead();
+	}
+	fUnread = 0;
+	_UpdateTitle();
+	if (fReadAllBtn != nullptr) fReadAllBtn->SetEnabled(false);
+	fList->Invalidate();
+	fTarget.SendMessage(gui::MSG_UNREAD_CHANGED);
 }
 
 
@@ -478,6 +717,7 @@ ActivityView::_ShowDetail(EventItem* item)
 		item->MarkRead();
 		if (fUnread > 0) --fUnread;
 		_UpdateTitle();
+		if (fReadAllBtn != nullptr) fReadAllBtn->SetEnabled(fUnread > 0);
 		// Redraw this row alone. A full SetTasks would be correct and
 		// wasteful: it re-reads every task from disk to repaint one line.
 		fList->InvalidateItem(fList->IndexOf(item));
@@ -552,6 +792,18 @@ ActivityView::MessageReceived(BMessage* msg)
 				fList->ItemAt(fList->CurrentSelection())));
 			break;
 
+		case gui::MSG_ACTIVITY_READ_ALL:
+			_MarkAllRead();
+			break;
+
+		case gui::MSG_ACTIVITY_CLEAR_OLD:
+			// The window owns the project root, the board mutations and
+			// the confirm dialog; the view only raises its hand. Works
+			// from the tab and the standalone window alike — fTarget is
+			// the ChatWindow either way.
+			fTarget.SendMessage(gui::MSG_ACTIVITY_CLEAR_OLD);
+			break;
+
 		default:
 			BView::MessageReceived(msg);
 			break;
@@ -614,6 +866,7 @@ ActivityWindow::MessageReceived(BMessage* msg)
 	switch (msg->what) {
 		case gui::MSG_SHOW_ACTIVITY:
 		case gui::MSG_ACTIVITY_SELECT:
+		case gui::MSG_ACTIVITY_READ_ALL:
 			if (fFeed != nullptr) {
 				fFeed->MessageReceived(msg);
 				// Reading a message changes the unread count.

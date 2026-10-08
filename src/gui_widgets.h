@@ -131,6 +131,12 @@ void DrawReports(BView* view, BRect rect);
 // tree-row size, where their rectangles all read alike.
 void DrawSchedule(BView* view, BRect rect);
 
+// An open book: two facing pages over a centre spine. Distinct from the
+// reports' single folded sheet — the two are both "written things" and
+// sit near each other, so the book shape is what tells documentation
+// from a report at tree-row size.
+void DrawDocs(BView* view, BRect rect);
+
 } // namespace glyph
 
 #endif // HAIKU_CLAUDE_CLI_GUI_WIDGETS_H

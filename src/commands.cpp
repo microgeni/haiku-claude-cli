@@ -519,9 +519,12 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 		return SlashAction::Continue;
 	}
 	if (cmd == "/usage") {
-		auto header = [](const std::string& key) -> std::string {
-			const auto it = api::g_last_rate_headers.find(key);
-			return it == api::g_last_rate_headers.end() ? std::string() : it->second;
+		// A copy, once per command: the cache is written by streaming
+		// threads and this may run while several are live.
+		const std::map<std::string, std::string> rate = api::LastRateHeaders();
+		auto header = [&rate](const std::string& key) -> std::string {
+			const auto it = rate.find(key);
+			return it == rate.end() ? std::string() : it->second;
 		};
 
 		auto render_bar = [](double pct) {

@@ -57,7 +57,21 @@ std::string ProjectAgentsDir();        // ./.claude/agents (cwd-relative)
 // root reproduces the cwd-relative behaviour, as ProjectMemoryPath does.
 std::string ProjectAgentsDir(const std::string& root);
 
-// Create `path` and any missing parent directories with mode 0700.
+// A shipped template directory, e.g. TemplateDir("team") for the default
+// team a new project is given. Returns the first of these that exists, or
+// "" when none does:
+//
+//   <config dir>/templates/<name>              the user's own override
+//   /boot/system/non-packaged/data/claude-cli/templates/<name>   make install
+//   /boot/system/data/claude-cli/templates/<name>                the package
+//   ./templates/<name>                         running from the source tree
+//
+// The user's copy is searched first so a team can be tailored once and
+// then used by every project, without editing anything the next package
+// upgrade will replace. Returning "" rather than a guess is deliberate:
+// the caller must be able to say "the template is not installed" instead
+// of silently creating something empty.
+std::string TemplateDir(const std::string& name);// Create `path` and any missing parent directories with mode 0700.
 // Returns false only if a mkdir(2) call fails for a reason other
 // than EEXIST. Existing directories are not an error.
 bool MkdirP(const std::string& path);

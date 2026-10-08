@@ -463,9 +463,21 @@ json schedule_definition()
 				{"every", {
 					{"type", "string"},
 					{"description",
-						"How often: \"30m\", \"2h\", \"hourly\", \"daily\". "
-						"Minimum one minute, maximum one week. Required for "
-						"`create`."}}},
+						"How often: \"30m\", \"2h\", \"daily\", \"2d\", "
+						"\"weekly\". Minimum one minute, maximum one week. "
+						"Required for `create`."}}},
+				{"at", {
+					{"type", "string"},
+					{"description",
+						"Optional. The time of day the job runs, as "
+						"\"HH:MM\" local time — \"daily\" with `at` "
+						"\"09:00\" means every day at nine, not every 24 "
+						"hours from whenever it last ran. Prefer it for "
+						"anything a human reads at a particular time, "
+						"because without it a missed or deferred run pushes "
+						"every later run later. Only valid with an interval "
+						"of whole days (\"daily\", \"2d\", \"weekly\"). "
+						"With `update`, pass \"none\" to remove it."}}},
 				{"new_title", {
 					{"type", "string"},
 					{"description",
@@ -2773,6 +2785,8 @@ std::string Preview(const std::string& name, const json& input) {
 		const std::string every  = input.value("every",  std::string{});
 		if (!person.empty()) out += "\nRuns as: " + person;
 		if (!every.empty())  out += "\nEvery: "   + every;
+		const std::string at = input.value("at", std::string{});
+		if (!at.empty())     out += "\nAt: "      + at;
 		const std::string qFrom = input.value("quiet_from", std::string{});
 		const std::string qTo    = input.value("quiet_to",   std::string{});
 		if (!qFrom.empty() || !qTo.empty())
@@ -2983,7 +2997,9 @@ std::string ArgSummary(const std::string& name, const json& input,
 		if (const std::string t = str("title"); !t.empty())
 			out += " " + t;
 		if (const std::string e = str("every"); !e.empty())
-			out += " (" + e + ")";
+			out += " (" + e
+			     + (str("at").empty() ? std::string()
+			                          : " at " + str("at")) + ")";
 		if (const std::string p = str("person"); !p.empty())
 			out += " \xE2\x86\x92 " + p;              // →
 	}

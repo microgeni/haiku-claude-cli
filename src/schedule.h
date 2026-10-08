@@ -40,6 +40,23 @@ struct Job {
 	// run.
 	int everyMin = 0;
 
+	// claude:at — the time of day the job runs, as minutes past local
+	// midnight; -1 for an interval-only job. This is the difference
+	// between "every 24 hours" and "every day at 09:00".
+	//
+	// Without it the interval is measured from the LAST RUN, so a daily
+	// job drifts: miss a run because the app was closed, or have one
+	// deferred out of quiet hours, and every later run moves by that
+	// much, permanently. With it the interval only decides WHICH day is
+	// next and this decides the moment, so a late or skipped run is
+	// caught up once and the job returns to its hour (see NextDue).
+	//
+	// Only meaningful for an interval that is a whole number of days:
+	// "every 12h at 09:00" asks for two runs a day with one hour, which
+	// has no answer. Create() and SetAt() normalise it away rather than
+	// store a contradiction, and their callers refuse it with a message.
+	int atMin = -1;
+
 	// An optional window of the day during which the job does NOT run,
 	// as minutes past local midnight. -1 on either = no quiet window.
 	//
@@ -79,11 +96,20 @@ std::string Dir(const std::string& projectRoot);
 // the interval vocabulary stays shared. A new job is enabled and has
 // never run, so its first run falls one interval after creation — not
 // immediately, which would make creating a job during a conversation
-// fire it inside that same conversation.
+// fire it inside that same conversation. With `atMin` set, that first
+// run is the first occurrence of that hour at least one interval away.
+//
+// `atMin` is dropped unless `everyMin` is a whole number of days — see
+// Job::atMin. Validate before calling if the caller wants to say so.
 std::string Create(const std::string& projectRoot, const std::string& title,
                    const std::string& prompt, const std::string& assignee,
                    const std::string& from, int everyMin,
-                   int quietFrom = -1, int quietTo = -1);
+                   int quietFrom = -1, int quietTo = -1, int atMin = -1);
+
+// Whether `atMin` can apply to `everyMin` — i.e. the interval is a whole
+// number of days. The one place that rule lives; the dialog and the
+// Schedule tool both ask before reporting it to the user.
+bool AtIsUsableWith(int atMin, int everyMin);
 
 // Every job on a project's schedule, soonest-due first, with disabled
 // jobs last. Does not read prompts; use Read() for that.
@@ -96,6 +122,12 @@ bool Read(const std::string& path, Job& out);
 // never run counts from `created`, so the interval means the same thing
 // on the first run as on every later one. Returns 0 for a job that is
 // disabled or has no usable interval — i.e. one that is never due.
+//
+// With a time of day set (Job::atMin) the interval chooses the day and
+// the time of day fixes the moment, computed on the local calendar so it
+// stays on the user's wall clock across a DST change. The result is
+// always strictly after the last run, so a job cannot fire twice for one
+// slot.
 //
 // A due time landing inside the quiet window is pushed to the moment the
 // window ends, so this is what the view can honestly show as "next run"
@@ -129,6 +161,10 @@ std::vector<Job> Due(const std::string& projectRoot, time_t now);
 // edits from different places cannot clobber each other's fields.
 bool SetEnabled(const std::string& path, bool enabled);
 bool SetInterval(const std::string& path, int everyMin);
+// Set or clear the job's time of day. Pass -1 to clear it. Refuses a
+// time the job's own interval cannot carry (AtIsUsableWith), so the file
+// can never hold "every 12h at 09:00".
+bool SetAt(const std::string& path, int atMin);
 // Set or clear the quiet window. Pass -1 for both to clear it.
 bool SetQuietHours(const std::string& path, int quietFrom, int quietTo);
 bool SetAssignee(const std::string& path, const std::string& assignee);
@@ -148,6 +184,11 @@ bool NoteOutcome(const std::string& path, const std::string& status);
 // Human-readable interval, for the view and the tools: "every 30m",
 // "every 2h", "hourly", "daily".
 std::string FormatEvery(int everyMin);
+
+// The job's whole cadence in words: "daily at 09:00", "every 30m". What
+// the view, the tool replies and the board card should all say, so one
+// job is never described two ways.
+std::string FormatCadence(const Job& job);
 
 // Create the BFS indexes the jobs' attributes need, on the volume that
 // holds `projectRoot` — not the boot volume, which is routinely a

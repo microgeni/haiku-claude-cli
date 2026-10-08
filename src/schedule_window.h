@@ -95,6 +95,9 @@ private:
 	BTextControl* fTitle    = nullptr;
 	BMenuField*   fPerson   = nullptr;
 	BTextControl* fEvery    = nullptr;
+	// The time of day, blank for an interval-only job. Only usable with a
+	// whole-day interval — schedule.h Job::atMin.
+	BTextControl* fAt       = nullptr;
 	BTextControl* fQuietFrom = nullptr;
 	BTextControl* fQuietTo   = nullptr;
 	BTextView*    fPrompt   = nullptr;

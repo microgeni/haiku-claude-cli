@@ -87,16 +87,18 @@ SessionTreeItem::SessionTreeItem(const session::SessionInfo& info,
 	fTitle(info.title),
 	fPerson(info.person)
 {
-	// "Anna Lindqvist  (14)": a person is named, not described — what was
-	// last discussed is noise next to a name. A conversation that is not a
-	// person has only its title, so that is what it shows.
+	// "Anna Lindqvist": a person is named, not described — what was last
+	// discussed is noise next to a name, and so is how long the
+	// conversation has run (the turn count used to be appended here in
+	// parentheses, which read as an unread badge and sat beside the real
+	// one as a second, contradicting number). A conversation that is not
+	// a person has only its title, so that is what it shows.
 	std::string label;
 	if (!fPerson.empty()) {
 		label = fPerson;
 	} else {
 		label = fTitle.empty() ? "(untitled)" : fTitle;
 	}
-	if (info.turns > 0) label += "  (" + std::to_string(info.turns) + ")";
 	SetText(label.c_str());
 
 	if (roleColor != nullptr) {
@@ -184,10 +186,12 @@ SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 		trailing -= d + gui::ScalePx(4);
 	}
 
-	// Unread count. A number rather than a second dot: "how many" is the
-	// question a bold row raises, and the feed can answer it exactly.
+	// Unread count, "(47)", the way a classic messenger's contact list
+	// writes it — one number, at the trailing edge. A number rather than
+	// a second dot: "how many" is the question a bold row raises, and the
+	// feed can answer it exactly.
 	if (fUnread > 0) {
-		const std::string count = std::to_string(fUnread);
+		const std::string count = "(" + std::to_string(fUnread) + ")";
 		owner->PushState();
 		BFont bold(be_bold_font);
 		bold.SetSize(bold.Size() - 1.0f);
@@ -577,6 +581,7 @@ ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 			case kActivityGlyph: glyph::DrawActivity(owner, icon); break;
 			case kReportsGlyph:  glyph::DrawReports(owner, icon);  break;
 			case kScheduleGlyph: glyph::DrawSchedule(owner, icon); break;
+			case kDocsGlyph:     glyph::DrawDocs(owner, icon);     break;
 			case kNoGlyph:                                         break;
 		}
 		owner->SetDrawingMode(B_OP_COPY);
@@ -650,6 +655,11 @@ ProjectTreeView::_Rebuild()
 	AddItem(new ViewTreeItem("Scheduled Jobs", kLevelView,
 	                         gui::MSG_SHOW_SCHEDULE,
 	                         ViewTreeItem::kScheduleGlyph));
+	// Docs last and unconditionally meaningful: unlike the four above it
+	// is not a team surface — the README and the roadmap exist whenever
+	// the project does.
+	AddItem(new ViewTreeItem("Docs", kLevelView, gui::MSG_SHOW_DOCS,
+	                         ViewTreeItem::kDocsGlyph));
 
 	// Benches: the project's shared test machines, when it lists any
 	// (.claude/benches). After the views — they are about the project's

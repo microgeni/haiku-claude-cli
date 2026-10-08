@@ -17,8 +17,7 @@
 
 using gui::ScalePx;
 
-SettingsDialog::SettingsDialog(BWindow* parent, const std::string& systemPrompt,
-                               int maxTokens, int notifyMinSec,
+SettingsDialog::SettingsDialog(BWindow* parent, int maxTokens, int notifyMinSec,
                                const std::string& workingDir,
                                BMenuField* modelField)
 	: BWindow(BRect(0, 0, ScalePx(640), ScalePx(480)), "Settings",
@@ -26,7 +25,7 @@ SettingsDialog::SettingsDialog(BWindow* parent, const std::string& systemPrompt,
 	          B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
 	  fParent(parent)
 {
-	_BuildLayout(systemPrompt, maxTokens, notifyMinSec, workingDir, modelField);
+	_BuildLayout(maxTokens, notifyMinSec, workingDir, modelField);
 	// Give the window a sensible default size: wide enough to read a full
 	// working-directory path, then center it. AUTO_UPDATE_SIZE_LIMITS only
 	// sets the minimum, so resize explicitly to the preferred width.
@@ -40,21 +39,10 @@ SettingsDialog::SettingsDialog(BWindow* parent, const std::string& systemPrompt,
 	Show();
 }
 
-void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens,
+void SettingsDialog::_BuildLayout(int maxTokens,
                                   int notifyMinSec, const std::string& workingDir,
                                   BMenuField* modelField)
 {
-	// System-prompt label + editor.
-	BStringView* sysLabel = new BStringView("syslbl", "System Prompt:");
-	fSysPromptView        = new BTextView("sysprompt", B_WILL_DRAW | B_FRAME_EVENTS);
-	fSysPromptView->SetWordWrap(true);
-	fSysPromptView->SetText(systemPrompt.c_str());
-	fSysPromptView->SetExplicitMinSize(BSize(ScalePx(80), ScalePx(80)));
-	BScrollView* sysScroll = new BScrollView("sysscroll", fSysPromptView,
-	                                          0, false, true, B_FANCY_BORDER);
-	sysScroll->SetExplicitMinSize(BSize(ScalePx(100), ScalePx(80)));
-	sysScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
-
 	// Max tokens field.
 	fMaxTokensCtl = new BTextControl("maxtokens", "Max tokens:",
 	                                  std::to_string(maxTokens).c_str(), nullptr);
@@ -75,32 +63,25 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	fNotifyDelay->SetValue(notifyMinSec);
 	notifySlider->SetValueLabel(notifyLabel);
 
-	// Working directory field + Browse button.
-	// The text control holds the path; the Browse button opens a
-	// BFilePanel so the user can pick a directory without typing.
-	fWorkingDirCtl = new BTextControl("workingdir", "Working directory:",
-	                                   workingDir.c_str(), nullptr);
-	// The empty case is meaningful, so say what it does: this field is the
-	// per-session override, and leaving it blank inherits the app-wide
-	// File \xE2\x96\xB8 Project Directory.
-	fWorkingDirCtl->SetToolTip("Directory this conversation uses as the root "
-	                            "for relative file paths and tool calls.\n"
-	                            "Leave empty to use the project directory "
+	// Working directory, as a label. It is not editable because it is not
+	// an independent setting: -w <path> and the project directory are the
+	// same concept, so a per-session override here only invited the two to
+	// disagree. Shown rather than dropped so "where do relative paths
+	// resolve?" still has a visible answer.
+	fWorkingDirView = new BStringView("workingdir", "");
+	fWorkingDirView->SetAlignment(B_ALIGN_LEFT);
+	fWorkingDirView->SetTruncation(B_TRUNCATE_MIDDLE);
+	fWorkingDirView->SetToolTip("Where relative file paths and tool calls "
+	                            "resolve. It follows the project directory "
 	                            "(File \xE2\x96\xB8 Project Directory\xE2\x80\xA6).");
-	// Make the path field roomy enough to read a full path without scrolling.
-	fWorkingDirCtl->SetExplicitMinSize(BSize(ScalePx(360), B_SIZE_UNSET));
-	BButton* browseBtn = new BButton("browseworkdir", "Browse" B_UTF8_ELLIPSIS,
-	                                  new BMessage(gui::MSG_BROWSE_WORKDIR));
 	BButton* closeBtn = new BButton("closesettings", "Close",
 	                                 new BMessage(gui::MSG_SETTINGS));
 	closeBtn->MakeDefault(true);
 
-	// Browse and Close are handled by the parent ChatWindow (the working-dir
-	// BFilePanel and the value read-back logic both live there).
-	if (fParent) {
-		browseBtn->SetTarget(fParent);
+	// Close is handled by the parent ChatWindow, where the value read-back
+	// lives.
+	if (fParent)
 		closeBtn->SetTarget(fParent);
-	}
 
 	// Group the controls into labelled BBoxes, mirroring Genio's ConfigWindow
 	// idiom (MakeViewFor wraps each settings group in a BBox with a label).
@@ -108,23 +89,10 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	// per-project is the thing the labels have to make unmistakable.
 	BBox* modelBox = new BBox("modelbox");
 	modelBox->SetLabel("This session");
-	// Role: which member of the project's team this conversation is held
-	// with. The agent's prompt is applied at request time (ChatSession),
-	// so the system prompt below stays the user's own additions.
-	fRoleMenu  = new BPopUpMenu("(none)");
-	fRoleMenu->SetRadioMode(true);
-	fRoleField = new BMenuField("role", "Role:", fRoleMenu);
-	fRoleField->SetToolTip("The team role this conversation is held in. "
-	                       "Its agent definition supplies the persona and, "
-	                       "optionally, the model.\n(none) = a plain "
-	                       "conversation.");
 	BGroupView* modelGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
 	modelGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
 	BLayoutBuilder::Group<>(modelGroup)
-		.Add(fRoleField)
 		.Add(fMaxTokensCtl)
-		.Add(sysLabel)
-		.Add(sysScroll, 1.0f)
 	.End();
 	// The model picker now lives on the window's menu bar, so modelField is
 	// normally null. Kept as an optional parameter rather than removed so
@@ -161,6 +129,39 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	.End();
 	projectBox->AddChild(projectGroup);
 
+	// Mode: what this window IS. First because it decides whether most of
+	// the rest of the application is present at all.
+	BBox* modeBox = new BBox("modebox");
+	modeBox->SetLabel("Mode");
+	fModeMenu = new BPopUpMenu("Team");
+	fModeMenu->SetRadioMode(true);
+	{
+		BMessage* simple = new BMessage();
+		simple->AddBool("team", false);
+		fModeMenu->AddItem(new BMenuItem("Simple", simple));
+		BMessage* team = new BMessage();
+		team->AddBool("team", true);
+		BMenuItem* teamItem = new BMenuItem("Team", team);
+		teamItem->SetMarked(true);
+		fModeMenu->AddItem(teamItem);
+	}
+	fModeField = new BMenuField("mode", "Mode:", fModeMenu);
+	fModeField->SetToolTip("Simple: one conversation with Claude, and "
+	                       "nothing else.\nTeam: the project sidebar, the "
+	                       "team, and the Board, Activity, Reports and "
+	                       "Scheduled Jobs views.");
+	BStringView* modeHint = new BStringView("modehint",
+		"Simple hides the sidebar and every project view. Nothing is "
+		"deleted \xE2\x80\x94 switching back to Team restores it.");
+	modeHint->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DARKEN_2_TINT);
+	BGroupView* modeGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
+	modeGroup->GroupLayout()->SetInsets(B_USE_ITEM_INSETS);
+	BLayoutBuilder::Group<>(modeGroup)
+		.Add(fModeField)
+		.Add(modeHint)
+	.End();
+	modeBox->AddChild(modeGroup);
+
 	BBox* behaviorBox = new BBox("behaviorbox");
 	behaviorBox->SetLabel("Behavior");
 	BGroupView* behaviorGroup = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
@@ -168,18 +169,17 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	BLayoutBuilder::Group<>(behaviorGroup)
 		.Add(notifyLabel)
 		.Add(fNotifyDelay)
-		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
-			.Add(fWorkingDirCtl, 1.0f)
-			.Add(browseBtn, 0.0f)
-		.End()
+		.Add(fWorkingDirView)
 	.End();
 	behaviorBox->AddChild(behaviorGroup);
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.SetInsets(B_USE_WINDOW_SPACING)
-		.Add(modelBox, 1.0f)
+		.Add(modeBox, 0.0f)
+		.Add(modelBox, 0.0f)
 		.Add(projectBox, 0.0f)
 		.Add(behaviorBox, 0.0f)
+		.AddGlue()
 		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
 			.AddGlue()
 			.Add(closeBtn)
@@ -187,11 +187,9 @@ void SettingsDialog::_BuildLayout(const std::string& systemPrompt, int maxTokens
 	.End();
 }
 
-void SettingsDialog::SetValues(const std::string& systemPrompt, int maxTokens,
+void SettingsDialog::SetValues(int maxTokens,
                                int notifyMinSec, const std::string& workingDir)
 {
-	if (fSysPromptView)
-		fSysPromptView->SetText(systemPrompt.c_str());
 	if (fMaxTokensCtl)
 		fMaxTokensCtl->SetText(std::to_string(maxTokens).c_str());
 	if (fNotifyDelay) {
@@ -199,15 +197,31 @@ void SettingsDialog::SetValues(const std::string& systemPrompt, int maxTokens,
 		if (notifyMinSec > 300) notifyMinSec = 300;
 		fNotifyDelay->SetValue(notifyMinSec);
 	}
-	if (fWorkingDirCtl)
-		fWorkingDirCtl->SetText(workingDir.c_str());
+	if (fWorkingDirView) {
+		fWorkingDirView->SetText(("Working directory:  "
+			+ (workingDir.empty() ? std::string("(none)") : workingDir)).c_str());
+	}
 }
 
-std::string SettingsDialog::SystemPrompt() const
+
+void SettingsDialog::SetTeamMode(bool team)
 {
-	if (!fSysPromptView) return {};
-	const char* t = fSysPromptView->Text();
-	return t ? std::string(t) : std::string();
+	if (fModeMenu == nullptr) return;
+	for (int32 i = 0; i < fModeMenu->CountItems(); ++i) {
+		BMenuItem* item = fModeMenu->ItemAt(i);
+		if (item == nullptr || item->Message() == nullptr) continue;
+		item->SetMarked(item->Message()->GetBool("team", false) == team);
+	}
+}
+
+
+bool SettingsDialog::TeamMode() const
+{
+	if (fModeMenu == nullptr) return true;
+	if (BMenuItem* marked = fModeMenu->FindMarked())
+		if (marked->Message() != nullptr)
+			return marked->Message()->GetBool("team", true);
+	return true;
 }
 
 int SettingsDialog::MaxTokens() const
@@ -230,13 +244,6 @@ int SettingsDialog::NotifyMinSeconds() const
 {
 	if (!fNotifyDelay) return 5;
 	return static_cast<int>(fNotifyDelay->Value());
-}
-
-std::string SettingsDialog::WorkingDir() const
-{
-	if (!fWorkingDirCtl) return {};
-	const char* t = fWorkingDirCtl->Text();
-	return t ? std::string(t) : std::string();
 }
 
 namespace {
@@ -288,42 +295,6 @@ std::string SettingsDialog::ProjectDefaultModel() const
 {
 	if (!fProjectModelMenu) return {};
 	const BMenuItem* marked = fProjectModelMenu->FindMarked();
-	if (!marked || !marked->Label()) return {};
-	const std::string label = marked->Label();
-	return label == kNoDefaultLabel ? std::string() : label;
-}
-
-void SettingsDialog::SetRoleChoices(const std::vector<std::string>& names,
-                                    const std::string& current)
-{
-	if (!fRoleMenu) return;
-	fRoleMenu->RemoveItems(0, fRoleMenu->CountItems(), true);
-
-	BMenuItem* none = new BMenuItem(kNoDefaultLabel, nullptr);
-	fRoleMenu->AddItem(none);
-	if (!names.empty()) fRoleMenu->AddSeparatorItem();
-
-	bool found = false;
-	for (const std::string& name : names) {
-		BMenuItem* item = new BMenuItem(name.c_str(), nullptr);
-		if (name == current) { item->SetMarked(true); found = true; }
-		fRoleMenu->AddItem(item);
-	}
-	// A role whose definition has gone is still this session's role until
-	// the user changes it: show it rather than silently reporting none.
-	if (!found && !current.empty()) {
-		BMenuItem* item = new BMenuItem(current.c_str(), nullptr);
-		item->SetMarked(true);
-		fRoleMenu->AddItem(item);
-		found = true;
-	}
-	if (!found) none->SetMarked(true);
-}
-
-std::string SettingsDialog::Role() const
-{
-	if (!fRoleMenu) return {};
-	const BMenuItem* marked = fRoleMenu->FindMarked();
 	if (!marked || !marked->Label()) return {};
 	const std::string label = marked->Label();
 	return label == kNoDefaultLabel ? std::string() : label;

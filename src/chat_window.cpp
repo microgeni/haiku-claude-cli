@@ -28,6 +28,7 @@
 #include <CardLayout.h>
 #include <Clipboard.h>
 #include <CardView.h>
+#include <Screen.h>
 
 #include <algorithm>
 #include <cctype>
@@ -123,25 +124,17 @@ namespace {
 // from the project root when there is no override, and any text naming the
 // project root is stored back as empty. Without that second half, merely
 // opening and closing Settings would turn a following tab into one pinned
-// at today's project path, and it would stay behind the next time the
-// project folder changed — silently, because the field would look right.
+// at today's project path.
 //
-// paths::SameProject compares resolved paths, so the slash in `-w /x/Proj/`
-// does not read as a different directory from Open Project's /x/Proj.
+// The store half of this pair is gone with the editable field: Settings
+// shows the working directory as a label now, so nothing writes a
+// per-session override back and there is nothing to normalise.
 
 std::string
 working_dir_for_display(const std::string& override_dir,
                         const std::string& projectDir)
 {
 	return override_dir.empty() ? projectDir : override_dir;
-}
-
-std::string
-working_dir_to_store(const std::string& fieldText,
-                     const std::string& projectDir)
-{
-	return paths::SameProject(fieldText, projectDir) ? std::string()
-	                                                 : fieldText;
 }
 
 // HiDPI scaling helpers moved to gui_scale.{h,cpp} (shared with the
@@ -228,6 +221,16 @@ static constexpr uint32 kRefreshTabStrip = 'RfTS';
 static const float    kBadgeDiameter = gui::ScalePx(8);
 static const float    kBadgeGap      = gui::ScalePx(4);
 static const rgb_color kAttentionColor = { 255, 176, 0, 255 };
+// The activity dot's green, and its clock. One shared phase for every
+// window's strip: the dots breathing in step reads as one app working,
+// and the phase is cosmetic state nobody ever reads back.
+static const rgb_color kColorBusyDot = { 76, 175, 80, 255 };
+static const int32     kPulseSteps   = 12;
+static int32           sTabPulsePhase = 0;
+// Tick period. Slow enough to be a breath rather than a blink, fast
+// enough that a dot appearing mid-cycle still moves within the second.
+static const bigtime_t kPulseInterval = 120000;   // µs
+static const uint32    kMsgTabPulse   = 'TbPl';
 
 
 class ClaudeTab : public GTabCloseButton {
@@ -247,9 +250,16 @@ public:
 	void SetAttention(bool waiting);
 
 	// Unread board messages from this tab's person. Bolds the label and
-	// draws the count, matching the sidebar row for the same person —
-	// one signal, wherever that person appears.
+	// is counted in the sidebar row for the same person — one signal,
+	// wherever that person appears.
 	void SetUnread(int n);
+
+	// A turn is running in this tab. Shown as the leading dot, breathing
+	// (ClaudeTabView ticks the shared phase); an idle tab shows no dot at
+	// all. This slot used to show a steady dot for unread, which put a
+	// circle on every team tab all day and said nothing about NOW —
+	// activity is what a glance at the strip actually asks about.
+	void SetBusy(bool busy);
 
 	// Mark this as the board's tab: a kanban glyph takes the slot a
 	// person's face would use, so the board is picked out of the strip the
@@ -266,7 +276,7 @@ public:
 	// view, rather than set once when the tab is made: set-once lost the
 	// mark whenever the strip rebuilt a tab, which reordering does.
 	enum ViewKind { kNotAView, kBoardView, kActivityView, kReportsView,
-	                kScheduleView };
+	                kScheduleView, kDocsView };
 	void SetViewGlyph(ViewKind kind);
 
 	BSize MaxSize() override;
@@ -295,6 +305,7 @@ private:
 	rgb_color   fColor;
 	bool        fHasColor = false;
 	bool        fWaiting  = false;
+	bool        fBusy     = false;
 	ViewKind    fViewKind = kNotAView;
 	int         fUnread   = 0;
 	BBitmap*    fPicture  = nullptr;   // owned; null = initials
@@ -427,6 +438,7 @@ ClaudeTab::_DrawViewGlyph(BView* owner, BRect rect, ViewKind kind)
 		case kActivityView: glyph::DrawActivity(owner, rect); break;
 		case kReportsView:  glyph::DrawReports(owner, rect);  break;
 		case kScheduleView: glyph::DrawSchedule(owner, rect); break;
+		case kDocsView:     glyph::DrawDocs(owner, rect);     break;
 		case kNotAView:                                       break;
 	}
 }
@@ -448,11 +460,22 @@ void
 ClaudeTab::SetUnread(int n)
 {
 	if (n == fUnread) return;          // repainted on every turn; stay cheap
-	const bool hadBadge = (fWaiting || fUnread > 0);
 	fUnread = n;
-	// Only re-measure when the badge appeared or vanished; the count
-	// itself does not change the reserved width.
-	if (hadBadge != (fWaiting || fUnread > 0)) InvalidateLayout();
+	// Unread only bolds the label now — the leading dot belongs to
+	// activity (SetBusy) — so no width is reserved or released here.
+	Invalidate();
+}
+
+
+void
+ClaudeTab::SetBusy(bool busy)
+{
+	if (busy == fBusy) return;
+	fBusy = busy;
+	// The dot takes width, so the strip re-measures when it appears or
+	// vanishes; while it breathes, the reserved slot is constant and only
+	// repaints (see DrawContents).
+	InvalidateLayout();
 	Invalidate();
 }
 
@@ -462,7 +485,7 @@ ClaudeTab::_BadgeWidth() const
 {
 	// Reserved for either indicator: they share the leading slot, so the
 	// tab is the same width whichever one is showing.
-	return (fWaiting || fUnread > 0) ? kBadgeDiameter + kBadgeGap : 0.0f;
+	return (fWaiting || fBusy) ? kBadgeDiameter + kBadgeGap : 0.0f;
 }
 
 
@@ -482,19 +505,28 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	// The badge sits at the leading edge, before the face, so it lands in
 	// the same place on every tab and can be scanned down the strip.
 	// Waiting wins the slot when both apply: being stalled on a question
-	// is the more urgent of the two, and the bold label still says there
-	// is something unread.
-	if (!fWaiting && fUnread > 0) {
-		const float d   = kBadgeDiameter;
-		const float top = frame.top + (frame.Height() - d) / 2.0f;
-		const BRect dot(frame.left + kBadgeGap, top,
-		                frame.left + kBadgeGap + d, top + d);
+	// is the more urgent signal, and a stalled turn is not doing anything
+	// worth animating anyway.
+	//
+	// The activity dot BREATHES: its diameter swings with the shared
+	// phase (sTabPulsePhase, ticked by ClaudeTabView while any tab is
+	// busy), centred in a fixed slot so the label never wobbles. An idle
+	// tab draws nothing here.
+	if (!fWaiting && fBusy) {
+		const float phase =
+			static_cast<float>(sTabPulsePhase % kPulseSteps) / kPulseSteps;
+		const float swing = 0.5f * (1.0f + sinf(phase * 2.0f * (float)M_PI));
+		const float d     = kBadgeDiameter * (0.60f + 0.40f * swing);
+		const float top   = frame.top + (frame.Height() - d) / 2.0f;
+		const float left  = frame.left + kBadgeGap
+		                  + (kBadgeDiameter - d) / 2.0f;
+		const BRect dot(left, top, left + d, top + d);
 		owner->PushState();
 		owner->SetDrawingMode(B_OP_ALPHA);
-		owner->SetHighColor(kColorUserLabel);
+		owner->SetHighColor(kColorBusyDot);
 		owner->FillEllipse(dot);
 		owner->PopState();
-		frame.left = dot.right + kBadgeGap;
+		frame.left += kBadgeGap + kBadgeDiameter;
 	}
 	if (fWaiting) {
 		const float d   = kBadgeDiameter;
@@ -549,71 +581,6 @@ ClaudeTab::DrawContents(BView* owner, BRect frame, const BRect& updateRect,
 	GTabCloseButton::DrawContents(owner, rest, updateRect, isFront);
 	if (fUnread > 0) owner->SetFont(&previous);
 }
-
-
-// ---------------------------------------------------------------------------
-// MoveToWindowMenu — File ▸ Move Tab to Window
-// ---------------------------------------------------------------------------
-// Populated when the menu is about to open rather than when it is built:
-// the list is "every other window open right now", and windows come and
-// go without telling this one. AddDynamicItem is the BeAPI hook for
-// exactly that, and avoids a stale menu offering a window that has since
-// closed — which would post a tab into a freed looper.
-
-class MoveToWindowMenu : public BMenu {
-public:
-	MoveToWindowMenu(const char* name, BHandler* target)
-		:
-		BMenu(name),
-		fTarget(target)
-	{
-	}
-
-	bool AddDynamicItem(add_state state) override
-	{
-		if (state != B_INITIAL_ADD) return false;
-
-		while (BMenuItem* item = RemoveItem((int32)0))
-			delete item;
-
-		// "New Window" is always available; the rest are the other open
-		// windows, named by their project.
-		BMenuItem* fresh = new BMenuItem("New Window",
-		    new BMessage(gui::MSG_MOVE_TAB_TO));
-		fresh->SetTarget(fTarget);
-		AddItem(fresh);
-
-		bool anyOther = false;
-		if (be_app != nullptr && be_app->Lock()) {
-			for (int32 i = 0; i < be_app->CountWindows(); ++i) {
-				ChatWindow* win =
-					dynamic_cast<ChatWindow*>(be_app->WindowAt(i));
-				if (win == nullptr || win == fTarget->Looper()) continue;
-
-				// Reading another window's project name needs that
-				// window's lock; time out rather than block, for the
-				// same reason SaveAllWindowPrefs does. A window too busy
-				// to answer is simply left off the list this time.
-				std::string label;
-				if (win->LockWithTimeout(50000) != B_OK) continue;
-				label = win->ProjectLabel();
-				win->Unlock();
-				BMessage* msg = new BMessage(gui::MSG_MOVE_TAB_TO);
-				msg->AddPointer("window", win);
-				BMenuItem* item = new BMenuItem(label.c_str(), msg);
-				item->SetTarget(fTarget);
-				if (!anyOther) AddSeparatorItem();
-				AddItem(item);
-				anyOther = true;
-			}
-			be_app->Unlock();
-		}
-		return false;
-	}
-
-private:
-	BHandler* fTarget;
-};
 
 
 // ---------------------------------------------------------------------------
@@ -1017,72 +984,6 @@ ClaudeTabView::CountTabs() const
 }
 
 
-// Detach a tab without destroying it — the amputation half of a move.
-//
-// Mirrors GTabView::MoveTabs (gtab/GTabView.cpp) with the re-add omitted:
-// the view comes out of the card layout, the GTab out of the strip, and
-// the tab object is deleted while its CONTENT view survives and is handed
-// back. DestroyTabAndView cannot be reused because it deletes the content
-// view, which is exactly what must live on here.
-ChatTabView*
-ClaudeTabView::DetachTab(int32 index)
-{
-	if (Container() == nullptr || CardView() == nullptr) return nullptr;
-	if (index < 0 || index >= Container()->CountTabs()) return nullptr;
-
-	GTab* const tab = Container()->TabAt(index);
-	if (tab == nullptr) return nullptr;
-
-	BLayoutItem* const layout = CardView()->CardLayout()->ItemAt(index);
-	if (layout == nullptr) return nullptr;
-
-	ChatTabView* const view = dynamic_cast<ChatTabView*>(layout->View());
-	if (view == nullptr) return nullptr;
-
-	// Order matters and matches MoveTabs: the view leaves the hierarchy
-	// before its layout item and its tab do.
-	view->RemoveSelf();
-	layout->RemoveSelf();
-
-	GTab* const removed = Container()->RemoveTab(tab);
-	// Drop the bookkeeping entry before OnTabRemoved runs: that hook joins
-	// the tab's worker and quits the window when the last tab goes, and
-	// neither should happen to a tab that is merely moving.
-	fTabViews.erase(tab);
-	delete removed;
-
-	// The card view has lost its visible item, so promote whatever the
-	// strip now considers selected — otherwise the source window is left
-	// showing nothing at all. DestroyTabAndView does the same.
-	SelectTab(Container()->SelectedTab());
-
-	// The strip and the window chrome now describe one fewer tab.
-	_UpdateTabBarVisibility();
-	if (Window() != nullptr) Window()->PostMessage(gui::MSG_TAB_STATE);
-
-	return view;
-}
-
-
-// The grafting half. The view arrives parentless from another window;
-// adding it re-runs ChatTabView::AttachedToWindow, which re-points the
-// session's messenger at this window — that is what makes the moved
-// conversation stream into its new home.
-void
-ClaudeTabView::AdoptTab(ChatTabView* view)
-{
-	if (view == nullptr) return;
-
-	GTab* const tab = AddTab(view->TabLabel().c_str(), view);
-	if (tab != nullptr) {
-		fTabViews[tab] = view;
-		SelectTab(tab);
-		EnsureSelectedIsDisplayed();
-	}
-	RefreshTabLabels();
-}
-
-
 void
 ClaudeTabView::SetUnreadByPerson(const std::map<std::string, int>& unread)
 {
@@ -1127,6 +1028,10 @@ ClaudeTabView::RefreshTabLabels(){
 						dynamic_cast<schedule_ui::ScheduleView*>(content)) {
 					kind  = ClaudeTab::kScheduleView;
 					label = s->TabLabel();
+				} else if (docs_ui::DocsView* d =
+						dynamic_cast<docs_ui::DocsView*>(content)) {
+					kind  = ClaudeTab::kDocsView;
+					label = d->TabLabel();
 				}
 				ct->SetViewGlyph(kind);
 				if (!label.empty()
@@ -1174,6 +1079,35 @@ ClaudeTabView::RefreshTabLabels(){
 			ct->SetAvatar(s->Person(), s->SessionPath(),
 			              hasColor ? &color : nullptr);
 		}
+	}
+	UpdateBusyTabs();
+}
+
+
+// Mark each conversation tab busy or idle, and keep the breathing tick
+// alive exactly as long as something breathes. State is re-derived from
+// the sessions on every call — including every tick — so the dot cannot
+// outlive its turn: the worst case is one beat of lag, not a dot stuck
+// on an idle tab.
+void
+ClaudeTabView::UpdateBusyTabs()
+{
+	bool anyBusy = false;
+	for (const auto& [tab, view] : fTabViews) {
+		ClaudeTab* const ct = dynamic_cast<ClaudeTab*>(tab);
+		if (ct == nullptr) continue;
+		const bool busy = view != nullptr && view->Session() != nullptr
+		                  && view->Session()->IsBusy();
+		ct->SetBusy(busy);
+		anyBusy = anyBusy || busy;
+	}
+
+	if (anyBusy && fPulseRunner == nullptr && Window() != nullptr) {
+		BMessage tick(kMsgTabPulse);
+		fPulseRunner = std::make_unique<BMessageRunner>(
+			BMessenger(this), &tick, kPulseInterval);
+	} else if (!anyBusy && fPulseRunner != nullptr) {
+		fPulseRunner.reset();
 	}
 }
 
@@ -1231,6 +1165,14 @@ ClaudeTabView::_UpdateTabBarVisibility()
 void
 ClaudeTabView::MessageReceived(BMessage* msg)
 {
+	if (msg->what == kMsgTabPulse) {
+		++sTabPulsePhase;
+		// Repaint the strip, not the tabs' layout: the dot breathes
+		// inside a fixed slot, so nothing moves.
+		if (Container() != nullptr) Container()->Invalidate();
+		UpdateBusyTabs();
+		return;
+	}
 	if (msg->what == kRefreshTabStrip) {
 		// Labels and glyphs first: a tab added or moved needs its mark
 		// back regardless of whether the strip's visibility changed.
@@ -1396,6 +1338,23 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 			session->SetWorkingDir(std::string());
 	}
 
+	// The mode, last: everything it rewrites exists (menus, split,
+	// restored tabs) and every source of the project directory has had
+	// its say — the prefs record above, or the launch path just adopted.
+	// The PROJECT decides: no team on disk means Simple, whatever the
+	// prefs claim, because Team mode is the team and there is nothing to
+	// show. A saved choice (Settings, stashed by _LoadGuiPrefs) is
+	// honoured only where it means something — a project that has one.
+	// In Team mode the sidebar is visible at start, always (user
+	// decision 2026-10-08): _BuildLayout builds it expanded and nothing
+	// on the start path collapses it any more.
+	{
+		const bool hasTeam = _ProjectHasTeam();
+		_SetTeamMode(hasTeam && (!fTeamModeChosen || fSavedTeamMode));
+		// From here on the mode may follow the project as it changes.
+		fModeSyncArmed = true;
+	}
+
 	// Seed the token bar's cost estimate from the (possibly restored)
 	// model now that both the bar and final model are known.
 	if (_Tab() != nullptr)
@@ -1447,7 +1406,8 @@ ChatWindow::~ChatWindow()
 }
 
 // ---------------------------------------------------------------------------
-// _BuildMenuBar — native BMenuBar with File, Edit, and Help menus.
+// _BuildMenuBar — native BMenuBar with File, Edit, View, Tools, Model,
+// Windows and Help menus.
 // ---------------------------------------------------------------------------
 
 void ChatWindow::_BuildMenuBar()
@@ -1479,12 +1439,14 @@ void ChatWindow::_BuildMenuBar()
 	fileMenu->AddItem(new BMenuItem(fRecentMenu));
 	_RefreshRecentMenu();
 
-	// Move the front conversation to another project's window. §7.4 rules
-	// out the Chrome-style drag-out gesture — BeAPI never tells an app
-	// that a drag ended on nothing — so the explicit command is the one
-	// that actually works.
-	fileMenu->AddItem(new BMenuItem(
-		new MoveToWindowMenu("Move Tab to Window", this)));
+	// NOTE: there is deliberately no "move this conversation to another
+	// window" command. A window IS a project (§12.1), so moving a tab
+	// across windows means re-filing a conversation under a different
+	// project — which this app does not do (user directive). Tabs are
+	// reordered within their window and nothing leaves it. The machinery
+	// that did it (DetachTab/AdoptTab, MSG_MOVE_TAB_TO, MSG_ADOPT_TAB)
+	// was removed rather than hidden: a cross-looper view handoff that
+	// nothing calls is a rot trap, not a feature in waiting.
 	// Cmd-W closes the TAB, not the window. Declaring the shortcut on this
 	// item replaces BWindow's built-in Cmd-W, which posts B_QUIT_REQUESTED
 	// to the window and would take every other tab with it. Closing the
@@ -1561,35 +1523,42 @@ void ChatWindow::_BuildMenuBar()
 	// The docked project tree (conversations now, files later). Marked
 	// while shown; _ToggleSessionList keeps the mark and the split in step.
 	// The board is a tab: a kanban wants width, and the sidebar is the
-	// wrong shape for four columns, but a tab has the whole window. It can
-	// still be opened as a window, which is the only way to watch cards
-	// move while a turn runs in the conversation the board would cover.
-	viewMenu->AddItem(new BMenuItem("Board",
+	// wrong shape for four columns, but a tab has the whole window. The
+	// same views open as windows from the Windows menu.
+	// The project views. Captured so Simple mode can take them out of the
+	// menu entirely rather than grey them out: in Simple mode they do not
+	// exist, and a disabled row that never enables is just clutter. The
+	// menu and index are recorded with each so Team mode restores the
+	// original order in the menu the item actually belongs to.
+	auto teamView = [&](BMenu* menu, BMenuItem* item) {
+		menu->AddItem(item);
+		fTeamViewItems.push_back({ item, menu, menu->CountItems() - 1 });
+		return item;
+	};
+	teamView(viewMenu, new BMenuItem("Board",
 		new BMessage(gui::MSG_SHOW_BOARD), 'B', B_SHIFT_KEY));
-	viewMenu->AddItem(new BMenuItem("Board in New Window" B_UTF8_ELLIPSIS,
-		new BMessage(gui::MSG_SHOW_BOARD_WIN)));
 	// The feed reads the board, so it sits next to it: what the team has
 	// handed to each other, oldest first.
-	viewMenu->AddItem(new BMenuItem("Activity",
+	teamView(viewMenu, new BMenuItem("Activity",
 		new BMessage(gui::MSG_SHOW_ACTIVITY), 'A', B_SHIFT_KEY));
-	viewMenu->AddItem(new BMenuItem("Activity in New Window" B_UTF8_ELLIPSIS,
-		new BMessage(gui::MSG_SHOW_ACTIVITY_WIN)));
 	// Reports last of the three: the board is what is being worked on,
 	// the feed is what just happened, and this is the written account
 	// read afterwards.
-	viewMenu->AddItem(new BMenuItem("Reports",
+	teamView(viewMenu, new BMenuItem("Reports",
 		new BMessage(gui::MSG_SHOW_REPORTS), 'R', B_SHIFT_KEY));
-	viewMenu->AddItem(new BMenuItem("Reports in New Window" B_UTF8_ELLIPSIS,
-		new BMessage(gui::MSG_SHOW_REPORTS_WIN)));
 
 	// The schedule, after the three that look backwards: this is the only
 	// view whose contents look forwards — what the project will do next,
 	// on its own.
-	viewMenu->AddItem(new BMenuItem("Scheduled Jobs",
+	teamView(viewMenu, new BMenuItem("Scheduled Jobs",
 		new BMessage(gui::MSG_SHOW_SCHEDULE), 'J', B_SHIFT_KEY));
-	viewMenu->AddItem(new BMenuItem(
-		"Scheduled Jobs in New Window" B_UTF8_ELLIPSIS,
-		new BMessage(gui::MSG_SHOW_SCHEDULE_WIN)));
+
+	// Docs, after the team views and deliberately NOT one of them: the
+	// project's documentation (README, ROADMAP, docs/) exists whenever
+	// the project does, so this row survives Simple mode where the four
+	// above do not.
+	viewMenu->AddItem(new BMenuItem("Docs",
+		new BMessage(gui::MSG_SHOW_DOCS), 'D', B_SHIFT_KEY));
 
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
@@ -1599,6 +1568,21 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_TOGGLE_INPUT), 'I');
 	fInputItem->SetMarked(true);   // input bar is shown by default
 	viewMenu->AddItem(fInputItem);
+	viewMenu->AddSeparatorItem();
+	// Fullscreen, Terminal's gesture and Terminal's shortcut (Cmd-Enter):
+	// the window covers the screen with no border and no menu bar, and the
+	// same key brings it back. Not a team view — a Simple window gets it
+	// too.
+	//
+	// The shortcut is declared on the ITEM and nowhere else. BMenuItem
+	// registers it in the window's shortcut table when the menu is
+	// installed, so it keeps working while the menu bar is hidden — which
+	// is what stops fullscreen being a room with no door. A second
+	// AddShortcut for the same key would replace that registration, so
+	// there deliberately isn't one.
+	fFullScreenItem = new BMenuItem("Fullscreen",
+		new BMessage(gui::MSG_FULLSCREEN), B_ENTER);
+	viewMenu->AddItem(fFullScreenItem);
 	fMenuBar->AddItem(viewMenu);
 
 	// ── Tools ───────────────────────────────────────────────────────────────
@@ -1664,6 +1648,34 @@ void ChatWindow::_BuildMenuBar()
 	fModelMenu = new BMenu("Model");
 	fMenuBar->AddItem(fModelMenu);
 
+	// ── Windows ─────────────────────────────────────────────────────────────
+	// Every project view can be a tab (View menu) or a window of its own,
+	// and the windowed forms are gathered here: a window is the only way to
+	// watch cards move while a turn runs in the conversation a tab would
+	// cover. Same names as in View, because they are the same views — the
+	// menu they are under says which form you get, so "in New Window" on
+	// every row would only repeat the title.
+	//
+	// The menu STAYS in Simple mode: Docs is not a team view, so the menu
+	// is no longer all-team and _SetTeamMode only removes the four team
+	// rows, leaving Docs alone on it. (It used to leave the bar entirely,
+	// when every row it had was a team view.)
+	//
+	// Next to last, before Help, where a window menu sits in every other
+	// app that has one.
+	BMenu* windowsMenu = new BMenu("Windows");
+	teamView(windowsMenu, new BMenuItem("Board",
+		new BMessage(gui::MSG_SHOW_BOARD_WIN)));
+	teamView(windowsMenu, new BMenuItem("Activity",
+		new BMessage(gui::MSG_SHOW_ACTIVITY_WIN)));
+	teamView(windowsMenu, new BMenuItem("Reports",
+		new BMessage(gui::MSG_SHOW_REPORTS_WIN)));
+	teamView(windowsMenu, new BMenuItem("Scheduled Jobs",
+		new BMessage(gui::MSG_SHOW_SCHEDULE_WIN)));
+	windowsMenu->AddItem(new BMenuItem("Docs",
+		new BMessage(gui::MSG_SHOW_DOCS_WIN)));
+	fMenuBar->AddItem(windowsMenu);
+
 	// ── Help ────────────────────────────────────────────────────────────────
 	BMenu* helpMenu = new BMenu("Help");
 	helpMenu->AddItem(new BMenuItem("Documentation",
@@ -1683,6 +1695,53 @@ void ChatWindow::_BuildMenuBar()
 	// the full height (including under the menu bar), which on resize
 	// pushes the bottom input bar off-screen.
 }
+
+// ---------------------------------------------------------------------------
+// Fullscreen
+// ---------------------------------------------------------------------------
+
+// View ▸ Fullscreen (Cmd-Enter). Terminal's gesture, and Terminal's
+// implementation: remember the frame, drop the border, hide the menu bar
+// and take the whole screen; the same key restores all three.
+//
+// The menu bar is HIDDEN rather than removed so its items keep their
+// shortcuts — BMenuItem registers those with the window when the menu is
+// installed, and hiding a view does not uninstall it. Removing the bar
+// would silently take Cmd-Enter (and Cmd-Q, and the rest) with it.
+//
+// The frame is restored before the look so the window is never briefly a
+// bordered window the size of the screen, which a tiling-unaware
+// Deskbar replicant can latch onto.
+void ChatWindow::_ToggleFullScreen()
+{
+	BScreen screen(this);
+	if (!screen.IsValid()) return;
+
+	if (!fFullScreen) {
+		fRestoreFrame = Frame();
+		if (fMenuBar != nullptr && !fMenuBar->IsHidden())
+			fMenuBar->Hide();
+		SetLook(B_NO_BORDER_WINDOW_LOOK);
+		// B_NOT_MOVABLE as well as B_NOT_RESIZABLE: with no border there
+		// is nothing to drag, but Cmd-dragging the body would still move
+		// the window off the screen it is supposed to be filling.
+		SetFlags(Flags() | B_NOT_RESIZABLE | B_NOT_MOVABLE);
+		MoveTo(screen.Frame().LeftTop());
+		ResizeTo(screen.Frame().Width(), screen.Frame().Height());
+		fFullScreen = true;
+	} else {
+		SetFlags(Flags() & ~(B_NOT_RESIZABLE | B_NOT_MOVABLE));
+		if (fMenuBar != nullptr && fMenuBar->IsHidden())
+			fMenuBar->Show();
+		MoveTo(fRestoreFrame.LeftTop());
+		ResizeTo(fRestoreFrame.Width(), fRestoreFrame.Height());
+		SetLook(B_DOCUMENT_WINDOW_LOOK);
+		fFullScreen = false;
+	}
+
+	if (fFullScreenItem != nullptr) fFullScreenItem->SetMarked(fFullScreen);
+}
+
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -1718,7 +1777,7 @@ void ChatWindow::_BuildLayout(std::unique_ptr<ChatSession> session)
 	// The dialog holds the per-session settings only. The model picker used
 	// to be reparented in here, which buried it two clicks deep and meant
 	// re-marking it cost a cross-looper Lock(); it now lives on the menu bar.
-	fSettings = new SettingsDialog(this, _Session()->SystemPrompt(),
+	fSettings = new SettingsDialog(this,
 	                               _Session()->MaxTokens(),
 	                               _Session()->NotifyMinSeconds(),
 	                               working_dir_for_display(
@@ -2003,25 +2062,40 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			ChatSession* const session = _Session();
 			if (fSettings->IsOpen()) {
 				// Dialog is open — closing it: read back edited values.
+				// The system prompt, the working directory and the role
+				// are deliberately NOT read back: they are no longer in
+				// the dialog, and writing them from absent widgets would
+				// blank them. See settings_dialog.h for why each went.
 				if (session != nullptr) {
-					session->SetSystemPrompt(fSettings->SystemPrompt());
 					session->SetMaxTokens(fSettings->MaxTokens());
 					session->SetNotificationsEnabled(
 						fSettings->NotificationsEnabled());
 					session->SetNotifyMinSeconds(fSettings->NotifyMinSeconds());
-					session->SetWorkingDir(
-						working_dir_to_store(fSettings->WorkingDir(),
-						                     fProjectDir));
+				}
 
-					// Role change re-files the conversation in the tree; the
-					// attribute follows on the next auto-save.
-					const std::string role = fSettings->Role();
-					const bool roleChanged = role != session->Role();
-					session->SetRole(role);
-					if (roleChanged) {
-						// The team file holds the role the roster shows.
-						team::SetRole(fProjectDir, session->SessionPath(), role);
+				// The mode is the window's, not the session's, and changing
+				// it rebuilds most of the chrome — so it is applied last
+				// and only when it actually changed.
+				//
+				// Switching a team-less project INTO Team mode creates the
+				// team: Team mode is the team, and granting it to a project
+				// with nobody on it is what used to produce a sidebar and
+				// four empty views. If creation fails the mode does not
+				// change — _CreateTeamFromTemplate has already said why,
+				// and a second alert here would only repeat it.
+				if (fSettings->TeamMode() != fTeamMode) {
+					const bool wantTeam = fSettings->TeamMode();
+					bool allowed = true;
+					if (wantTeam && !_ProjectHasTeam())
+						allowed = _CreateTeamFromTemplate();
+					if (allowed) {
+						// An explicit answer, so it outlives a project
+						// whose team file comes and goes.
+						fTeamModeChosen = true;
+						_SetTeamMode(wantTeam);
 						_RefreshSessionList();
+					} else {
+						fSettings->SetTeamMode(fTeamMode);
 					}
 				}
 
@@ -2038,20 +2112,12 @@ void ChatWindow::MessageReceived(BMessage* msg)
 				// per-tab SetValues sync, so populate it here. The id list
 				// comes from the Model menu so the two can't disagree.
 				fSettings->SetProject(fProjectDir, fProjectDefaultModel, _ModelIds());
-				fSettings->SetRoleChoices(_RoleNames(),
-					session != nullptr ? session->Role() : std::string());
+				fSettings->SetTeamMode(fTeamMode);
 			}
 			fSettings->Toggle();
 			fSettings->Unlock();
 		}
 		break;
-
-	case gui::MSG_MOVE_TAB_TO: {
-		void* target = nullptr;
-		msg->FindPointer("window", &target);
-		_MoveFrontTabTo(static_cast<ChatWindow*>(target));
-		break;
-	}
 
 	case gui::MSG_NEW_BUILD: {
 		// A newer executable is on disk (build_watch.h). Quiet and
@@ -2066,30 +2132,6 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			_Tab()->AppendNotice("\xF0\x9F\x94\x84 A new build of Claude is "
 				"on disk \xE2\x80\x94 File \xE2\x96\xB8 Restart to Use New "
 				"Build picks it up, keeping your tabs.\n");   // 🔄 — ▸
-		break;
-	}
-
-	case gui::MSG_ADOPT_TAB: {
-		void* p = nullptr;
-		if (msg->FindPointer("view", &p) != B_OK || p == nullptr) break;
-		ChatTabView* const view = static_cast<ChatTabView*>(p);
-		if (fTabView == nullptr) break;
-
-		fTabView->AdoptTab(view);
-
-		// The conversation now belongs to this project. Re-pointing the
-		// working directory is what makes the move mean something: the
-		// next save re-files it under this project (§12.5), and the roles
-		// it can reach become this window's team.
-		if (ChatSession* session = view->Session()) {
-			session->SetProjectDir(fProjectDir);
-			session->SetWorkingDir(fProjectDir);
-			session->SetAgents(_Agents());
-			session->Save();
-		}
-		_SyncChromeToSession();
-		_RefreshSessionList();
-		Activate(true);
 		break;
 	}
 
@@ -2172,29 +2214,14 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			break;
 		}
 		_SetProjectDir(path.Path());
+		// A different project means a different team — or none — so the
+		// mode is re-derived before the record is written. Pointing a
+		// team-less directory at a window left in Team mode is exactly
+		// the case that used to show four empty views.
+		fTeamModeChosen = false;
+		_SyncModeToProject();
+		_RefreshSessionList();
 		_SaveGuiPrefs();
-		break;
-	}
-
-	case gui::MSG_BROWSE_WORKDIR: {
-		// Open a directory-picker panel. The reply goes to this window
-		// as B_REFS_RECEIVED so we can extract the chosen path and push
-		// it back into the working-dir field.
-		//
-		// The panel is created once and reused. BFilePanel does not
-		// delete itself on dismissal (hideWhenDone defaults to true, so
-		// it merely hides), and it owns a BWindow — a fresh instance per
-		// click leaked 3 semaphores each time.
-		if (!fBrowsePanel) {
-			BMessenger target(this);
-			fBrowsePanel = new BFilePanel(B_OPEN_PANEL,
-			                              &target,
-			                              nullptr,
-			                              B_DIRECTORY_NODE,
-			                              false); // single selection
-			fBrowsePanel->SetButtonLabel(B_DEFAULT_BUTTON, "Select");
-		}
-		fBrowsePanel->Show();
 		break;
 	}
 
@@ -2202,16 +2229,19 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		if (_Tab() != nullptr) _Tab()->ToggleFindBar();
 		break;
 
+	// Zoom goes to whatever is actually IN FRONT. _Tab() answers null for
+	// every non-conversation tab, so Cmd-+ over an open report or
+	// document used to do nothing at all.
 	case gui::MSG_ZOOM_IN:
-		if (_Tab() != nullptr) _Tab()->Zoom(+1);
+		_ZoomFront(+1);
 		break;
 
 	case gui::MSG_ZOOM_OUT:
-		if (_Tab() != nullptr) _Tab()->Zoom(-1);
+		_ZoomFront(-1);
 		break;
 
 	case gui::MSG_ZOOM_RESET:
-		if (_Tab() != nullptr) _Tab()->Zoom(0);
+		_ZoomFront(0);
 		break;
 
 	case gui::MSG_TOGGLE_SESSIONS:
@@ -2224,6 +2254,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 			_Tab()->ToggleInput();
 			if (fInputItem) fInputItem->SetMarked(_Tab()->InputVisible());
 		}
+		break;
+
+	case gui::MSG_FULLSCREEN:
+		_ToggleFullScreen();
 		break;
 
 	case gui::MSG_SESSION_SELECT:
@@ -2422,6 +2456,18 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ShowActivityInWindow();
 		break;
 
+	case gui::MSG_ACTIVITY_CLEAR_OLD:
+		_ClearOldActivity();
+		break;
+
+	case gui::MSG_SHOW_DOCS:
+		_ToggleDocs();
+		break;
+
+	case gui::MSG_SHOW_DOCS_WIN:
+		_ShowDocsInWindow();
+		break;
+
 	case gui::MSG_SHOW_REPORTS:
 		_ToggleReports();
 		break;
@@ -2467,8 +2513,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		const char* person = nullptr;
 		const char* prompt = nullptr;
 		int32 every = 0;
+		int32 atMin = -1;
 		int32 quietFrom = -1, quietTo = -1;
 		if (fProjectDir.empty()) break;
+		msg->FindInt32("at",        &atMin);
 		msg->FindInt32("quietfrom", &quietFrom);
 		msg->FindInt32("quietto",   &quietTo);
 		if (msg->FindString("title",  &title)  != B_OK || title  == nullptr
@@ -2477,7 +2525,7 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		    || msg->FindInt32("every", &every) != B_OK || every <= 0)
 			break;
 		schedule::Create(fProjectDir, title, prompt, person,
-		                 std::string(), every, quietFrom, quietTo);
+		                 std::string(), every, quietFrom, quietTo, atMin);
 		_FeedSchedule();
 		break;
 	}
@@ -2597,31 +2645,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 
 	case B_SIMPLE_DATA:
 	case B_REFS_RECEIVED: {
-		// If the message carries a directory ref from the working-dir
-		// BFilePanel, push it into the settings dialog; otherwise treat it
-		// as a file-drop and forward to _RefsReceived.
-		bool handledByPanel = false;
-		if (fSettings) {
-			entry_ref ref;
-			if (msg->FindRef("refs", &ref) == B_OK) {
-				BEntry entry(&ref);
-				if (entry.IsDirectory()) {
-					BPath path(&ref);
-					// fSettings is a separate looper — lock before touching
-					// its views from the main window thread.
-					if (path.InitCheck() == B_OK && fSettings->Lock()) {
-						fSettings->SetValues(fSettings->SystemPrompt(),
-						                     fSettings->MaxTokens(),
-						                     fSettings->NotifyMinSeconds(),
-						                     path.Path());
-						fSettings->Unlock();
-						handledByPanel = true;
-					}
-				}
-			}
-		}
-		if (!handledByPanel)
-			_RefsReceived(msg);
+		// The working directory is no longer editable, so a dropped
+		// directory has no special meaning here any more: everything
+		// dropped on the window is a file drop.
+		_RefsReceived(msg);
 		break;
 	}
 
@@ -2966,6 +2993,11 @@ bool ChatWindow::QuitRequested()
 		fScheduleWindow->Quit();
 	fScheduleWindow = nullptr;
 
+	// And the docs window — the same hide-on-close lifecycle.
+	if (fDocsWindow && fDocsWindow->Lock())
+		fDocsWindow->Quit();
+	fDocsWindow = nullptr;
+
 	// Stop the timer before the tabs go: a tick delivered during teardown
 	// would walk sessions that are being destroyed.
 	fScheduleRunner.reset();
@@ -3286,6 +3318,7 @@ void ChatWindow::_SyncChromeToSession()
 	// tab the project directory without the window having to remember to.
 	session->SetProjectDir(fProjectDir);
 	session->SetAgents(_Agents());
+	session->SetTeamMode(fTeamMode);
 
 	// The input pane follows the front tab's role: a person you delegate to
 	// rather than type at gets no prompt box. Applied here so it survives
@@ -3325,11 +3358,11 @@ void ChatWindow::_SyncChromeToSession()
 	// fSettings is a separate BWindow (its own looper); lock it before
 	// touching its views from this thread.
 	if (fSettings && fSettings->Lock()) {
-		fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
+		fSettings->SetValues(session->MaxTokens(),
 		                     session->NotifyMinSeconds(),
 		                     working_dir_for_display(session->WorkingDir(),
 		                                             fProjectDir));
-		fSettings->SetRoleChoices(_RoleNames(), session->Role());
+		fSettings->SetTeamMode(fTeamMode);
 		fSettings->Unlock();
 	}
 
@@ -3460,6 +3493,7 @@ void ChatWindow::_NewTab()
 	}
 	session->SetProjectDir(fProjectDir);
 	session->SetAgents(_Agents());
+	session->SetTeamMode(fTeamMode);
 
 	ChatTabView* tab = new ChatTabView(fStyler);
 	tab->AdoptSession(std::move(session));
@@ -3537,6 +3571,7 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 	// keeps its directory.
 	auto follow = [&](ChatSession* session) {
 		session->SetProjectDir(fProjectDir);
+		session->SetTeamMode(fTeamMode);
 		if (!previous.empty() && session->WorkingDir() == previous)
 			session->SetWorkingDir(std::string());
 		session->SetAgents(_Agents());
@@ -3559,7 +3594,7 @@ void ChatWindow::_SetProjectDir(const std::string& dir)
 	// just left. The project section is re-read for the same reason.
 	if (fSettings != nullptr && fSettings->Lock()) {
 		if (ChatSession* session = _Session()) {
-			fSettings->SetValues(session->SystemPrompt(), session->MaxTokens(),
+			fSettings->SetValues(session->MaxTokens(),
 			                     session->NotifyMinSeconds(),
 			                     working_dir_for_display(session->WorkingDir(),
 			                                             fProjectDir));

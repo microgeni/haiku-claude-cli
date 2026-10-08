@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cctype>
 #include <dirent.h>
+#include <fstream>
 #include <algorithm>
 #include <set>
 #include <thread>
@@ -52,6 +53,168 @@
 // View ▸ Project Sidebar (Cmd-B). Collapses split item 0 rather than hiding
 // the view, so the layout stays consistent; the splitter is zeroed while
 // collapsed so nothing is left behind on the left edge.
+// The mode a window starts in when its prefs are silent: Team when the
+// project has people, Simple when it does not.
+//
+// Data-driven rather than a fixed default so neither kind of user is
+// surprised — an existing project with a team keeps working exactly as
+// before, and a bare directory opens as a plain chat instead of showing
+// a sidebar and four views it has no use for.
+bool ChatWindow::_DefaultTeamMode() const
+{
+	return _ProjectHasTeam();
+}
+
+
+// Whether this project has a team at all.
+//
+// <project>/.claude/team is the ONLY authority (team.h), and that makes
+// it the authority for the mode too: Team mode is the sidebar, the
+// people and the four project views, none of which has anything to show
+// without it.
+bool ChatWindow::_ProjectHasTeam() const
+{
+	return !team::Load(fProjectDir).empty();
+}
+
+
+// Bring the mode back in line with the project.
+//
+// The preferences file used to win outright, which meant a window could
+// open in Team mode — sidebar, Board, Activity, Reports, Scheduled Jobs
+// — for a project with nobody on it: every view empty, every person menu
+// blank, and no way to tell whether that was a bug or the truth. The
+// project decides now:
+//
+//   no team   → Simple, always. There is nothing for Team mode to show,
+//               so this is not a default but the only honest answer, and
+//               a saved preference cannot overrule it.
+//   a team    → Team, unless the user has deliberately chosen Simple for
+//               this window. Working simply in a project that HAS a team
+//               is a reasonable thing to want; claiming a team that does
+//               not exist is not.
+//
+// Called whenever either side may have moved: after preferences are
+// applied, when the project directory changes, and on every tree refresh
+// — which is also what the team file's node monitor triggers, so a team
+// appearing or being deleted outside the app is picked up live.
+void ChatWindow::_SyncModeToProject()
+{
+	if (!fModeSyncArmed) return;
+
+	const bool hasTeam = _ProjectHasTeam();
+	if (!hasTeam) {
+		// Forced. The explicit-choice flag is cleared with it: a Team
+		// choice made for a project that no longer has a team is not a
+		// preference to honour later, it is a stale answer to a question
+		// that changed.
+		if (fTeamMode) {
+			fTeamModeChosen = false;
+			_SetTeamMode(false);
+		}
+		return;
+	}
+	if (!fTeamMode && !fTeamModeChosen)
+		_SetTeamMode(true);
+}
+
+
+// Apply the mode to this window.
+//
+// Simple mode takes the project views OUT of the View and Windows menus
+// rather than disabling them: in Simple mode they do not exist, and a row
+// that is permanently greyed out is just clutter. The Windows menu, whose
+// every row is a view, leaves the bar entirely. Nothing on disk is touched —
+// the team file, the board and the schedules all stay — so switching back
+// to Team restores everything.
+void ChatWindow::_SetTeamMode(bool team)
+{
+	fTeamMode = team;
+
+	// The team-only entries, in whichever menu each was built in.
+	if (!team) {
+		for (const auto& entry : fTeamViewItems) {
+			if (entry.menu != nullptr && entry.menu->IndexOf(entry.item) >= 0)
+				entry.menu->RemoveItem(entry.item);
+		}
+	} else {
+		// Ascending, so each lands at the index it was built at.
+		for (const auto& entry : fTeamViewItems) {
+			if (entry.menu != nullptr && entry.menu->IndexOf(entry.item) < 0)
+				entry.menu->AddItem(entry.item, entry.index);
+		}
+	}
+
+	// The Windows menu itself stays on the bar in both modes: it holds
+	// Docs, which is not a team view, so removing the four team rows
+	// above leaves a one-row menu rather than an empty title.
+
+	// The project sidebar. Collapsed and unavailable in Simple mode: the
+	// tree is the team, the views and the benches, none of which Simple
+	// has.
+	if (fSplit != nullptr) {
+		const bool collapsed = fSplit->IsItemCollapsed(0);
+		if (!team && !collapsed) {
+			fSplit->SetItemCollapsed(0, true);
+			fSplit->SetSplitterSize(0.0f);
+		} else if (team && collapsed) {
+			fSplit->SetItemCollapsed(0, false);
+			fSplit->SetSplitterSize(fSplitterSize);
+			_RefreshSessionList();
+		}
+	}
+	if (fSidebarItem != nullptr) {
+		fSidebarItem->SetEnabled(team);
+		fSidebarItem->SetMarked(team);
+	}
+
+	// Any view tab already open has to go: it is one of the things Simple
+	// mode says does not exist, and leaving it in the strip would be the
+	// one place the mode did not hold.
+	if (!team && fTabView != nullptr) {
+		for (int32 i = fTabView->CountTabs() - 1; i >= 0; --i) {
+			BView* const content = fTabView->ContentAt(i);
+			if (dynamic_cast<board_ui::BoardView*>(content) != nullptr
+			    || dynamic_cast<activity_ui::ActivityView*>(content) != nullptr
+			    || dynamic_cast<reports_ui::ReportsView*>(content) != nullptr
+			    || dynamic_cast<schedule_ui::ScheduleView*>(content) != nullptr)
+				fTabView->CloseTabAt(i);
+		}
+		// And the windowed forms, which are hidden rather than closed.
+		if (fBoardWindow != nullptr && fBoardWindow->Lock()) {
+			if (!fBoardWindow->IsHidden()) fBoardWindow->Hide();
+			fBoardWindow->Unlock();
+		}
+		if (fActivityWindow != nullptr && fActivityWindow->Lock()) {
+			if (!fActivityWindow->IsHidden()) fActivityWindow->Hide();
+			fActivityWindow->Unlock();
+		}
+		if (fReportsWindow != nullptr && fReportsWindow->Lock()) {
+			if (!fReportsWindow->IsHidden()) fReportsWindow->Hide();
+			fReportsWindow->Unlock();
+		}
+		if (fScheduleWindow != nullptr && fScheduleWindow->Lock()) {
+			if (!fScheduleWindow->IsHidden()) fScheduleWindow->Hide();
+			fScheduleWindow->Unlock();
+		}
+	}
+
+	// Every session in the window, so the team TOOLS follow the mode.
+	// Without this the model would still be offered Ask, Assign, Report and
+	// Schedule in a Simple window, and would post board cards to a board
+	// the user cannot open.
+	if (fTabView != nullptr) {
+		for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+			ChatTabView* const tab = fTabView->TabAt(i);
+			if (tab != nullptr && tab->Session() != nullptr)
+				tab->Session()->SetTeamMode(team);
+		}
+	}
+
+	_SaveGuiPrefs();
+}
+
+
 void ChatWindow::_ToggleSessionList()
 {
 	if (fSplit == nullptr) return;
@@ -165,8 +328,48 @@ void ChatWindow::_ShowBoardInWindow()
 
 // Push the current board into the window, if there is one. Called from
 // the same place the tree is rebuilt, so the two never disagree.
-void ChatWindow::_FeedBoard()
+// The feed's "Clear old…". Archives — never deletes — finished
+// conversations whose Done note is at least a week old, after a confirm
+// that states the exact count. The feed IS the board, so the guarantees
+// live in board::ArchivableBefore: open, running, blocked and undatable
+// cards are never offered, and board::Archive moves files within the
+// volume so every attribute survives. A cleared exchange is in
+// .claude/board/archive, not gone.
+void ChatWindow::_ClearOldActivity()
 {
+	if (fProjectDir.empty()) return;
+	const time_t cutoff = std::time(nullptr) - 7 * 24 * 60 * 60;
+	const std::vector<std::string> old =
+		board::ArchivableBefore(fProjectDir, cutoff);
+	if (old.empty()) {
+		BAlert* a = new BAlert("Activity",
+			"Nothing to clear: no finished conversation is a week old "
+			"yet. Open and running work is never cleared.",
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		a->Go();
+		return;
+	}
+	const std::string text = "Move "
+		+ (old.size() == 1 ? std::string("1 finished conversation")
+		                   : std::to_string(old.size())
+		                     + " finished conversations")
+		+ " older than a week out of the feed?\n\nNothing is deleted: "
+		  "they are archived to .claude/board/archive, and open or "
+		  "running work is never touched.";
+	BAlert* confirm = new BAlert("Clear old activity", text.c_str(),
+		"Cancel", "Archive", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	confirm->SetShortcut(0, B_ESCAPE);
+	if (confirm->Go() != 1) return;
+
+	board::Archive(fProjectDir, old);
+	// The feed, the board and the unread counts all read what just
+	// moved; one refresh pass covers the lot.
+	_FeedBoard();
+	_RefreshSessionList();
+}
+
+
+void ChatWindow::_FeedBoard(){
 	board_ui::BoardView* const boardTab = _BoardTab();
 	int32 feedIndex = -1;
 	activity_ui::ActivityView* const feedTab = _ActivityTab(&feedIndex);
@@ -442,6 +645,123 @@ void ChatWindow::_ShowReportsInWindow()
 }
 
 
+// ── Docs — the project's documentation, read in place ───────────────────
+// The reports' shape exactly, minus everything team: no gating, no
+// unread, no feed coupling. ROADMAP.md is the catalog's first entry, so
+// opening the view opens the roadmap.
+
+// Zoom whatever is in front. The conversation keeps its own per-tab
+// factor; the docs and reports views keep theirs — so flipping between
+// a zoomed roadmap and an unzoomed chat does not fight over one number.
+void ChatWindow::_ZoomFront(int delta)
+{
+	BView* const front = fTabView != nullptr ? fTabView->FrontContent()
+	                                         : nullptr;
+	if (docs_ui::DocsView* docs = dynamic_cast<docs_ui::DocsView*>(front)) {
+		docs->Zoom(delta);
+		return;
+	}
+	if (reports_ui::ReportsView* reports =
+			dynamic_cast<reports_ui::ReportsView*>(front)) {
+		reports->Zoom(delta);
+		return;
+	}
+	if (_Tab() != nullptr) _Tab()->Zoom(delta);
+}
+
+
+void ChatWindow::_ToggleDocs()
+{
+	int32 index = -1;
+	docs_ui::DocsView* const view = _DocsTab(&index);
+	if (view != nullptr && index >= 0) {
+		if (fTabView->FrontContent() == view)
+			fTabView->CloseTabAt(index);
+		else
+			fTabView->SelectTabAt(index);
+		return;
+	}
+	_ShowDocsTab();
+}
+
+
+void ChatWindow::_ShowDocsTab()
+{
+	if (fTabView == nullptr) return;
+
+	int32 index = -1;
+	if (_DocsTab(&index) == nullptr) {
+		docs_ui::DocsView* view =
+			new docs_ui::DocsView(BMessenger(this));
+		view->SetProjectName(paths::Leaf(fProjectDir));
+		fTabView->AddTab(view->TabLabel().c_str(), view);
+		index = fTabView->CountTabs() - 1;
+	}
+	fTabView->RefreshTabLabels();
+	_FeedDocs();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	_SyncChromeToSession();
+}
+
+
+void ChatWindow::_ShowDocsInWindow()
+{
+	if (fDocsWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(80), gui::ScalePx(80));
+		frame.right  = frame.left + gui::ScalePx(720);
+		frame.bottom = frame.top  + gui::ScalePx(560);
+		fDocsWindow = new docs_ui::DocsWindow(frame, BMessenger(this));
+		fDocsWindow->SetProjectName(paths::Leaf(fProjectDir));
+		_FeedDocs();
+		fDocsWindow->Show();
+		return;
+	}
+
+	_FeedDocs();
+	if (fDocsWindow->Lock()) {
+		if (fDocsWindow->IsHidden()) fDocsWindow->Show();
+		fDocsWindow->Activate(true);
+		fDocsWindow->Unlock();
+	}
+}
+
+
+docs_ui::DocsView* ChatWindow::_DocsTab(int32* indexOut) const
+{
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (docs_ui::DocsView* view =
+				dynamic_cast<docs_ui::DocsView*>(fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return view;
+		}
+	}
+	return nullptr;
+}
+
+
+void ChatWindow::_FeedDocs()
+{
+	docs_ui::DocsView* const tab = _DocsTab();
+	if (tab == nullptr && fDocsWindow == nullptr) return;
+	const std::vector<docs::Doc> catalog = docs::Catalog(fProjectDir);
+	if (tab != nullptr) {
+		tab->SetProjectName(paths::Leaf(fProjectDir));
+		tab->SetDocs(catalog);
+	}
+	if (fDocsWindow != nullptr && fDocsWindow->Lock()) {
+		fDocsWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fDocsWindow->SetDocs(catalog);
+		fDocsWindow->Unlock();
+	}
+}
+
+
 // The assignees a scheduled job may be given, for the editor's menu.
 //
 // Roles first, and only roles that someone actually holds: offering an
@@ -663,6 +983,9 @@ void ChatWindow::_FeedReports()
 void ChatWindow::_ScheduleTick()
 {
 	if (fProjectDir.empty() || fTabView == nullptr) return;
+	// Simple mode has no team and no schedule, so nothing here should be
+	// waking on a timer and nothing should run unattended.
+	if (!fTeamMode) return;
 	const agents::RegistryPtr registry = _Agents();
 	if (!registry) return;
 
@@ -958,6 +1281,11 @@ void ChatWindow::_RefreshSessionList()
 	_FeedBoard();
 	_SyncTreeOpenState();
 
+	// The team file is read on every refresh, and it is what decides the
+	// mode — so this is also where a team appearing or being deleted
+	// outside the app (a clone, a git pull, a hand-edit) is picked up.
+	_SyncModeToProject();
+
 	// Rebuilding the tree is also when the set of files worth watching can
 	// have changed, so the watches are re-armed from the same place.
 	_RearmWatches();
@@ -1105,8 +1433,169 @@ void ChatWindow::_NewSessionInRole(const std::string& role)
 	_RefreshSessionList();
 }
 
-void ChatWindow::_RenamePerson()
+// Create this project's team from the shipped template.
+//
+// Called when the user switches a team-less project into Team mode: Team
+// mode IS the team, so offering it for a project with nobody on it would
+// show a sidebar and four empty views. Rather than refuse, give the
+// project the default team.
+//
+// Two things make this more than a file copy:
+//
+//   The ROLES come too. A team line names a role id, and a role that no
+//   agent file defines gives a person no persona and no tool list. The
+//   template's agents/ is copied into <project>/.claude/agents/ — into
+//   the project, not the user library, so the team travels with a clone
+//   the way this repo's own does. An existing file of the same name is
+//   never overwritten: a project that has tailored its developer role
+//   keeps it.
+//
+//   Each person gets a CONVERSATION. A member whose session field is
+//   empty is skipped by Ask, by the board runner and by the schedule
+//   (they all resolve through team::SessionPath), so a team created
+//   without session files would look right in the tree and be unable to
+//   do anything. The sessions are built directly rather than through
+//   _NewSessionInRole: that opens a tab per person, and nine tabs is not
+//   a welcome.
+bool ChatWindow::_CreateTeamFromTemplate()
 {
+	if (fProjectDir.empty()) {
+		BAlert* a = new BAlert("Team", "Open a project first: a team lives "
+			"in the project's .claude/team file.", "OK", nullptr, nullptr,
+			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return false;
+	}
+	// Never add to a team that exists. The caller checks too, but this is
+	// the guarantee: a second pass would duplicate every role.
+	if (_ProjectHasTeam()) return true;
+
+	const std::string templateDir = paths::TemplateDir("team");
+	if (templateDir.empty()) {
+		BAlert* a = new BAlert("Team",
+			"The team template is not installed, so there is nothing to "
+			"create a team from.\n\nIt is normally at "
+			"/boot/system/data/claude-cli/templates/team. You can still "
+			"build a team by hand: add roles in the sidebar and a person "
+			"in each.",
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return false;
+	}
+
+	// The roster: one role id per line, '#' comments and blanks ignored.
+	std::vector<std::string> roles;
+	{
+		std::ifstream in(templateDir + "/roster");
+		std::string line;
+		while (std::getline(in, line)) {
+			const size_t start = line.find_first_not_of(" \t\r");
+			if (start == std::string::npos || line[start] == '#') continue;
+			size_t end = line.find_last_not_of(" \t\r");
+			roles.push_back(line.substr(start, end - start + 1));
+		}
+	}
+	if (roles.empty()) {
+		BAlert* a = new BAlert("Team",
+			("The team template at " + templateDir + " lists nobody, so it "
+			 "would create an empty team.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+		return false;
+	}
+
+	// The role definitions, before the people — a person created for a
+	// role the registry does not know yet would get no model and no
+	// persona.
+	const std::string agentsDir = paths::ProjectAgentsDir(fProjectDir);
+	paths::MkdirP(agentsDir);
+	if (DIR* d = opendir((templateDir + "/agents").c_str())) {
+		while (const dirent* e = readdir(d)) {
+			const std::string name = e->d_name;
+			if (name.size() < 4 || name[0] == '.'
+			    || name.compare(name.size() - 3, 3, ".md") != 0)
+				continue;
+			const std::string dest = agentsDir + "/" + name;
+			if (access(dest.c_str(), F_OK) == 0) continue;   // keep theirs
+			std::ifstream src(templateDir + "/agents/" + name,
+			                  std::ios::binary);
+			std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+			if (src && out) out << src.rdbuf();
+		}
+		closedir(d);
+	}
+	// The copies are on disk, so the next lookup must not answer from the
+	// snapshot taken before them.
+	fAgents.reset();
+
+	// The people. Each is a saved conversation plus a line in the team
+	// file; a person who gets one without the other is a ghost, so a
+	// failure to save stops the run rather than filing a name with no
+	// conversation behind it.
+	const config::Config cfg = config::Load();
+	const config::Auth auth = config::ResolveAuth();
+	int made = 0;
+	std::string failure;
+	for (const std::string& role : roles) {
+		std::string name;
+		for (int attempt = 0; attempt < 32 && name.empty(); ++attempt) {
+			name = namegen::Generate();
+			if (_PersonNameTaken(name, std::string())) name.clear();
+		}
+		if (name.empty()) continue;
+
+		std::string model = config::ResolveModel(std::string(),
+			fProjectDefaultModel, cfg.model, std::string());
+		if (const agents::Agent* agent = _Agents()->Find(role)) {
+			if (!agent->model.empty())
+				model = config::ResolveModel(agent->model,
+					fProjectDefaultModel, cfg.model, std::string());
+		}
+
+		// A session with no tab and no event target: it is created only to
+		// be written to disk, and is opened in a tab later by whoever
+		// first asks the person for something.
+		auto session = std::make_unique<ChatSession>(auth, model,
+			cfg.max_tokens, cfg.system, std::string());
+		session->SetProjectDir(fProjectDir);
+		session->SetAgents(_Agents());
+		session->SetTeamMode(true);
+		session->SetRole(role);
+		session->SetPerson(name);
+		session->Save();
+
+		std::string file = session->SessionPath();
+		if (file.empty()) {
+			failure = "Their conversation could not be saved to "
+			        + paths::SessionsDir() + ".";
+			break;
+		}
+		file = file.substr(file.rfind('/') + 1);
+		if (file.size() > 8
+		    && file.compare(file.size() - 8, 8, ".session") == 0)
+			file.resize(file.size() - 8);
+		if (!team::Append(fProjectDir, { name, role, file })) {
+			failure = "They could not be added to " + team::Path(fProjectDir)
+			        + ".";
+			break;
+		}
+		++made;
+	}
+
+	if (!failure.empty()) {
+		BAlert* a = new BAlert("Team",
+			("The team was only partly created: " + std::to_string(made)
+			 + " of " + std::to_string(roles.size()) + " people. " + failure
+			 + "\n\nWhat was created stays; add the rest in the sidebar.")
+				.c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		a->Go();
+	}
+	return made > 0;
+}
+
+
+void ChatWindow::_RenamePerson(){
 	if (fTree == nullptr) return;
 	std::string path, title;
 	if (!fTree->SelectedSession(path, title)) return;
@@ -1286,103 +1775,6 @@ agents::RegistryPtr ChatWindow::_Agents() const
 			agents::ForProject(paths::ProjectAgentsDir(fProjectDir));
 	}
 	return fAgents;
-}
-
-
-// How this window names its project in a menu listing windows. The leaf
-// identifies it; a window with no project says so rather than showing a
-// blank item.
-std::string ChatWindow::ProjectLabel() const
-{
-	if (fProjectDir.empty()) return "(no project)";
-	const std::string leaf = paths::Leaf(fProjectDir);
-	return leaf.empty() ? fProjectDir : leaf;
-}
-
-
-// Move the front tab to `target`, or to a brand-new window when null.
-//
-// v1 refuses to move a tab whose turn is still running (docs/TABS_PLAN.md
-// §7.2). A live turn holds a GuiSink carrying a BMessenger to this
-// window, and a BMessenger caches its looper — moving the tab would leave
-// the worker streaming into a window the conversation no longer lives in.
-// Retargeting a live sink is possible but needs a mutex inside GuiSink
-// and real bench time; refusing is honest, and the wait is short.
-void ChatWindow::_MoveFrontTabTo(ChatWindow* target)
-{
-	if (fTabView == nullptr || target == this) return;
-
-	ChatTabView* const front = _Tab();
-	if (front == nullptr) return;
-
-	if (front->Session() != nullptr && front->Session()->IsBusy()) {
-		BAlert* busy = new BAlert("Move Tab",
-		    "This conversation is still working. Wait for it to finish, "
-		    "or press Stop, and then move it.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
-		busy->Go();
-		return;
-	}
-
-	// Moving the only tab out of this window would leave it empty, and an
-	// empty window quits — taking the move with it. Ask for a new window
-	// to receive the tab instead of emptying this one.
-	if (fTabView->CountTabs() <= 1 && target == nullptr) {
-		BAlert* only = new BAlert("Move Tab",
-		    "This is the window's only conversation, so moving it to a "
-		    "new window would just swap one window for another.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
-		only->Go();
-		return;
-	}
-
-	if (target == nullptr) {
-		// A new window has to exist before it can be handed anything, and
-		// it is created by the app on the app's thread. Ask for one, then
-		// let the reply carry the tab: MSG_NEW_WINDOW with a "move_tab"
-		// pointer tells the new window to come and collect it.
-		BMessage spawn(gui::MSG_NEW_WINDOW);
-		spawn.AddString("project_dir", fProjectDir.c_str());
-		spawn.AddPointer("adopt_from", this);
-		if (be_app != nullptr) be_app->PostMessage(&spawn);
-		return;
-	}
-
-	// The menu named `target` when it opened; it may have closed since.
-	// Posting a tab into a freed looper would take the conversation with
-	// it, so confirm the window is still registered with the app.
-	bool stillOpen = false;
-	if (be_app != nullptr && be_app->Lock()) {
-		for (int32 i = 0; i < be_app->CountWindows(); ++i) {
-			if (be_app->WindowAt(i) == target) { stillOpen = true; break; }
-		}
-		be_app->Unlock();
-	}
-	if (!stillOpen) {
-		BAlert* gone = new BAlert("Move Tab",
-		    "That window has closed.",
-		    "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		gone->Go();
-		return;
-	}
-
-	// Detach here, on this window's thread, and post the view across. The
-	// target adds it on its own thread; neither side locks the other.
-	const int32 index = _FrontTabIndex();
-	ChatTabView* const view = fTabView->DetachTab(index);
-	if (view == nullptr) return;
-
-	// The remote-control bridge belongs to THIS window and dies with it
-	// (or when it is switched off here, which only walks this window's
-	// tabs). A moved session must not carry the borrowed pointer away.
-	if (view->Session() != nullptr)
-		view->Session()->SetRemote(nullptr);
-
-	BMessage handoff(gui::MSG_ADOPT_TAB);
-	handoff.AddPointer("view", view);
-	target->PostMessage(&handoff);
-
-	_RefreshSessionList();
 }
 
 

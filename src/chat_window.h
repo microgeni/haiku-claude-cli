@@ -37,6 +37,7 @@
 #include "agents.h"
 #include "activity_window.h"
 #include "board_window.h"
+#include "docs_view.h"
 #include "reports_window.h"
 #include "schedule.h"
 #include "schedule_window.h"
@@ -105,20 +106,11 @@ public:
 
 	int32 CountTabs() const;
 
-	// ── Moving a tab between windows (docs/TABS_PLAN.md §7.2 / §7.4a) ────
-	// Detach tab `index` and hand back its content view, still alive and
-	// now parentless. The caller owns it until AdoptTab takes it.
-	// Returns null if the index is out of range.
-	//
-	// Runs on the OWNING window's thread; the adopting window's AdoptTab
-	// runs on its own. That split is deliberate — moving a BView between
-	// two loopers must not be done by locking both windows at once
-	// (§7.2), so the handoff is asynchronous and each side touches only
-	// its own view hierarchy.
-	ChatTabView* DetachTab(int32 index);
-
-	// Add a view detached from another window as a tab here.
-	void AdoptTab(ChatTabView* view);
+	// There is deliberately no DetachTab/AdoptTab pair. Moving a tab
+	// between windows meant re-filing a conversation under another
+	// project (a window IS a project, §12.1), which this app does not do
+	// — see the note in ChatWindow::_BuildMenuBar. Tabs are reordered
+	// within their window and never leave it.
 
 	// The content view of tab `index`, for iterating every tab (e.g. to
 	// join all workers on window close).
@@ -151,6 +143,13 @@ public:
 	// rather than read from the window, because RefreshTabLabels is the
 	// strip's own pass and runs from several places.
 	void SetUnreadByPerson(const std::map<std::string, int>& unread);
+
+	// Keep the strip's activity dots honest: mark each conversation tab
+	// busy or idle from its session, and run the breathing tick while any
+	// is busy. Called from RefreshTabLabels and from every tick, so a
+	// turn ending stops the animation within a beat even if nothing else
+	// refreshes the strip.
+	void UpdateBusyTabs();
 
 	// Bring tab `index` to the front (Cmd-1..8). Out-of-range is ignored.
 
@@ -223,6 +222,10 @@ private:
 	// glyph landing on the wrong tab is worse than no glyph, so the
 	// association is kept explicitly.
 	std::map<GTab*, BView*> fTabContent;
+
+	// The breathing tick for the activity dots. Alive only while some
+	// tab's turn is running; UpdateBusyTabs owns the lifecycle.
+	std::unique_ptr<BMessageRunner> fPulseRunner;
 };
 
 
@@ -265,9 +268,6 @@ public:
 	// whole layout: no single window can write it correctly alone.
 	static void SaveAllWindowPrefs(ChatWindow* excluding);
 
-	// How this window names its project, for menus that list windows.
-	std::string ProjectLabel() const;
-
 	// Set while the application is tearing down, so individual windows do
 	// not rewrite the layout as they close one by one — by the time the
 	// last one went, the file would list no windows at all.
@@ -288,9 +288,20 @@ private:
 	// Takes ownership of the conversation and hands it to the tab it
 	// creates, before building anything that reads session state.
 	void _BuildLayout(std::unique_ptr<ChatSession> session);
-	void _BuildMenuBar();       // native BMenuBar (File / Edit / Help)
+	void _BuildMenuBar();       // native BMenuBar (File / Edit / … / Help)
 	void _PopulateModelMenu();
 	void _RepositionOverlays();  // floating jump-to-bottom button
+
+	// ── Fullscreen ──────────────────────────────────────────────────────────
+	// View ▸ Fullscreen (Cmd-Enter), the same gesture Terminal uses: the
+	// window takes the whole screen, loses its border and its menu bar,
+	// and the same key puts it back exactly where it was.
+	void _ToggleFullScreen();
+	bool  fFullScreen = false;
+	// The frame to come back to. Also what _BuildPrefsRecord saves while
+	// fullscreen — saving the screen-sized frame would make the next
+	// launch open screen-filling but bordered, i.e. neither state.
+	BRect fRestoreFrame;
 
 	// ── Chrome the window still owns ─────────────────────────────────────────
 	// Everything to do with the transcript, the input box, the spinner and
@@ -377,6 +388,7 @@ private:
 	BMenu*         fRecentMenu = nullptr;  // File ▸ Open Recent
 	BMenuItem*     fCopyItem = nullptr;   // Edit ▸ Copy; greyed without a selection
 	BMenuItem*     fInputItem     = nullptr;  // View > Input (checkmark)
+	BMenuItem*     fFullScreenItem = nullptr; // View > Fullscreen (checkmark)
 	BMenuItem*     fProjectDirItem = nullptr; // File > Project Directory…
 	BMenuItem*     fTabBarItem    = nullptr;  // View > Always Show Tab Bar
 	std::string    fProjectDir;               // app-wide default working dir
@@ -410,8 +422,6 @@ private:
 	// Open (or bring forward) a window for `projectDir`, and record it as
 	// the most recent project.
 	void _OpenProjectInNewWindow(const std::string& projectDir);
-	// Move the front tab to another window, or to a new one when null.
-	void _MoveFrontTabTo(ChatWindow* target);
 	int32 _FrontTabIndex() const;
 	void _RefreshRecentMenu();
 	void _ForgetRecentProject(const std::string& path);
@@ -427,6 +437,9 @@ private:
 	void _FeedBoard();
 	void _ToggleActivityWindow();
 	void _ShowActivityWindow();
+	// Activity ▸ Clear old…: archive finished conversations a week done,
+	// after a confirm that states the count and that nothing is deleted.
+	void _ClearOldActivity();
 	// The feed in a window of its own.
 	void _ShowActivityInWindow();
 	// The open activity tab and its index, or null / -1. Never cached.
@@ -439,6 +452,21 @@ private:
 	reports_ui::ReportsView* _ReportsTab(int32* indexOut = nullptr) const;
 	// Re-read .claude/reports and push it at whichever surfaces are open.
 	void _FeedReports();
+
+	// The Docs view: the project's documentation (README, ROADMAP,
+	// docs/*.md), read in place. NOT team-gated — a README exists
+	// whenever the project does — so none of this is touched by
+	// _SetTeamMode and all of it works in Simple mode.
+	// Cmd +/−/0 for whatever the front tab holds: a conversation zooms
+	// itself; the docs and reports views zoom their reading panes.
+	void _ZoomFront(int delta);
+	void _ToggleDocs();
+	void _ShowDocsTab();
+	void _ShowDocsInWindow();
+	docs_ui::DocsView* _DocsTab(int32* indexOut = nullptr) const;
+	// Re-scan the project's markdown and push it at whichever docs
+	// surfaces are open.
+	void _FeedDocs();
 
 	// The project timer. Fires once a minute; wakes any role whose
 	// frontmatter declares a `schedule:` and whose interval has elapsed.
@@ -510,6 +538,7 @@ private:
 	board_ui::BoardWindow* fBoardWindow = nullptr;  // View ▸ Board; hidden, not closed
 	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
 	reports_ui::ReportsWindow* fReportsWindow = nullptr;  // View ▸ Reports
+	docs_ui::DocsWindow* fDocsWindow = nullptr;  // Windows ▸ Docs; not team-gated
 	schedule_ui::ScheduleWindow* fScheduleWindow = nullptr;  // View ▸ Scheduled Jobs
 	// Board cards started by a scheduled job, card path → job path, so
 	// _TaskFinished can record the run's outcome against the job it came
@@ -580,10 +609,9 @@ private:
 	// ── Conversation state ───────────────────────────────────────────────────
 	// The conversation itself — settings, history, tokens, worker thread —
 	// lives in ChatSession (see chat_session.h), and is OWNED by the tab
-	// view so that it travels with the tab when one is moved between
-	// windows. The window reaches it through _Session(), which always
-	// resolves to the front tab: caching a raw pointer here would go stale
-	// the moment tab switching lands in phase 3.
+	// view, so a tab carries its whole conversation. The window reaches it
+	// through _Session(), which always resolves to the front tab: caching
+	// a raw pointer here would go stale on the next tab switch.
 	//
 	// NULLABLE: null whenever the front tab is not a conversation (the
 	// board tab). Every caller outside construction must check.
@@ -612,6 +640,74 @@ private:
 	// dismissed (hideWhenDone defaults to true — it only hides), and each
 	// instance owns a BWindow costing 3 semaphores, so creating one per
 	// Browse click leaked them until the app quit.
+	// ── Mode (Simple / Team) ────────────────────────────────────────────
+	// What this window IS. Simple is one conversation with Claude and
+	// nothing else; Team adds the sidebar, the people and the project
+	// views. Per window, because a window is one project and a scratch
+	// chat should be able to sit beside a team project.
+	//
+	// Nothing is deleted by switching to Simple: the team file, the board
+	// and the schedules stay on disk, they are simply not shown and not
+	// run. Switching back restores them.
+	bool fTeamMode = true;
+	// Whether the user has made an explicit Simple/Team choice for this
+	// window, as opposed to the mode being derived from the project.
+	//
+	// The distinction is what lets the mode follow the project without
+	// overriding a deliberate decision: a team file appearing (a clone, a
+	// git pull, a team just created) switches a derived window to Team,
+	// but leaves alone a window the user has deliberately put in Simple.
+	// Saved as "team_mode_chosen", because "team_mode" is always written
+	// and so cannot say whether anyone asked for it.
+	bool fTeamModeChosen = false;
+	// The saved mode itself, stashed by _LoadGuiPrefs and APPLIED by the
+	// constructor — the one place where every source of the project
+	// directory (the prefs record, or the launch path adopted after the
+	// prefs return) has had its say. Deriving the mode inside the prefs
+	// load read an empty fProjectDir for one spawn path or the other,
+	// whichever order the two restores ran in.
+	bool fSavedTeamMode = true;
+	// Set once the window's chrome exists and its preferences have been
+	// applied. _SyncModeToProject does nothing before that: it is called
+	// from _RefreshSessionList, which also runs during construction, and
+	// changing the mode then would rewrite a half-built window's record.
+	bool fModeSyncArmed = false;
+	// The menu entries that exist only in Team mode. The MENU is recorded
+	// alongside the item because these are spread over more than one menu
+	// (View for the tab forms, Windows for the windowed ones) — matching
+	// an item against the wrong menu would re-parent it on the way back.
+	// The index is the one it was built at, so the original order is
+	// restored.
+	struct TeamMenuEntry {
+		BMenuItem* item  = nullptr;
+		BMenu*     menu  = nullptr;
+		int32      index = 0;
+	};
+	std::vector<TeamMenuEntry> fTeamViewItems;
+
+	// Apply the mode to this window: the sidebar, the View menu, the
+	// project tree's Views section, any open view tabs, and the project
+	// timer. Also pushed onto every session so the team TOOLS follow —
+	// offering Ask in a window with no team UI would post board cards the
+	// user cannot see.
+	void _SetTeamMode(bool team);
+	// The mode a window should start in when its prefs do not say: Team
+	// when the project lists anybody in .claude/team, else Simple. A saved
+	// choice always wins over this.
+	bool _DefaultTeamMode() const;
+	// Whether this project has a team at all — the authority for what
+	// mode is even available.
+	bool _ProjectHasTeam() const;
+	// Bring the mode back in line with the project. Called whenever the
+	// project or its team file may have changed; see fTeamModeChosen for
+	// what it will and will not override.
+	void _SyncModeToProject();
+	// Create a team for this project from the generic template, used when
+	// the user switches a team-less project into Team mode. Refuses (and
+	// says why) if the project already has a team or the template cannot
+	// be found. Returns whether a team now exists.
+	bool _CreateTeamFromTemplate();
+
 	BFilePanel*    fBrowsePanel   = nullptr;  // lazily created B_OPEN_PANEL
 
 	// ── Scroll tracking (sticky-scroll) ─────────────────────────────────────

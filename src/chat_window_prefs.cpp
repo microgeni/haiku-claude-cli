@@ -88,22 +88,29 @@ void ChatWindow::_LoadGuiPrefs()
 			_Tab()->SetZoomFactor(zoom);
 	}
 
-	// Restore the splitter weight of the sidebar relative to the chat, and
-	// whether it was collapsed. Default is shown: the tree is the primary
-	// way into the project's conversations.
+	// Restore the splitter weight of the sidebar relative to the chat.
+	// Its VISIBILITY is deliberately not restored from the file: the
+	// sidebar follows the MODE at start (user decision 2026-10-08). In
+	// Team mode it is the way into the team, so a team window always
+	// opens with it visible; Simple mode has nothing to put in it, and
+	// _SetTeamMode below collapses it. Restoring the saved flag here
+	// used to fight the mode block that runs after — a window could
+	// open with the sidebar collapsed while View ▸ Project Sidebar sat
+	// checked — and a stale "hidden" from last week is not a decision
+	// about today anyway. Cmd-B still hides it for the session.
 	if (fSplit) {
 		float sidebarWeight = 0.0f;
 		if (prefs.FindFloat("sidebar_weight", &sidebarWeight) == B_OK
 				&& sidebarWeight > 0.0f && sidebarWeight < 5.0f)
 			fSplit->SetItemWeight((int32)0, sidebarWeight, false);
 		fSplit->SetItemWeight((int32)1, 1.0f, true);
-
-		bool shown = true;
-		prefs.FindBool("sidebar_shown", &shown);
-		fSplit->SetItemCollapsed(0, !shown);
-		fSplit->SetSplitterSize(shown ? fSplitterSize : 0.0f);
-		if (fSidebarItem != nullptr) fSidebarItem->SetMarked(shown);
 	}
+
+	// The mode is derived AFTER the project directory is restored below —
+	// deriving it here, as this block originally did, read an EMPTY
+	// fProjectDir on every restored window ("no project, no team"), put
+	// the window through a bogus Simple pass, and the sidebar never
+	// recovered even once the real project arrived.
 
 	// Restore the splitter weight of the chat relative to the input pane.
 	if (_Tab() != nullptr) {
@@ -132,6 +139,19 @@ void ChatWindow::_LoadGuiPrefs()
 	if (prefs.FindString("project_dir", &projectDir) == B_OK
 			&& projectDir != nullptr && projectDir[0])
 		_SetProjectDir(projectDir);
+
+	// The saved mode is only STASHED here, never applied: a window opened
+	// with -w (or from Genio) has no project directory yet — the
+	// constructor adopts the launch path only after this function
+	// returns, precisely so a restored project_dir can win. The
+	// constructor derives and applies the mode once the directory is
+	// final; see fSavedTeamMode in the header.
+	{
+		fTeamModeChosen = false;
+		prefs.FindBool("team_mode_chosen", &fTeamModeChosen);
+		fSavedTeamMode = true;
+		prefs.FindBool("team_mode", &fSavedTeamMode);
+	}
 
 	// Last-used model. The decision of which tier wins — project default,
 	// a model pinned in config.json / on the command line, or the
@@ -163,8 +183,21 @@ void ChatWindow::_LoadGuiPrefs()
 BMessage ChatWindow::_BuildPrefsRecord()
 {
 	BMessage prefs;
-	prefs.AddRect("frame", Frame());
+	// While fullscreen, Frame() is the screen. Saving that would reopen the
+	// window screen-filling but bordered and with its menu bar back — a
+	// state the user never chose. The frame fullscreen will restore to is
+	// the one that means anything next launch.
+	prefs.AddRect("frame", fFullScreen ? fRestoreFrame : Frame());
 	prefs.AddString("project_dir", fProjectDir.c_str());
+	// The window's mode. Per window for the same reason sidebar_shown is:
+	// a window is one project.
+	prefs.AddBool("team_mode", fTeamMode);
+	// Whether anyone asked for that mode. Without this the file cannot
+	// say the difference between a deliberate Simple in a team project
+	// and a mode merely derived from a project that had no team at the
+	// time — and the two must be treated differently when the team file
+	// later appears. See _SyncModeToProject.
+	prefs.AddBool("team_mode_chosen", fTeamModeChosen);
 	prefs.AddBool("always_show_tabs",
 	              fTabView != nullptr && fTabView->AlwaysShowTabBar());
 
@@ -238,10 +271,11 @@ BMessage ChatWindow::_BuildPrefsRecord()
 			prefs.AddString("front_tab",
 			                front->Session()->SessionPath().c_str());
 	}
-	// Splitter weight (relative width of the sidebar) and its visibility.
+	// Splitter weight (relative width of the sidebar). Visibility is not
+	// recorded: at start the sidebar follows the mode (_LoadGuiPrefs), so
+	// a saved flag would only suggest a say it does not have.
 	if (fSplit) {
 		prefs.AddFloat("sidebar_weight",  fSplit->ItemWeight((int32)0));
-		prefs.AddBool ("sidebar_shown",  !fSplit->IsItemCollapsed(0));
 	}
 
 	return prefs;

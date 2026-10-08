@@ -54,7 +54,29 @@ bool g_allow_destructive_tools           = false;
 std::atomic<bool> g_ludicrous_mode       { false };
 std::atomic<int>  g_thinking_budget      { 0 };
 std::atomic<bool> g_plan_mode            { false };
+// Rate-limit headers from the LAST response, for /status. Guarded: the
+// header callback runs on whichever thread is streaming, and the GUI
+// streams several turns at once (the front tab, delegated turns, scheduled
+// jobs). Two unlocked writers corrupted the map's heap and debug_server
+// killed the team — seen as the app "quitting itself" mid-session
+// (syslog 2026-10, free() abort under HeaderCallback). Everything goes
+// through these two functions; the map itself is file-local.
+namespace {
+std::mutex g_rate_headers_mutex;
 std::map<std::string, std::string> g_last_rate_headers;
+} // namespace
+
+void NoteRateHeader(const std::string& name, const std::string& value)
+{
+	std::lock_guard<std::mutex> lock(g_rate_headers_mutex);
+	g_last_rate_headers[name] = value;
+}
+
+std::map<std::string, std::string> LastRateHeaders()
+{
+	std::lock_guard<std::mutex> lock(g_rate_headers_mutex);
+	return g_last_rate_headers;
+}
 
 std::unordered_set<std::string>& AlwaysAllowed() {
 	static std::unordered_set<std::string> s;
@@ -266,7 +288,7 @@ size_t HeaderCallback(char* buffer, size_t size, size_t nitems, void* /*userp*/)
 	while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
 		value.erase(0, 1);
 	}
-	g_last_rate_headers[name] = value;
+	NoteRateHeader(name, value);
 	return total;
 }
 

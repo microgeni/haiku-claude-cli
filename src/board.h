@@ -105,6 +105,23 @@ bool SetRead(const std::string& path, bool reply, bool read);
 bool Reassign(const std::string& path, const std::string& assignee);
 bool Delete(const std::string& path);
 
+// The cards that may safely leave the feed: Done, with a closing time
+// (completed, falling back to modified) before `olderThan`. Cards that
+// are open, running, blocked or undatable are never offered — the feed
+// is the board, so "clearing activity" must not be able to touch work
+// that is still alive.
+std::vector<std::string> ArchivableBefore(const std::string& projectRoot,
+                                          time_t olderThan);
+
+// Move cards into <board>/archive/, out of every view but still on disk
+// with their attributes intact — List() takes only .task files from the
+// board directory itself, so a subdirectory is invisible to it. Archive,
+// not delete: the board is the project's task record, and "clear old
+// messages" must not be the button that erases history. Returns how many
+// actually moved.
+int Archive(const std::string& projectRoot,
+            const std::vector<std::string>& paths);
+
 // Make the attribute indexes so the tree can query the board in O(1).
 // Idempotent; called by Post.
 // Create the BFS indexes the board's attributes need, on the volume that

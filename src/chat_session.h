@@ -168,6 +168,16 @@ public:
 	// The app-wide default, pushed in by the window from the GUI prefs.
 	// Not persisted per-session: it is a preference, not conversation state.
 	const std::string& ProjectDir() const     { return fProjectDir; }
+
+	// Whether this conversation is part of a TEAM.
+	//
+	// Pushed by the owning window from its mode (ChatWindow::_SetTeamMode).
+	// False withdraws the team tools — Ask, Assign, Report, StartTask with
+	// a person, Schedule and ScheduleList — because a Simple window has no
+	// sidebar, no board and no schedule view, so work handed to a colleague
+	// or filed on the board would land somewhere the user cannot look.
+	void SetTeamMode(bool team)                { fTeamMode = team; }
+	bool TeamMode() const                      { return fTeamMode; }
 	void  SetProjectDir(const std::string& d) { fProjectDir = d; }
 
 	// Where this session actually works. THE single source of truth: it
@@ -431,6 +441,9 @@ private:
 
 	// App-wide default working directory (GUI preference). See ProjectDir.
 	std::string         fProjectDir;
+	// See SetTeamMode. Defaults true so nothing changes for a caller that
+	// never sets it — the CLI, and the tests.
+	bool                fTeamMode = true;
 
 	// This project's roles; see SetAgents(). Mutable so the lazy fallback
 	// in Agents() can memoise from a const method.

@@ -1305,11 +1305,19 @@ ChatSession::InstallTeamHooks()
 	return c;
 	};
 
+	// Every team hook funnels through the roster, and a tool whose
+	// definition needs a non-empty roster is simply not offered (see
+	// ask_definition / assign_definition in tools.cpp). So gating the
+	// roster on the mode withdraws Ask, Assign and StartTask-with-a-person
+	// in one place rather than four.
 	tools::SetTeamHooks(
 		[=]() {
 			std::vector<tools::TeamMember> roster;
 			const ChatSession* asker = tl_current;
-			const std::string projectDir = asker ? asker->ProjectDir() : std::string();
+			// Simple mode has no team, so it reports none and the
+			// team tools disappear with it.
+			if (asker == nullptr || !asker->TeamMode()) return roster;
+			const std::string projectDir = asker->ProjectDir();
 			for (const team::Member& m : onDisk(projectDir))
 				roster.push_back({ m.name, jobOf(m.role) });
 			return roster;
@@ -1461,6 +1469,10 @@ ChatSession::InstallTeamHooks()
 			ChatSession* author = tl_current;
 			if (author == nullptr)
 				return {"error: Report needs a conversation to report from", true};
+			if (!author->TeamMode())
+				return {"error: this window is in Simple mode, which has no "
+				        "Reports view, so a filed report could not be read. "
+				        "Answer in the conversation instead.", true};
 			if (author->ProjectDir().empty())
 				return {"error: this window has no project directory, so there "
 				        "is nowhere to file a report", true};
@@ -1488,6 +1500,9 @@ ChatSession::InstallTeamHooks()
 			if (caller == nullptr || caller->ProjectDir().empty())
 				return {"error: this window has no project directory, so it "
 				        "has no schedule", true};
+			if (!caller->TeamMode())
+				return {"error: this window is in Simple mode, which has no "
+				        "schedule", true};
 
 			const std::vector<schedule::Job> jobs =
 				schedule::List(caller->ProjectDir());
@@ -1501,7 +1516,7 @@ ChatSession::InstallTeamHooks()
 			for (const schedule::Job& j : jobs) {
 				out += "\n- \"" + j.title + "\" — "
 				     + (j.assignee.empty() ? "anyone" : j.assignee)
-				     + ", " + schedule::FormatEvery(j.everyMin);
+				     + ", " + schedule::FormatCadence(j);
 				if (const std::string q = schedule::FormatQuiet(j); !q.empty())
 					out += ", quiet " + q;
 				if (!j.enabled) {
@@ -1527,6 +1542,9 @@ ChatSession::InstallTeamHooks()
 			if (caller == nullptr || caller->ProjectDir().empty())
 				return {"error: this window has no project directory, so there "
 				        "is no schedule to manage", true};
+			if (!caller->TeamMode())
+				return {"error: this window is in Simple mode, which has no "
+				        "schedule. Nothing here runs on a timer.", true};
 
 			const std::string root   = caller->ProjectDir();
 			const std::string action = input.value("action", std::string{});
@@ -1613,6 +1631,22 @@ ChatSession::InstallTeamHooks()
 				}
 			}
 
+			// The time of day, as given. Absent is not an error; the words
+			// meaning "none" clear it. Validated against the interval at
+			// the point of use, because `update` may be changing both.
+			int atMin = -1;
+			bool clearAt = false;
+			{
+				const std::string a = input.value("at", std::string{});
+				if (a == "none" || a == "off" || a == "never") {
+					clearAt = true;
+				} else if (!a.empty()
+				           && !schedule::ParseTimeOfDay(a, atMin)) {
+					return {"error: `at` must be a time of day like "
+					        "\"09:00\", or \"none\" to remove it.", true};
+				}
+			}
+
 			if (action == "create") {
 				const std::string prompt = input.value("prompt", std::string{});
 				const std::string person = input.value("person", std::string{});
@@ -1623,9 +1657,15 @@ ChatSession::InstallTeamHooks()
 				const int mins = agents::ParseSchedule(every);
 				if (mins <= 0)
 					return {"error: \"" + every + "\" is not an interval I "
-					        "understand. Use \"30m\", \"2h\", \"hourly\" or "
-					        "\"daily\" — at least a minute, at most a week.",
+					        "understand. Use \"30m\", \"2h\", \"daily\", "
+					        "\"2d\" or \"weekly\" — at least a minute, at "
+					        "most a week.",
 					        true};
+				if (!schedule::AtIsUsableWith(atMin, mins))
+					return {"error: `at` needs an interval of whole days "
+					        "(\"daily\", \"2d\", \"weekly\"). \"" + every
+					        + "\" runs several times a day, so one time of "
+					          "day cannot say when.", true};
 				if (!resolves(person))
 					return {"error: nothing on this team matches \"" + person
 					        + "\", so the job could never run. Prefer a ROLE over a "
@@ -1641,12 +1681,18 @@ ChatSession::InstallTeamHooks()
 
 				const std::string path = schedule::Create(root, title, prompt,
 				                                          person, who, mins,
-				                                          quietFrom, quietTo);
+				                                          quietFrom, quietTo,
+				                                          atMin);
 				if (path.empty())
 					return {"error: could not create the job", true};
 				changed();
+				schedule::Job made;
+				const bool readBack = schedule::Read(path, made);
 				std::string note = "Scheduled \"" + title + "\" for " + person
-				                 + ", " + schedule::FormatEvery(mins) + ".";
+				                 + ", "
+				                 + (readBack ? schedule::FormatCadence(made)
+				                             : schedule::FormatEvery(mins))
+				                 + ".";
 				if (quietFrom >= 0) {
 					note += " Not between "
 					      + schedule::FormatTimeOfDay(quietFrom) + " and "
@@ -1654,8 +1700,17 @@ ChatSession::InstallTeamHooks()
 					      + " — a run falling in there waits until the end "
 					        "of the window.";
 				}
-				note += " First run in " + std::to_string(mins)
-				      + " minutes. It is in Views \xE2\x96\xB8 Scheduled Jobs.";
+				// Taken from NextDue rather than the interval: with a time
+				// of day the first run is the next occurrence of that hour,
+				// which is not one interval away and must not be reported
+				// as if it were.
+				const time_t due = readBack ? schedule::NextDue(made) : 0;
+				const long wait = due > 0
+					? static_cast<long>(due - std::time(nullptr)) / 60 : mins;
+				note += " First run in "
+				      + (wait >= 120 ? std::to_string(wait / 60) + " hours"
+				                     : std::to_string(wait) + " minutes")
+				      + ". It is in Views \xE2\x96\xB8 Scheduled Jobs.";
 				return {note, false};
 			}
 
@@ -1712,6 +1767,24 @@ ChatSession::InstallTeamHooks()
 						return {"error: could not change the interval", true};
 					done += (done.empty() ? "" : ", ");
 					done += "interval to " + schedule::FormatEvery(mins);
+				}
+				// After the interval, never before: SetInterval drops an
+				// `at` the new interval cannot carry, and SetAt validates
+				// against whatever interval is now on disk.
+				if (clearAt) {
+					if (!schedule::SetAt(job.path, -1))
+						return {"error: could not clear the time of day",
+						        true};
+					done += (done.empty() ? "" : ", ");
+					done += "time of day removed";
+				} else if (atMin >= 0) {
+					if (!schedule::SetAt(job.path, atMin))
+						return {"error: `at` needs an interval of whole days "
+						        "(\"daily\", \"2d\", \"weekly\"). Set `every` "
+						        "to one in the same call if that is what you "
+						        "meant.", true};
+					done += (done.empty() ? "" : ", ");
+					done += "time of day to " + schedule::FormatTimeOfDay(atMin);
 				}
 				if (const std::string p = input.value("person", std::string{});
 				    !p.empty()) {

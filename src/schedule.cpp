@@ -30,6 +30,7 @@ const char* kAttrTitle      = "claude:title";
 const char* kAttrAssignee   = "claude:assignee";
 const char* kAttrFrom       = "claude:from";
 const char* kAttrEvery      = "claude:every";
+const char* kAttrAt         = "claude:at";
 // Stored inverted so that absent means enabled — see Job::enabled.
 const char* kAttrDisabled   = "claude:disabled";
 const char* kAttrCreated    = "claude:created";
@@ -166,6 +167,30 @@ void NormaliseQuiet(int& from, int& to)
 } // namespace
 
 
+// A time of day only means something if the interval lands on the same
+// hour each time, which it does exactly when it is a whole number of
+// days. Anything else ("every 12h at 09:00") asks for two runs a day
+// with one hour between them, and there is no honest answer.
+bool AtIsUsableWith(int atMin, int everyMin)
+{
+	if (atMin < 0) return true;        // no time of day: nothing to carry
+	if (atMin >= 24 * 60) return false;
+	return everyMin > 0 && everyMin % (24 * 60) == 0;
+}
+
+
+namespace {
+
+// Drop a time of day the interval cannot carry, rather than store a
+// contradiction that every reader would then have to second-guess.
+void NormaliseAt(int& atMin, int everyMin)
+{
+	if (!AtIsUsableWith(atMin, everyMin)) atMin = -1;
+}
+
+} // namespace
+
+
 bool InQuietHours(const Job& job, time_t when)
 {
 	if (job.quietFrom < 0 || job.quietTo < 0) return false;
@@ -268,13 +293,61 @@ std::string Dir(const std::string& projectRoot)
 
 std::string FormatEvery(int everyMin)
 {
-	if (everyMin <= 0)        return "never";
-	if (everyMin == 60)       return "hourly";
-	if (everyMin == 60 * 24)  return "daily";
+	if (everyMin <= 0)            return "never";
+	if (everyMin == 60)           return "hourly";
+	if (everyMin == 60 * 24)      return "daily";
+	if (everyMin == 60 * 24 * 7)  return "weekly";
+	if (everyMin % (60 * 24) == 0)
+		return "every " + std::to_string(everyMin / (60 * 24)) + "d";
 	if (everyMin % 60 == 0)
 		return "every " + std::to_string(everyMin / 60) + "h";
 	return "every " + std::to_string(everyMin) + "m";
 }
+
+
+std::string FormatCadence(const Job& job)
+{
+	std::string out = FormatEvery(job.everyMin);
+	if (job.atMin >= 0 && AtIsUsableWith(job.atMin, job.everyMin))
+		out += " at " + FormatTimeOfDay(job.atMin);
+	return out;
+}
+
+
+namespace {
+
+// The wall-clock time `atMin` on the calendar day of `candidate`, moved
+// forward whole days until it is strictly after `after`.
+//
+// Computed on the local calendar, like QuietEndAfter and for the same
+// reason: adding seconds would slide the job off the hour the user asked
+// for at every DST change. A spring-forward hour that does not exist is
+// resolved by mktime (isdst = -1) rather than skipped.
+//
+// The guard is not decoration. The loop only needs one or two turns for
+// the day-multiple intervals this is allowed on, but a 0-minute interval
+// reaching here through a hand-edited attribute would spin forever, and
+// a schedule must not be able to hang the window thread.
+time_t SnapToTimeOfDay(time_t candidate, int atMin, time_t after)
+{
+	struct tm t {};
+	localtime_r(&candidate, &t);
+	time_t when = 0;
+	for (int guard = 0; guard < 400; ++guard) {
+		t.tm_hour  = atMin / 60;
+		t.tm_min   = atMin % 60;
+		t.tm_sec   = 0;
+		t.tm_isdst = -1;        // let mktime resolve DST for that wall time
+		when = std::mktime(&t);
+		if (when > after) break;
+		// mktime normalised the rest of the fields, so stepping the day
+		// is safe across a month or year end.
+		t.tm_mday += 1;
+	}
+	return when;
+}
+
+} // namespace
 
 
 time_t NextDue(const Job& job)
@@ -282,7 +355,13 @@ time_t NextDue(const Job& job)
 	if (!job.enabled || job.everyMin <= 0) return 0;
 	const time_t from = job.lastRun > 0 ? job.lastRun : job.created;
 	if (from <= 0) return 0;
-	const time_t due = from + static_cast<time_t>(job.everyMin) * 60;
+	time_t due = from + static_cast<time_t>(job.everyMin) * 60;
+	// With a time of day, the interval has only chosen the day; this
+	// fixes the moment. A run that happened late — caught up after the
+	// app was closed, or deferred out of quiet hours — therefore does
+	// NOT push the hour later, which is the whole point of `at`.
+	if (job.atMin >= 0 && AtIsUsableWith(job.atMin, job.everyMin))
+		due = SnapToTimeOfDay(due, job.atMin, from);
 	// A due time inside the quiet window waits for the window to end.
 	// Returning the real moment rather than the suppressed one is what
 	// lets the view say "in 6h" instead of "now" while nothing happens.
@@ -306,14 +385,15 @@ bool IsDue(const Job& job, time_t now)
 std::string Create(const std::string& projectRoot, const std::string& title,
                    const std::string& prompt, const std::string& assignee,
                    const std::string& from, int everyMin,
-                   int quietFrom, int quietTo)
+                   int quietFrom, int quietTo, int atMin)
 {
 #ifndef __HAIKU__
 	(void)projectRoot; (void)title; (void)prompt; (void)assignee;
-	(void)from; (void)everyMin; (void)quietFrom; (void)quietTo;
+	(void)from; (void)everyMin; (void)quietFrom; (void)quietTo; (void)atMin;
 	return {};
 #else
 	NormaliseQuiet(quietFrom, quietTo);
+	NormaliseAt(atMin, everyMin);
 	const std::string dir = Dir(projectRoot);
 	// A job with no interval could never run, and one with no prompt has
 	// nothing to run. Refuse both here rather than write a file that the
@@ -355,6 +435,7 @@ std::string Create(const std::string& projectRoot, const std::string& title,
 	WriteStr (node, kAttrAssignee, assignee);
 	WriteStr (node, kAttrFrom,     from);
 	WriteInt (node, kAttrEvery,    everyMin);
+	WriteIntOrClear(node, kAttrAt, atMin);
 	WriteIntOrClear(node, kAttrQuietFrom, quietFrom);
 	WriteIntOrClear(node, kAttrQuietTo,   quietTo);
 	WriteTime(node, kAttrCreated,  now);
@@ -378,6 +459,8 @@ bool Read(const std::string& path, Job& out)
 	out.assignee   = ReadStr(node, kAttrAssignee);
 	out.from       = ReadStr(node, kAttrFrom);
 	out.everyMin   = ReadInt(node, kAttrEvery);
+	out.atMin      = ReadIntOr(node, kAttrAt, -1);
+	NormaliseAt(out.atMin, out.everyMin);
 	out.quietFrom  = ReadIntOr(node, kAttrQuietFrom, -1);
 	out.quietTo    = ReadIntOr(node, kAttrQuietTo,   -1);
 	NormaliseQuiet(out.quietFrom, out.quietTo);
@@ -416,6 +499,8 @@ std::vector<Job> List(const std::string& projectRoot)
 		j.assignee   = ReadStr(node, kAttrAssignee);
 		j.from       = ReadStr(node, kAttrFrom);
 		j.everyMin   = ReadInt(node, kAttrEvery);
+		j.atMin      = ReadIntOr(node, kAttrAt, -1);
+		NormaliseAt(j.atMin, j.everyMin);
 		j.quietFrom  = ReadIntOr(node, kAttrQuietFrom, -1);
 		j.quietTo    = ReadIntOr(node, kAttrQuietTo,   -1);
 		NormaliseQuiet(j.quietFrom, j.quietTo);
@@ -477,6 +562,30 @@ bool SetInterval(const std::string& path, int everyMin)
 	BNode node(path.c_str());
 	if (node.InitCheck() != B_OK) return false;
 	WriteInt(node, kAttrEvery, everyMin);
+	// An interval the stored time of day cannot carry takes it with it.
+	// Leaving the attribute behind would store a contradiction, and a
+	// later change back to a daily interval would silently revive an
+	// hour the user may have long forgotten setting.
+	int at = ReadIntOr(node, kAttrAt, -1);
+	if (!AtIsUsableWith(at, everyMin)) node.RemoveAttr(kAttrAt);
+	return true;
+#endif
+}
+
+
+bool SetAt(const std::string& path, int atMin)
+{
+#ifndef __HAIKU__
+	(void)path; (void)atMin;
+	return false;
+#else
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK) return false;
+	// Checked against the job's OWN interval, which the caller may not
+	// have in hand. Refusing here is what makes the rule unconditional
+	// rather than something each call site remembers.
+	if (!AtIsUsableWith(atMin, ReadInt(node, kAttrEvery))) return false;
+	WriteIntOrClear(node, kAttrAt, atMin);
 	return true;
 #endif
 }

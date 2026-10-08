@@ -129,6 +129,8 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/board_window.cpp      \
     $(SRCDIR)/activity_window.cpp   \
     $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/docs_catalog.cpp      \
+    $(SRCDIR)/docs_view.cpp         \
     $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
@@ -302,6 +304,8 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/schedule.cpp          \
     $(SRCDIR)/reports.cpp           \
     $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/docs_catalog.cpp      \
+    $(SRCDIR)/docs_view.cpp         \
     $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/chat_tab_view.cpp     \
@@ -470,6 +474,14 @@ install-gui: $(GUI_BIN)
 	@if [ -d assets/data/languages ]; then \
 	    install -m 644 assets/data/languages/* "$(DESTDIR)$(GUI_DATADIR)/languages/" 2>/dev/null || true; \
 	fi
+	@# The team template, from which a project with no team gets one when
+	@# the user switches it to Team mode. Under DATADIR (claude-cli), not
+	@# GUI_DATADIR: paths::TemplateDir resolves it for whichever front end
+	@# asks, and the user's own copy in the config directory wins over it.
+	@echo "  installing team template to $(DATADIR)/templates/team"
+	install -d "$(DESTDIR)$(DATADIR)/templates/team/agents"
+	install -m 644 templates/team/roster "$(DESTDIR)$(DATADIR)/templates/team/roster"
+	install -m 644 templates/team/agents/*.md "$(DESTDIR)$(DATADIR)/templates/team/agents/"
 	@echo "  installed: $(APPSDIR)/Claude"
 
 # Run the dev GUI in a profile of its own, so it cannot rewrite the
@@ -583,7 +595,11 @@ ifneq ($(BUILD_GUI),no)
 	$(call stamp-gui-resources,$(PKG_STAGE)/apps/Claude,$(GUI_APP_SIG),Claude)
 endif
 	cp docs/claude.1  "$(PKG_STAGE)/documentation/man/man1/claude.1"
-	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
+	@# The team template ships with the package, so a fresh install can
+	@# give a project a team (paths::TemplateDir).
+	mkdir -p "$(PKG_STAGE)/data/claude-cli/templates/team/agents"
+	cp templates/team/roster "$(PKG_STAGE)/data/claude-cli/templates/team/roster"
+	cp templates/team/agents/*.md "$(PKG_STAGE)/data/claude-cli/templates/team/agents/"	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
 	cp README.md      "$(PKG_STAGE)/documentation/packages/claude-cli/ReadMe.md"
 	@# GUI syntax-highlight data (styles + languages).
 	@if [ -d assets/data/styles ]; then \
@@ -688,6 +704,19 @@ $(UNIT_BUILDDIR)/paths_project_test: tests/unit/paths_project_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/paths_project_test.cpp src/paths.cpp
 
+# The tech lead's default input (the doorway role speaks unless told
+# not to). Pure TU + paths.cpp.
+$(UNIT_BUILDDIR)/agents_input_test: tests/unit/agents_input_test.cpp \
+        src/agents.cpp src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/agents_input_test.cpp src/agents.cpp src/paths.cpp
+
+# The docs catalog — the Docs view's reading order. Pure TU, no BeAPI.
+$(UNIT_BUILDDIR)/docs_catalog_test: tests/unit/docs_catalog_test.cpp \
+        src/docs_catalog.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/docs_catalog_test.cpp src/docs_catalog.cpp
+
 # team:: — <project>/.claude/team parsing and editing; pure TU + paths.cpp.
 $(UNIT_BUILDDIR)/team_test: tests/unit/team_test.cpp src/team.cpp \
         src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
@@ -721,6 +750,8 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/image_util_test \
              $(UNIT_BUILDDIR)/paths_project_test \
              $(UNIT_BUILDDIR)/team_test \
+             $(UNIT_BUILDDIR)/docs_catalog_test \
+             $(UNIT_BUILDDIR)/agents_input_test \
              $(UNIT_BUILDDIR)/tools_context_test
 
 # GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).
@@ -764,14 +795,30 @@ $(UNIT_BUILDDIR)/gui_prefs_test: tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp
 
 UNIT_BINS += $(UNIT_BUILDDIR)/gui_prefs_test
 
-# Moving a BView between two windows — the premise cross-window tab moves
-# rest on, and one with no precedent in Genio or WebPositive2 to copy.
-$(UNIT_BUILDDIR)/tab_move_test: tests/unit/tab_move_test.cpp \
+# The scheduled-job clock: schedule::NextDue with a time of day, and the
+# interval vocabulary it shares with agents::ParseSchedule. Every case
+# builds a Job in memory and nothing touches disk, so the logic under
+# test is portable — but schedule.cpp's attribute helpers need libbe to
+# link, which is why it is gated here with the other Haiku-only ones.
+$(UNIT_BUILDDIR)/schedule_at_test: tests/unit/schedule_at_test.cpp \
+        src/schedule.cpp src/agents.cpp src/paths.cpp \
         tests/unit/doctest.h | $(UNIT_BUILDDIR)
 	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
-	    tests/unit/tab_move_test.cpp -lbe
+	    tests/unit/schedule_at_test.cpp src/schedule.cpp src/agents.cpp \
+	    src/paths.cpp -lbe
 
-UNIT_BINS += $(UNIT_BUILDDIR)/tab_move_test
+UNIT_BINS += $(UNIT_BUILDDIR)/schedule_at_test
+
+# The rendered geometry of a markdown table with non-ASCII cells, through
+# the REAL MdRenderer into a REAL BTextView. Haiku-only: BTextView needs
+# app_server, as tab_move_test's premise did.
+$(UNIT_BUILDDIR)/md_renderer_table_test: tests/unit/md_renderer_table_test.cpp \
+        src/md_renderer.cpp src/md_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/md_renderer_table_test.cpp src/md_renderer.cpp \
+	    src/md_text.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/md_renderer_table_test
 
 # Role-scoped skills and the garbage lifecycle. Uses real files and real
 # BFS attributes: the lifecycle IS the attributes, so a mock would test

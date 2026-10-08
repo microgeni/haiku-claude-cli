@@ -74,8 +74,17 @@ public:
 
 	void MessageReceived(BMessage* msg) override;
 
+	// Cmd +/− while this view is in front, the chat's steps exactly
+	// (5% per step, 60%–250%, 0 = reset). Scales the RENDERED report;
+	// the list deliberately stays at its size — it is navigation, and a
+	// messenger does not zoom its contact list.
+	void Zoom(int delta);
+
 private:
 	void _ShowDetail(ReportItem* item);
+	// The selected row, or null — re-rendering (zoom) needs it without
+	// re-deriving selection logic at every call site.
+	ReportItem* _Selected() const;
 	void _UpdateTitle();
 
 	BMessenger  fTarget;
@@ -89,6 +98,7 @@ private:
 	// whenever the directory changes, and losing the open report each
 	// time an unrelated one is filed would make it unreadable.
 	std::string fSelectedPath;
+	float       fZoom = 1.0f;
 };
 
 // A window with nothing in it but a ReportsView, for keeping the reports

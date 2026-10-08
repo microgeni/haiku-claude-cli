@@ -1,4 +1,6 @@
 #include "tui.h"
+
+#include "md_text.h"
 #include "repl.h"
 
 #include <atomic>
@@ -333,8 +335,12 @@ void EmitChatRule() {
 	// triggers a DECSTBM scroll on every turn.
 	if (!g_color_enabled) return;
 	if (!isatty(fileno(stdout))) return;
-	const int width = TerminalWidth();
+	int width = TerminalWidth();
 	if (width <= 0) return;
+	// One column short, like the markdown rule: a full-width line plus
+	// its newline double-spaces itself on terminals that wrap the moment
+	// the last column is written (Haiku Terminal does).
+	if (width > 1) --width;
 	std::string rule;
 	rule.reserve(width * 3);
 	for (int i = 0; i < width; ++i) rule += "\xE2\x94\x80"; // ─
@@ -1631,12 +1637,15 @@ namespace {
 
 // Count display columns in a string that may contain ANSI SGR
 // escapes and UTF-8 multi-byte sequences. Escape sequences (0x1b
-// up to 'm') are treated as zero width; every other UTF-8 lead
-// byte counts as one column. Good enough for the table column
-// width math since cells are short and the markdown content is
-// mostly ASCII or narrow symbols.
+// up to 'm') are stripped as zero width; what remains is measured
+// by md::DisplayCols, the shared Unicode-aware counter — so a CJK
+// character or an emoji in a table cell counts the two terminal
+// columns it actually occupies, and a combining mark counts none.
+// The old lead-byte-counting version under-measured exactly those,
+// and every border to the right of such a cell drifted.
 int display_width(const std::string& s) {
-	int cols = 0;
+	std::string plain;
+	plain.reserve(s.size());
 	bool in_esc = false;
 	for (size_t i = 0; i < s.size(); ++i) {
 		const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -1645,13 +1654,9 @@ int display_width(const std::string& s) {
 			continue;
 		}
 		if (c == 0x1b) { in_esc = true; continue; }
-		if (c < 0x80) { ++cols; continue; }
-		++cols;
-		if      ((c & 0xE0) == 0xC0) i += 1;
-		else if ((c & 0xF0) == 0xE0) i += 2;
-		else if ((c & 0xF8) == 0xF0) i += 3;
+		plain += s[i];
 	}
-	return cols;
+	return static_cast<int>(md::DisplayCols(plain));
 }
 
 } // namespace (anonymous)
@@ -1975,6 +1980,24 @@ void MarkdownRenderer::FlushTable() {
 		}
 	}
 
+	// Fit the table to the terminal. At natural widths a wide table was
+	// handed to the terminal's hard wrap, which folds the box into soup.
+	// The wide columns give way (md::FitColumns) and their cells WRAP
+	// inside the column below.
+	{
+		int term = TerminalWidth();
+		if (term <= 0) term = 80;
+		const size_t overhead = ncols * 3 + 1;   // "│ cell " per column + "│"
+		const size_t budget = static_cast<size_t>(term) > overhead
+		    ? static_cast<size_t>(term) - overhead : ncols * 3;
+		std::vector<size_t> natural;
+		natural.reserve(ncols);
+		for (int w : widths) natural.push_back(static_cast<size_t>(w));
+		const std::vector<size_t> fitted = md::FitColumns(natural, budget);
+		for (size_t c = 0; c < ncols; ++c)
+			widths[c] = static_cast<int>(fitted[c]);
+	}
+
 	// Emit top border, header, separator, body rows, bottom border
 	// using light box-drawing. Format:
 	//   ┌───┬───┐
@@ -1994,22 +2017,51 @@ void MarkdownRenderer::FlushTable() {
 		Emit(out);
 	};
 
-	auto draw_row = [&](const std::vector<std::string>& row) {
-		std::string out = Dim("\xE2\x94\x82"); // │
+	// Draw one logical row, wrapping any cell wider than its column.
+	// A cell that fits keeps its styled (ANSI) rendering; one that must
+	// wrap falls back to its PLAIN text run through the shared span
+	// wrapper — carrying open SGR state across physical lines would
+	// bleed the cell's colour into the borders. The header's bold is
+	// re-applied per line, so a wrapped header still reads as one.
+	auto draw_row = [&](size_t r) {
+		std::vector<std::vector<std::string>> lines(ncols);
+		size_t nlines = 1;
 		for (size_t c = 0; c < ncols; ++c) {
-			out += " ";
-			out += pad_cell(row[c], widths[c], fTableAligns[c]);
-			out += " ";
-			out += Dim("\xE2\x94\x82");
+			if (display_width(rendered[r][c]) <= widths[c]) {
+				lines[c].push_back(rendered[r][c]);
+			} else {
+				for (const auto& spanLine : md::WrapSpans(
+						md::ParseInlineSpans(fTableRows[r][c]),
+						static_cast<size_t>(widths[c]))) {
+					std::string flat;
+					for (const md::InlineSpan& s : spanLine)
+						flat += s.text;
+					if (r == 0 && g_color_enabled)
+						flat = "\x1b[1m" + flat + "\x1b[22m";
+					lines[c].push_back(flat);
+				}
+			}
+			nlines = std::max(nlines, lines[c].size());
 		}
-		out += "\n";
-		Emit(out);
+		for (size_t li = 0; li < nlines; ++li) {
+			std::string out = Dim("\xE2\x94\x82"); // │
+			for (size_t c = 0; c < ncols; ++c) {
+				out += " ";
+				const std::string cell =
+					li < lines[c].size() ? lines[c][li] : std::string();
+				out += pad_cell(cell, widths[c], fTableAligns[c]);
+				out += " ";
+				out += Dim("\xE2\x94\x82");
+			}
+			out += "\n";
+			Emit(out);
+		}
 	};
 
 	draw_border("\xE2\x94\x8C", "\xE2\x94\xAC", "\xE2\x94\x90"); // ┌ ┬ ┐
-	draw_row(rendered[0]);
+	draw_row(0);
 	draw_border("\xE2\x94\x9C", "\xE2\x94\xBC", "\xE2\x94\xA4"); // ├ ┼ ┤
-	for (size_t r = 1; r < rendered.size(); ++r) draw_row(rendered[r]);
+	for (size_t r = 1; r < rendered.size(); ++r) draw_row(r);
 	draw_border("\xE2\x94\x94", "\xE2\x94\xB4", "\xE2\x94\x98"); // └ ┴ ┘
 
 	fTableRows.clear();
@@ -2135,34 +2187,23 @@ void MarkdownRenderer::RenderLine(const std::string& line) {
 		return;
 	}
 
-	// Thematic break (HR): 3+ hyphens, asterisks, or underscores, optionally
-	// separated by spaces, with no other characters.  Must be detected before
-	// the bullet-list check so "---" (no trailing space) is rendered as a rule
-	// rather than falling through to plain paragraph text.
-	{
-		size_t hr_i = 0;
-		// Allow up to 3 spaces of leading indent (CommonMark).
-		while (hr_i < line.size() && line[hr_i] == ' ' && hr_i < 3) ++hr_i;
-		if (hr_i < line.size() &&
-		    (line[hr_i] == '-' || line[hr_i] == '*' || line[hr_i] == '_')) {
-			const char hr_ch = line[hr_i];
-			int  hr_count    = 0;
-			bool hr_ok       = true;
-			for (size_t k = hr_i; k < line.size(); ++k) {
-				if (line[k] == hr_ch)      ++hr_count;
-				else if (line[k] != ' ')   { hr_ok = false; break; }
-			}
-			if (hr_ok && hr_count >= 3) {
-				// Emit a full-width dim rule, capped to terminal width.
-				int cols = TerminalWidth();
-				if (cols <= 0) cols = 80;
-				std::string rule;
-				rule.reserve(static_cast<size_t>(cols) * 3);
-				for (int k = 0; k < cols; ++k) rule += "\xE2\x94\x80"; // ─
-				Emit(Dim(rule) + "\n");
-				return;
-			}
-		}
+	// Thematic break (HR): the shared CommonMark test (md_text.h), so a
+	// rule means the same thing here and in the GUI. Must be detected
+	// before the bullet-list check so "---" (no trailing space) is
+	// rendered as a rule rather than falling through to paragraph text.
+	if (md::IsThematicBreak(line)) {
+		// Emit a dim rule one column SHORT of the terminal width: Haiku
+		// Terminal wraps the moment the last column is written, so a
+		// full-width rule plus its newline turned into a rule and a
+		// blank line — every markdown rule double-spaced itself.
+		int cols = TerminalWidth();
+		if (cols <= 0) cols = 80;
+		if (cols > 1) --cols;
+		std::string rule;
+		rule.reserve(static_cast<size_t>(cols) * 3);
+		for (int k = 0; k < cols; ++k) rule += "\xE2\x94\x80"; // ─
+		Emit(Dim(rule) + "\n");
+		return;
 	}
 
 	// Bullet list: optional leading whitespace, then '- ' or '* '.

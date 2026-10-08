@@ -8,6 +8,7 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <unistd.h>
 
 #ifdef __HAIKU__
 #include <Directory.h>
@@ -432,6 +433,53 @@ bool Delete(const std::string& path)
 {
 	if (path.empty()) return false;
 	return std::remove(path.c_str()) == 0;
+}
+
+
+std::vector<std::string> ArchivableBefore(const std::string& projectRoot,
+                                          time_t olderThan)
+{
+	std::vector<std::string> out;
+	for (const Task& t : List(projectRoot)) {
+		if (t.status != Status::Done) continue;
+		// `completed` orders history; `modified` only stands in for cards
+		// done before that attribute existed. A card with neither is
+		// undatable and stays — archiving what cannot be aged would make
+		// "older than a week" quietly mean "everything".
+		const time_t closed = t.completed ? t.completed : t.modified;
+		if (closed <= 0 || closed >= olderThan) continue;
+		out.push_back(t.path);
+	}
+	return out;
+}
+
+
+int Archive(const std::string& projectRoot,
+            const std::vector<std::string>& paths)
+{
+	if (projectRoot.empty() || paths.empty()) return 0;
+	const std::string dir = Dir(projectRoot) + "/archive";
+	if (!paths::MkdirP(dir)) return 0;
+
+	int moved = 0;
+	for (const std::string& path : paths) {
+		const size_t slash = path.rfind('/');
+		if (slash == std::string::npos) continue;
+		std::string dest = dir + path.substr(slash);
+		// A same-named card may already be archived (titles make the
+		// filenames, and titles repeat). Uniquify rather than overwrite:
+		// an archive that silently eats an older record is a shredder
+		// with a friendlier name.
+		for (int i = 2; access(dest.c_str(), F_OK) == 0 && i < 100; ++i) {
+			dest = dir + path.substr(slash);
+			const size_t ext = dest.rfind(".task");
+			dest.insert(ext, "-" + std::to_string(i));
+		}
+		// rename(2), not copy: same volume, so the BFS attributes — which
+		// are most of what a card is — travel with the inode.
+		if (std::rename(path.c_str(), dest.c_str()) == 0) ++moved;
+	}
+	return moved;
 }
 
 void EnsureIndexes(const std::string& projectRoot)

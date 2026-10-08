@@ -141,7 +141,7 @@ public:
 	// Which mark to draw at the leading edge. kNoGlyph leaves the row as
 	// text alone, for a view that has no mark of its own yet.
 	enum Glyph { kNoGlyph, kBoardGlyph, kActivityGlyph, kReportsGlyph,
-	             kScheduleGlyph };
+	             kScheduleGlyph, kDocsGlyph };
 
 	ViewTreeItem(const std::string& label, uint32 level, uint32 command,
 	             Glyph glyph = kNoGlyph);

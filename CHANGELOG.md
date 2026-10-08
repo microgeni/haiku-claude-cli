@@ -8,97 +8,96 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Skills are role-scoped.** A `role:` key in a skill's frontmatter puts
-  it in that role's prompt only; a skill with no role stays shared with
-  everyone, so existing skills are unaffected. Tools ▸ Skills is scoped
-  the same way and follows the front tab.
+- **A Docs view.** The project's documentation — README, ROADMAP,
+  CHANGELOG, CLAUDE.md and `docs/*.md` — read in place: catalog on the
+  left, the document rendered on the right through the same markdown
+  pipeline the chat uses. ROADMAP is deliberately first in the reading
+  order. In View, in Windows, and in the sidebar's Views branch with an
+  open-book mark of its own. A reader, not an editor, and re-read from
+  disk on every selection so it is never stale beside the editor that
+  just changed it; double-clicking a row opens the file in the preferred
+  application for its type, exactly as FileTypes configures it (Genio
+  when the session was launched from there). Unlike the four team views it is NOT team-gated — a
+  README exists whenever the project does — which is also why the
+  Windows menu now stays in Simple mode, carrying just this row.
 
-- **The board moved out of the sidebar.** Tasks are no longer a branch
-  of the project tree — the kanban window shows them, and two views of
-  the same thing meant one of them was always the cramped one. **Assign
-  task…** on a person opens the board so a new task is still visible
-  the moment it is created.
+- **Zoom works in Docs and Reports.** Cmd +/−/0 now reaches whatever is
+  actually in front: conversations keep their per-tab factor, and the
+  docs and reports views scale their reading panes with the chat's exact
+  stepping (5% per step, 60–250%). Their standalone windows carry the
+  shortcuts too — they have no menu bar, so the keys previously did
+  nothing there. The lists deliberately stay at their size: they are
+  navigation, and a messenger does not zoom its contact list.
 
-- **Skills are created automatically.** Finishing something worth
-  repeating now writes the skill rather than offering to — the prompt to
-  confirm arrived exactly when you had moved on. It says in one line what
-  it saved, and improves an existing skill rather than adding a
-  near-duplicate.
+- **Honest Unicode in markdown tables.** Column widths are measured in
+  display columns — never bytes, never codepoints — through a shared
+  UTF-8 counter (`md::DisplayCols`): `å` is one column, CJK and emoji
+  are two, combining marks are none. Byte counting had every border to
+  the right of a Swedish word drifting, and byte truncation could slice
+  a UTF-8 sequence into mojibake. Both the CLI and the GUI measure
+  through the same code now.
 
-- **A garbage collector for unused skills.** Past a long threshold (180
-  days) an unused skill is marked garbage and removed by a later sweep.
-  Marking and sweeping are separate and the sweep runs first, so a skill
-  is never created, marked and deleted without a chance to see it —
-  using it revives it, and **Tools ▸ Skills ▸ Keep (pin)** exempts it
-  permanently. Every removal is logged. Pinning was previously reachable
-  only from the CLI.
+- **Inline markdown inside table cells (GUI).** `**bold**`, `*italic*`
+  and `` `code` `` render as themselves instead of wearing their
+  markers, which also no longer count toward the column width.
+  Underscore emphasis is deliberately not parsed — `file_name` is
+  everyday cell content — and an unclosed marker stays literal rather
+  than styling the rest of the cell.
 
-- **The board as a kanban.** **View ▸ Board** (Cmd-Shift-B) opens the
-  project's tasks as four columns — To do, Doing, Done, Blocked — with
-  cards you drag between them to change status. A card shows who the task
-  is for and whether a turn is in flight for it, so a running task cannot
-  be mistaken for an idle one; selecting a card renders its request and
-  its Done note as **markdown**, in the same style as the transcript.
-  Run and Delete act on it. A board is one project, titled
-  with the project's name, and it stays in step with the sidebar tree
-  because both are rebuilt from the same place. A task with a turn in
-  flight refuses to be moved, marked or deleted — its status belongs to
-  the run that owns it. Closing the board hides it, so it comes back
-  showing what it showed before.
+- **Wide tables fit the room.** Columns are fitted to the view or the
+  terminal (narrow columns keep their width, wide ones give way), and
+  overflowing cells wrap inside their column — content is never
+  clipped. A wide table used to be handed to the soft wrap, which folds
+  the box into soup.
 
-### Fixed
+- **The activity feed is a group chat.** Telegram-style bubbles that hug
+  their text, the sender's face and name with the recipient and time in
+  the bubble, your own messages right-aligned and faceless, role-colour
+  washes. With a **Mark all as read** button, and **Clear old…**, which
+  ARCHIVES finished conversations a week done to `.claude/board/archive`
+  — never deletes, never touches open or running work.
 
-- **A handed-over task's card carries the task's id.** `StartTask` with
-  `person` now writes the id it returns into the card when the card is
-  created — as the `claude:task_id` attribute and as one `Task: <id>` line
-  after the request — so a card and its `TaskStatus` entry match by id,
-  not by assignee and time, even when one person gets two tasks in the
-  same second. `TaskStatus` for such a task names its card's path. The id
-  is now unique across the board: `task-<tag>-<n>`, where `<tag>` is a
-  random per-process tag, because the plain `task-<n>` counter restarted
-  at 1 in every process and two sessions (or a restart) could each put a
-  `task-1` card on one board. The short `task-<n>` still works in
-  `TaskStatus` for a task of the same process. `Assign` cards and
-  `StartTask` without `person` are unchanged.
+- **Tab activity dots.** The leading dot on a tab now means "a turn is
+  running here" and breathes while it does; idle tabs show nothing.
+  (It used to mean unread, which put a steady circle on every team tab
+  all day; unread still bolds the label and counts in the sidebar.)
 
-- **The agent registry is now per-project, not process-wide.** Two project
-  windows with different `.claude/agents/` each saw whichever loaded last,
-  so `Ask` in one window could reach the other's roles. The sharper
-  problem was memory safety: `agents::Find()` returns pointers into the
-  registry's vector, and one window refreshing its tree cleared and
-  reallocated that vector while another window's turn was using it. Roles
-  are now immutable reference-counted snapshots, one per project root; a
-  window owns its project's, and each session carries it to its worker
-  thread. The CLI is unaffected — it sets a process default once.
+- **Zebra rows in Reports**, tinted whichever way the theme has room to
+  go, and the sidebar unread count reads "(47)" like a messenger —
+  the conversation turn count no longer masquerades as a second badge.
+  The board's column counts ("To do  (13)") spell themselves the same
+  way.
 
-- **A permission prompt in a background tab no longer freezes the window.**
-  `ChatTabView` is a `BView`, so the prompt handler ran on the window
-  thread and ended in `BAlert::Go()`, which pumps redraws but dispatches
-  no messages — stalling the *entire* window's message loop. The front
-  tab stopped streaming and the tab strip stopped responding, and the
-  alert named only the tool, so the context needed to answer it was
-  behind the very thing it was blocking. Prompts arriving for a tab that
-  is not in front are now parked and presented when you select that tab.
-  Both doors are covered: `AskChoice` shares the sink's semaphore with
-  `AskPermission` and had the identical defect.
+- **A generic team template** (`templates/team/`), based on the
+  WebPositive2 team with everything project-specific removed: seven
+  roles and an editable roster. Switching a team-less project to Team
+  mode in Settings creates its team from it — role files copied into
+  the project, one named person per roster line, each with a real
+  conversation so Ask, the board and the schedule can reach them.
 
-- **Stop did nothing while a tool permission prompt was unanswered.** The
-  worker parks in `sem_wait`, not inside the API call, so it never
-  observed the cancel flag; Stop set the flag and the turn stayed stuck.
-  Stop now denies the outstanding prompt to release the worker.
+- **Fullscreen (Cmd-Enter).** View ▸ Fullscreen, the same gesture and the
+  same key as Terminal: the window takes the whole screen with no border
+  and no menu bar, and the same key restores its exact frame. The shortcut
+  lives on the menu item alone, which is what keeps it working while the
+  menu bar is hidden; prefs save the frame fullscreen will return to, so
+  quitting fullscreen does not reopen screen-filling-but-bordered.
 
-- **Closing a tab or quitting while a prompt was unanswered hung the app.**
-  `ChatSession::Join()` (and the destructor) joined a worker parked
-  forever on the same semaphore. Both now deny-then-join.
+- **A Windows menu.** The four project views that open in a window of
+  their own (Board, Activity, Reports, Scheduled Jobs) moved out of View
+  into a menu of their own, named plainly — the menu they are under says
+  which form you get. View keeps the tab forms and their shortcuts. The
+  whole menu leaves the bar in Simple mode, where none of it exists.
 
-### Added
+- **Scheduled jobs can be pinned to a time of day.** A job may now say
+  *daily at 09:00* instead of only *every 24 hours*. The interval chooses
+  the day, the time of day fixes the moment, and it is computed on the
+  local calendar so it holds its hour across a DST change. Without it the
+  clock runs from the last run, so one late or deferred run moved every
+  later run — permanently. Only valid on whole-day intervals: "every 12h
+  at 09:00" has no honest answer and is refused rather than stored.
 
-- **File ▸ Move Tab to Window.** A conversation can be moved to another
-  project's window, or to a new one. Its working directory and project
-  are re-pointed and it is saved, so it re-files itself under the project
-  it moved to and can reach that project's team. A conversation whose
-  turn is still running refuses to move, with an explanation, rather than
-  leaving the worker streaming into the window it just left.
+- **`2d` and `weekly` intervals**, so a multi-day job does not have to be
+  written as `48h`.
 
 - **File ▸ New Window, Open Project… and Open Recent.** "New Session" was
   misleading — it opened another window on the *same* project, which is
@@ -157,6 +156,158 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deliberately untouched, so every "refuse a second turn" guard keeps
   working unchanged.
 
+- **Skills are role-scoped.** A `role:` key in a skill's frontmatter puts
+  it in that role's prompt only; a skill with no role stays shared with
+  everyone, so existing skills are unaffected. Tools ▸ Skills is scoped
+  the same way and follows the front tab.
+
+- **The board moved out of the sidebar.** Tasks are no longer a branch
+  of the project tree — the kanban window shows them, and two views of
+  the same thing meant one of them was always the cramped one. **Assign
+  task…** on a person opens the board so a new task is still visible
+  the moment it is created.
+
+- **Skills are created automatically.** Finishing something worth
+  repeating now writes the skill rather than offering to — the prompt to
+  confirm arrived exactly when you had moved on. It says in one line what
+  it saved, and improves an existing skill rather than adding a
+  near-duplicate.
+
+- **A garbage collector for unused skills.** Past a long threshold (180
+  days) an unused skill is marked garbage and removed by a later sweep.
+  Marking and sweeping are separate and the sweep runs first, so a skill
+  is never created, marked and deleted without a chance to see it —
+  using it revives it, and **Tools ▸ Skills ▸ Keep (pin)** exempts it
+  permanently. Every removal is logged. Pinning was previously reachable
+  only from the CLI.
+
+- **The board as a kanban.** **View ▸ Board** (Cmd-Shift-B) opens the
+  project's tasks as four columns — To do, Doing, Done, Blocked — with
+  cards you drag between them to change status. A card shows who the task
+  is for and whether a turn is in flight for it, so a running task cannot
+  be mistaken for an idle one; selecting a card renders its request and
+  its Done note as **markdown**, in the same style as the transcript.
+  Run and Delete act on it. A board is one project, titled
+  with the project's name, and it stays in step with the sidebar tree
+  because both are rebuilt from the same place. A task with a turn in
+  flight refuses to be moved, marked or deleted — its status belongs to
+  the run that owns it. Closing the board hides it, so it comes back
+  showing what it showed before.
+
+### Changed
+
+- **The tech lead speaks by default.** A role named `tech-lead` now
+  accepts direct input even when its file never mentions `input:` — the
+  tech lead is the team's doorway, and a team whose role file forgot the
+  line produced a lead the user could not type at. An explicit
+  `input: false` still wins, no other role inherits the exception, and
+  Cmd-I remains the per-tab override either way.
+
+- **The project decides the mode, not the preferences file.** No team in
+  `.claude/team` means Simple, whatever the prefs claim; a team means
+  Team unless the user deliberately chose otherwise. The mode is derived
+  in the constructor once every source of the project directory has had
+  its say — deriving it during the prefs load read an empty project for
+  one spawn path or the other. A team appearing or vanishing on disk is
+  picked up live. In Team mode the project sidebar is always visible at
+  start; the stale `sidebar_shown` flag that fought the mode block (a
+  collapsed sidebar under a checked menu item) is gone.
+
+- **Role tool allow-lists.** `architect`, `developer`, `developer-senior`
+  and `devops` now list their tools explicitly. A role with no list gets
+  *every* tool, which silently let any of them create recurring work that
+  runs with nobody present: `Schedule` / `ScheduleList` are now the tech
+  lead's alone, `Assign` is off the coding roles, `Bash` is off the
+  architect, and `IndexAttr` is devops-only.
+
+### Fixed
+
+- **Random "the app quit itself" crashes.** The curl header callback
+  wrote rate-limit headers into an unlocked global map from every
+  streaming thread at once; with several delegated turns live the heap
+  corrupted and debug_server killed the team — typically noticed when
+  opening Activity, which is exactly when turns are streaming. The map
+  is behind a mutex-guarded accessor now.
+
+- **The activity feed opened as a black pane.** The view is filled
+  before the layout pass sizes the list, so the scroll offset was
+  computed against row heights that then changed — parking the viewport
+  in the blank space past the last message. Geometry work now runs off
+  the list's own FrameResized, the one moment its size is final; the
+  jump-down button and tail-following are driven by the actual scroll
+  position, like a chat client.
+
+- **Opening the feed took seconds on a busy board.** Every rebuild
+  re-read every card body and decoded the sender's picture once per
+  message. Faces are now decoded once per person and bodies cached by
+  card `modified` time.
+
+- **Horizontal rules wrapped onto a second line** everywhere they are
+  drawn. Three causes: the CLI rule and turn separator were exactly
+  terminal-width (Haiku Terminal wraps on the last column, so the
+  newline double-spaced every rule); the GUI rule was measured against
+  `Bounds()` while `BTextView` wraps at the narrower `TextRect()`; and
+  in the chat transcript it was measured in the unzoomed fixed font but
+  inserted in the zoomed proportional one — two fonts the measurement
+  knew nothing about. Rules and tables are now measured with exactly
+  the font they are emitted in, at the view's zoom. The GUI also only
+  recognised five literal spellings of a rule, so the `----------`
+  models actually emit rendered as a line of literal dashes; both front
+  ends now share one CommonMark test.
+
+- **A job's own interval could not be saved back.** The job dialog
+  pre-fills its interval field from `FormatEvery()`, which prints
+  `"every 2h"`, and the parser rejected exactly that string — so any job
+  that was not hourly or daily failed validation on every edit until the
+  field was retyped. The parser now accepts the form its own formatter
+  prints, and `FormatEvery` renders whole-day intervals as days.
+
+- **`-w` and `--project-dir` are one code path.** They always named the
+  same thing — the directory a launch is about, which a window adopts as
+  its project directory — but were parsed by four separate `argv` branches
+  that could drift. They now share one, with `--project-dir`'s editor
+  round-trip flag as their only difference. `-w` is not obsolete now that
+  the GUI remembers a project directory: it is how a *caller* names the
+  project, and in the CLI it is the only such mechanism, since
+  `project_dir` is a GUI preference the CLI never reads.
+
+- **`docs/IPC.md` overstated the argv/message equivalence.** It claimed the
+  command-line flags produce "exactly the same result" as an `'ASKP'`
+  message, and listed `working_dir` as marking a session external without
+  qualification. The `working_dir` *field* does set the provenance flag; a
+  bare `-w` *flag* deliberately does not, because argv also comes from
+  shell scripts that must not trigger an editor round-trip. Both the
+  asymmetry and the reason for it are now written down.
+
+- **The agent registry is now per-project, not process-wide.** Two project
+  windows with different `.claude/agents/` each saw whichever loaded last,
+  so `Ask` in one window could reach the other's roles. The sharper
+  problem was memory safety: `agents::Find()` returns pointers into the
+  registry's vector, and one window refreshing its tree cleared and
+  reallocated that vector while another window's turn was using it. Roles
+  are now immutable reference-counted snapshots, one per project root; a
+  window owns its project's, and each session carries it to its worker
+  thread. The CLI is unaffected — it sets a process default once.
+
+- **A permission prompt in a background tab no longer freezes the window.**
+  `ChatTabView` is a `BView`, so the prompt handler ran on the window
+  thread and ended in `BAlert::Go()`, which pumps redraws but dispatches
+  no messages — stalling the *entire* window's message loop. The front
+  tab stopped streaming and the tab strip stopped responding, and the
+  alert named only the tool, so the context needed to answer it was
+  behind the very thing it was blocking. Prompts arriving for a tab that
+  is not in front are now parked and presented when you select that tab.
+  Both doors are covered: `AskChoice` shares the sink's semaphore with
+  `AskPermission` and had the identical defect.
+
+- **Stop did nothing while a tool permission prompt was unanswered.** The
+  worker parks in `sem_wait`, not inside the API call, so it never
+  observed the cancel flag; Stop set the flag and the turn stayed stuck.
+  Stop now denies the outstanding prompt to release the worker.
+
+- **Closing a tab or quitting while a prompt was unanswered hung the app.**
+  `ChatSession::Join()` (and the destructor) joined a worker parked
+  forever on the same semaphore. Both now deny-then-join.
 ## [1.16.0] - 2026-08-22
 
 ### Added

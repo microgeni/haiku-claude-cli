@@ -51,6 +51,7 @@ constexpr uint32_t MSG_ZOOM_OUT       = 'ZMOT'; // Cmd-- : smaller chat font
 constexpr uint32_t MSG_ZOOM_RESET     = 'ZMRS'; // Cmd-0 : reset chat font
 constexpr uint32_t MSG_TOGGLE_SESSIONS = 'TSES'; // View: toggle session sidebar
 constexpr uint32_t MSG_TOGGLE_INPUT    = 'TINP'; // View: toggle the input bar
+constexpr uint32_t MSG_FULLSCREEN      = 'FSCR'; // Cmd-Enter: fullscreen toggle
 constexpr uint32_t MSG_SESSION_SELECT  = 'SSEL'; // sidebar: load selected session
 constexpr uint32_t MSG_SESSION_DELETE  = 'SDEL'; // sidebar: delete selected session
 constexpr uint32_t MSG_SESSION_NEW     = 'SNEW'; // sidebar: start a new chat
@@ -93,8 +94,17 @@ constexpr uint32_t MSG_SHOW_ACTIVITY   = 'ACSH'; // View: toggle the activity ta
 constexpr uint32_t MSG_SHOW_ACTIVITY_WIN = 'ACWN'; // View: the feed in its own window
 constexpr uint32_t MSG_ACTIVITY_JUMP   = 'ACJP'; // feed: scroll to the newest message
 constexpr uint32_t MSG_ACTIVITY_SELECT = 'ACSL'; // a feed row was selected
+constexpr uint32_t MSG_ACTIVITY_READ_ALL = 'ACRA'; // feed: mark every message read
+constexpr uint32_t MSG_ACTIVITY_CLEAR_OLD = 'ACCO'; // feed: archive old finished messages
 constexpr uint32_t MSG_SHOW_REPORTS    = 'RPSH'; // View: toggle the reports tab
 constexpr uint32_t MSG_SHOW_REPORTS_WIN = 'RPWN'; // View: reports in their own window
+// The Docs view — the project's documentation, read in place. NOT a team
+// view: a README exists whenever the project does, so these work in
+// Simple mode too.
+constexpr uint32_t MSG_SHOW_DOCS       = 'DCSH'; // View: toggle the docs tab
+constexpr uint32_t MSG_SHOW_DOCS_WIN   = 'DCWN'; // Windows: docs in their own window
+constexpr uint32_t MSG_DOCS_SELECT     = 'DCSL'; // a docs row was selected
+constexpr uint32_t MSG_DOCS_OPEN       = 'DCOP'; // docs row double-clicked: edit
 // The project timer, once a minute. Roles whose frontmatter carries a
 // `schedule:` are woken from it; everyone else ignores it.
 constexpr uint32_t MSG_SCHEDULE_TICK   = 'SCTK';
@@ -151,20 +161,17 @@ constexpr uint32_t MSG_OPEN_PROJECT        = 'OPRJ';
 constexpr uint32_t MSG_OPEN_PROJECT_PICKED = 'OPRP'; // reply from its file panel
 constexpr uint32_t MSG_OPEN_RECENT         = 'ORCT'; // string "path"
 
-// ── Moving a tab between windows (docs/TABS_PLAN.md §7.2 / §7.4a) ─────────
-// Explicit commands rather than a drag: §7.4 notes that BeAPI gives no
-// "drag ended on nothing" notification, so the menu route is the one that
-// is deterministic and testable. The handoff is asynchronous — the source
-// window detaches on its own thread and posts the view to the target,
-// which adds it on its own. Locking both windows at once would risk a
-// deadlock, which §7.2 rules out explicitly.
-constexpr uint32_t MSG_MOVE_TAB_TO = 'MVTB'; // pointer "window", or none = new
-constexpr uint32_t MSG_ADOPT_TAB   = 'ADTB'; // pointer "view" (a ChatTabView*)
+// ── Tabs do not move between windows ───────────────────────────────────────
+// There is no MSG_MOVE_TAB_TO / MSG_ADOPT_TAB. A window IS a project
+// (docs/TABS_PLAN.md §12.1), so handing a tab to another window means
+// re-filing a conversation under a different project, which this app
+// does not do (user directive). Tabs are reordered within their window
+// and never leave it.
 
 // ── Tab → window notifications (docs/TABS_PLAN.md §3) ──────────────────────
 // A ChatTabView never holds a ChatWindow*: everything window-scoped is
-// requested by posting one of these to Window(). That is what lets a tab be
-// moved to a different window without rewiring anything.
+// requested by posting one of these to Window(). That keeps the tab
+// independent of which window it is in.
 constexpr uint32_t MSG_TAB_STATE     = 'TBST'; // session state changed: resync chrome
 constexpr uint32_t MSG_TAB_SAVE      = 'TBSV'; // persist this tab's session now
 constexpr uint32_t MSG_TAB_TURN_DONE = 'TBTD'; // turn finished; int32 "tools",

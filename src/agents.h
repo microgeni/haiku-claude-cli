@@ -65,7 +65,16 @@ struct Agent {
 	// no role at all (the ordinary Claude chat) is unaffected, since this
 	// only applies where a role was found. The View ▸ Input toggle
 	// (Cmd-I) remains the per-tab escape hatch.
+	//
+	// EXCEPTION: a role named "tech-lead" defaults to true (user decision
+	// 2026-10-09). The tech lead is the team's doorway — the one member
+	// the user is meant to talk to — and a team file that forgot the
+	// `input:` line kept producing mute tech leads. An explicit
+	// `input: false` in the file still wins, which is what
+	// acceptsInputSet records.
 	bool acceptsInput = false;
+	// Whether the frontmatter said so, as opposed to the default.
+	bool acceptsInputSet = false;
 	std::string path;          // file it was loaded from; "" if not from disk
 };
 

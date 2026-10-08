@@ -609,12 +609,15 @@ BoardView::SetTasks(const std::vector<board::Task>& tasks,
 	if (!restored) _ShowDetail(nullptr);
 
 	// Counts in the headers: a kanban column says how much is in it, and
-	// it is the one number you read a board for.
+	// it is the one number you read a board for. "(12)", the same
+	// parenthesised spelling the sidebar's unread counts use — one count
+	// style everywhere a number sits beside a name.
 	for (int i = 0; i < 4; ++i) {
 		if (fHeaders[i] == nullptr) continue;
 		const int32 n = fColumns[i]->CountItems();
 		std::string label = ColumnLabel(kStatuses[i]);
-		if (n > 0) label += "  " + std::to_string(static_cast<int>(n));
+		if (n > 0)
+			label += "  (" + std::to_string(static_cast<int>(n)) + ")";
 		fHeaders[i]->SetText(label.c_str());
 	}
 
