@@ -73,6 +73,7 @@ constexpr uint32_t MSG_TASK_RUN        = 'TKRN'; // tree: run selected task(s)
 constexpr uint32_t MSG_TASK_DONE       = 'TKDN'; // tree: mark selected task done (no run)
 constexpr uint32_t MSG_TASK_REOPEN     = 'TKRO'; // tree: back to To do
 constexpr uint32_t MSG_TASK_DELETE     = 'TKDL'; // tree: delete selected task(s)
+constexpr uint32_t MSG_TASK_PAUSE    = 'TKPS'; // stop the turn; card returns to To do
 constexpr uint32_t MSG_TASK_NEW        = 'TKNW'; // tree: new task for a person; string "person"
 constexpr uint32_t MSG_TASK_FINISHED   = 'TKFN'; // run thread -> window: "path", "result", bool "ok"
 // Delegated turn -> the assignee's tab: the turn started (true) or ended

@@ -2203,6 +2203,33 @@ std::vector<std::string> ChatWindow::_TaskPathsFrom(const BMessage* msg) const
 }
 
 
+// Pause the named cards. A running one has its turn cancelled — the
+// thread notices at the next stream chunk and _TaskFinished routes the
+// card back to To do; one that is merely sitting in Doing (Assign's,
+// user-driven) is parked immediately. Either way the card is re-runnable
+// and nothing is recorded against it.
+void ChatWindow::_PauseTasks(const BMessage* msg)
+{
+	bool parked = false;
+	for (const std::string& path : _TaskPathsFrom(msg)) {
+		if (fRunningTasks.count(path)) {
+			fPausedTasks.insert(path);
+			if (auto it = fTaskCancels.find(path);
+					it != fTaskCancels.end() && it->second)
+				it->second->store(true);
+			continue;   // _TaskFinished finishes the job
+		}
+		board::Task task;
+		if (board::Read(path, task)
+		    && task.status == board::Status::Doing) {
+			board::SetStatus(path, board::Status::Todo);
+			parked = true;
+		}
+	}
+	if (parked) _RefreshSessionList();
+}
+
+
 void ChatWindow::_RunSelectedTasks(const BMessage* msg)
 {
 	for (const std::string& path : _TaskPathsFrom(msg))
@@ -2271,6 +2298,10 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 	}
 
 	fRunningTasks[path] = { system_time(), 0 };
+	// The cancel flag Pause reaches for. Shared: the turn's thread keeps
+	// it alive even if the window erases its entry first.
+	auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+	fTaskCancels[path] = cancelFlag;
 	// Already Doing when a drop into In progress is what started this;
 	// rewriting it would touch the file and set the node monitor off for
 	// a change that did not happen.
@@ -2286,11 +2317,10 @@ bool ChatWindow::_RunTask(const std::string& path, bool quiet)
 	// Detached: the thread owns nothing the window frees. The target
 	// session cannot be closed meanwhile — it is claimed (above), so
 	// Retire() refuses, and RunDelegatedTurn releases it when done.
-	std::thread([target, from, request, path, me]() {
-		// A cancel flag for this thread: the target's own turn would
-		// otherwise consult whatever flag the previous scope left.
-		std::atomic<bool> cancel { false };
-		api::ScopedCancelFlag cancelScope(&cancel);
+	std::thread([target, from, request, path, me, cancelFlag]() {
+		// The window holds the other end of this flag: Pause sets it and
+		// the api layer aborts the stream at the next chunk.
+		api::ScopedCancelFlag cancelScope(cancelFlag.get());
 		std::string reply, error;
 		const bool ok = target->RunDelegatedTurn(from, request, &reply, &error,
 		                                        path, me);
@@ -2312,6 +2342,24 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 	msg->FindString("result", &result);
 	msg->FindBool("ok", &ok);
 	fRunningTasks.erase(path);
+	fTaskCancels.erase(path);
+
+	// A PAUSED task was stopped on purpose: back to To do, re-runnable,
+	// with nothing recorded and nobody notified — a pause is not a
+	// failure, and the poster hearing "could not do it" would read as
+	// one. A job's run notes "paused", not "failed", for the same
+	// reason.
+	if (fPausedTasks.erase(path) > 0) {
+		board::SetStatus(path, board::Status::Todo);
+		if (auto it = fScheduledCards.find(path);
+				it != fScheduledCards.end()) {
+			schedule::NoteOutcome(it->second, "paused");
+			fScheduledCards.erase(it);
+			_FeedSchedule();
+		}
+		_RefreshSessionList();
+		return;
+	}
 
 	// A card started by a scheduled job records its verdict against the
 	// job, so the view can say how the last run ended rather than only

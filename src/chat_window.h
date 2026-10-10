@@ -561,6 +561,18 @@ private:
 	// and the tab strip.
 	std::map<std::string, int> fUnreadByPerson;
 	std::map<std::string, board_ui::TaskProgress> fRunningTasks;  // tasks with a turn in flight
+	// Each running task's cancel flag, so Pause can reach a turn that
+	// runs on a detached thread. Shared pointers: the thread holds one
+	// end for the life of the turn, the window the other; erasing the
+	// map entry can therefore never pull the flag out from under a turn
+	// still consulting it.
+	std::map<std::string, std::shared_ptr<std::atomic<bool>>> fTaskCancels;
+	// Tasks being PAUSED: _TaskFinished routes these back to To do —
+	// re-runnable, nobody notified — instead of recording a failure.
+	std::set<std::string> fPausedTasks;
+	// MSG_TASK_PAUSE: stop the named tasks' turns (or just park a Doing
+	// card nobody is running) and return the cards to To do.
+	void _PauseTasks(const BMessage* msg);
 	BSplitView*    fSplit         = nullptr;  // [sidebar | tabs]; item 0 collapses
 	float          fSplitterSize  = 0.0f;     // fSplit's native splitter width
 	BMenuItem*     fSidebarItem   = nullptr;  // View > Project Sidebar (checkmark)

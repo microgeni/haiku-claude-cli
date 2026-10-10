@@ -2534,6 +2534,10 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		Activate(true);
 		break;
 
+	case gui::MSG_TASK_PAUSE:
+		_PauseTasks(msg);
+		break;
+
 	case gui::MSG_TASK_RUN:
 		_RunSelectedTasks(msg);
 		break;

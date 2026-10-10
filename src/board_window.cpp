@@ -378,6 +378,17 @@ ColumnView::MouseDown(BPoint where)
 		BMenuItem* run = new BMenuItem("Run", new BMessage(gui::MSG_TASK_RUN));
 		run->SetEnabled(!running);
 		menu->AddItem(run);
+		// The one action a RUNNING card offers: stop the turn. The card
+		// returns to To do, re-runnable — "pause" is honest about what
+		// an interrupted turn can be: restarted, not resumed mid-thought.
+		// A Doing card nobody is running (Assign's) is parked the same
+		// way.
+		if (running || status == board::Status::Doing) {
+			menu->AddItem(new BMenuItem(
+				running ? "Pause â stop and return to To do"
+				        : "Pause â return to To do",
+				new BMessage(gui::MSG_TASK_PAUSE)));
+		}
 		BMenuItem* done = new BMenuItem("Mark done",
 			new BMessage(gui::MSG_TASK_DONE));
 		done->SetEnabled(!running);
@@ -872,6 +883,7 @@ BoardView::MessageReceived(BMessage* msg)
 		case gui::MSG_TASK_DONE:
 		case gui::MSG_TASK_REOPEN:
 		case gui::MSG_TASK_DELETE:
+		case gui::MSG_TASK_PAUSE:
 			_PostForSelection(msg->what);
 			break;
 
@@ -959,6 +971,7 @@ BoardWindow::MessageReceived(BMessage* msg)
 		case gui::MSG_TASK_DONE:
 		case gui::MSG_TASK_REOPEN:
 		case gui::MSG_TASK_DELETE:
+		case gui::MSG_TASK_PAUSE:
 		case gui::MSG_TASK_SET_STATUS:
 			if (fBoard != nullptr) {
 				fBoard->MessageReceived(msg);
