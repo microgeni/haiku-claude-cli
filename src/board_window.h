@@ -128,6 +128,11 @@ public:
 
 	bool InitiateDrag(BPoint where, int32 index, bool wasSelected) override;
 	void MessageReceived(BMessage* msg) override;
+	// Delete removes the selected card, the same action as the context
+	// menu's Delete and the Delete button — so it confirms first and
+	// refuses a card with a turn in flight. Every other key falls
+	// through to BListView, which is what moves the selection.
+	void KeyDown(const char* bytes, int32 numBytes) override;
 	// Right-click opens the card menu; every other button falls through
 	// to BListView, which is where the drag is started.
 	void MouseDown(BPoint where) override;
@@ -176,9 +181,16 @@ public:
 	void MessageReceived(BMessage* msg) override;
 
 private:
-	// The card selected in whichever column has one, or null.
-	const TaskItem* _Selected() const;
+	// Every selected card, in column then list order. A column is a
+	// multiple-selection list, and all of the board's actions apply to a
+	// batch.
+	std::vector<const TaskItem*> _SelectedItems() const;
+	// Point the detail pane and the Run button at the current selection,
+	// whatever its size. Replaces the old _ShowDetail(_Selected()) call
+	// at every site, so one card and five are decided in one place.
+	void _RefreshDetail();
 	void _ShowDetail(const TaskItem* item);
+	void _ShowMultiDetail(const std::vector<const TaskItem*>& items);
 	void _RenderMarkdown(const std::string& text);
 	void _PostForSelection(uint32 what);
 	// The roster entry for `name`, or null if nobody by that name is on

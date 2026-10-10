@@ -286,7 +286,11 @@ TaskItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 ColumnView::ColumnView(const char* name, board::Status status,
                        BMessenger target)
 	:
-	BListView(name, B_SINGLE_SELECTION_LIST),
+	// Multiple selection: the actions a column offers — run, mark done,
+	// delete, drag to another column — are all things you want to do to
+	// a batch of cards, and ChatWindow's handlers were already written to
+	// take a list of paths for the tree.
+	BListView(name, B_MULTIPLE_SELECTION_LIST),
 	fStatus(status),
 	fTarget(target)
 {
@@ -304,11 +308,28 @@ ColumnView::InitiateDrag(BPoint where, int32 index, bool /*wasSelected*/)
 	if (item == nullptr) return false;
 
 	BMessage drag(kMsgDragTask);
-	drag.AddString("path", item->Path().c_str());
 
 	// Drag the card's own rectangle so the pointer carries something
 	// recognisable rather than an outline of nothing.
 	BRect frame = ItemFrame(index);
+
+	// Dragging a card that is part of the selection drags the whole
+	// selection; dragging one outside it drags only that card — which is
+	// what the click starting the drag has just selected anyway.
+	if (IsItemSelected(index)) {
+		int32 selected = 0;
+		for (int32 i = 0; (selected = CurrentSelection(i)) >= 0; ++i) {
+			const TaskItem* each = dynamic_cast<TaskItem*>(ItemAt(selected));
+			if (each == nullptr) continue;
+			drag.AddString("path", each->Path().c_str());
+			// Union of the dragged cards' frames, so five cards on the
+			// move do not look like one.
+			frame = frame | ItemFrame(selected);
+		}
+	} else {
+		drag.AddString("path", item->Path().c_str());
+	}
+
 	DragMessage(&drag, frame, this);
 	(void)where;
 	return true;
@@ -319,12 +340,18 @@ void
 ColumnView::MessageReceived(BMessage* msg)
 {
 	if (msg->what == kMsgDragTask) {
+		// One message per card, not one message carrying all of them:
+		// ChatWindow's MSG_TASK_SET_STATUS moves a single task and
+		// decides for itself whether the drop should start it running, so
+		// dropping several cards must mean exactly what dropping each of
+		// them in turn means.
 		const char* path = nullptr;
-		if (msg->FindString("path", &path) == B_OK && path != nullptr) {
+		for (int32 i = 0; msg->FindString("path", i, &path) == B_OK; ++i) {
+			if (path == nullptr || path[0] == '\0') continue;
 			// Moving a card to the column it already sits in is a no-op,
 			// not a write: rewriting the attribute would touch the file
 			// and set the node monitor off for nothing.
-			if (_Holds(path)) return;
+			if (_Holds(path)) continue;
 
 			BMessage move(gui::MSG_TASK_SET_STATUS);
 			move.AddString("path", path);
@@ -361,46 +388,85 @@ ColumnView::MouseDown(BPoint where)
 	if (item == nullptr) return;
 
 	// Right-clicking a card makes it the selection, so the menu acts on
-	// what was hit — the rule the tree used, and Tracker's.
-	Select(index);
+	// what was hit — the rule the tree used, and Tracker's. A card that
+	// is already part of a selection is left alone: right-clicking one of
+	// five selected cards must not silently narrow the menu to that one.
+	if (!IsItemSelected(index)) Select(index);
 
 	// The items are unparameterised: they go to the BoardWindow, which
-	// attaches the selected card's path in _PostForSelection. One place
+	// attaches the selected cards' paths in _PostForSelection. One place
 	// decides what "the selection" means.
 	//
-	// A task with a turn in flight is refused by ChatWindow for all
-	// three of these, so the menu says so rather than offering an action
-	// that would quietly do nothing.
+	// The menu describes the whole selection rather than the card under
+	// the pointer, so an action appears when it can do something to at
+	// least one selected card; _PostForSelection drops the cards it
+	// cannot apply to. A task with a turn in flight is refused by
+	// ChatWindow for all of these, so the menu says so rather than
+	// offering an action that would quietly do nothing.
+	int   count       = 0;
+	bool  anyRunning  = false;   // a turn is in flight
+	bool  anyDone     = false;
+	bool  anyRunnable = false;   // unfinished and not running
+	bool  anyParkable = false;   // running, or parked in In progress
+	int32 selected    = 0;
+	for (int32 i = 0; (selected = CurrentSelection(i)) >= 0; ++i) {
+		const TaskItem* each = dynamic_cast<TaskItem*>(ItemAt(selected));
+		if (each == nullptr) continue;
+		++count;
+		const board::Status each_status = each->Task().status;
+		const bool each_running = each->Running();
+		if (each_running) anyRunning = true;
+		if (each_status == board::Status::Done) anyDone = true;
+		if (each_status != board::Status::Done && !each_running)
+			anyRunnable = true;
+		if (each_running || each_status == board::Status::Doing)
+			anyParkable = true;
+	}
+	if (count == 0) return;
+
+	// "Delete" for one card, "Delete 5 tasks" for a batch: the menu has
+	// to admit how much it is about to touch.
+	auto label = [count](const char* text) {
+		std::string s(text);
+		if (count > 1) s += " " + std::to_string(count) + " tasks";
+		return s;
+	};
+
 	BPopUpMenu* menu = new BPopUpMenu("taskctx", false, false);
-	const board::Status status = item->Task().status;
-	const bool running = item->Running();
-	if (status != board::Status::Done) {
-		BMenuItem* run = new BMenuItem("Run", new BMessage(gui::MSG_TASK_RUN));
-		run->SetEnabled(!running);
+	const bool running = anyRunning;
+	if (anyRunnable || anyParkable) {
+		BMenuItem* run = new BMenuItem(label("Run").c_str(),
+			new BMessage(gui::MSG_TASK_RUN));
+		run->SetEnabled(anyRunnable);
 		menu->AddItem(run);
 		// The one action a RUNNING card offers: stop the turn. The card
 		// returns to To do, re-runnable — "pause" is honest about what
 		// an interrupted turn can be: restarted, not resumed mid-thought.
 		// A Doing card nobody is running (Assign's) is parked the same
 		// way.
-		if (running || status == board::Status::Doing) {
+		if (anyParkable) {
 			menu->AddItem(new BMenuItem(
 				running ? "Pause â stop and return to To do"
 				        : "Pause â return to To do",
 				new BMessage(gui::MSG_TASK_PAUSE)));
 		}
-		BMenuItem* done = new BMenuItem("Mark done",
+		BMenuItem* done = new BMenuItem(label("Mark done").c_str(),
 			new BMessage(gui::MSG_TASK_DONE));
-		done->SetEnabled(!running);
+		done->SetEnabled(anyRunnable);
 		menu->AddItem(done);
-	} else {
-		menu->AddItem(new BMenuItem("Reopen",
+	}
+	// Not an else: a selection can hold finished cards and unfinished
+	// ones at once, and each half still has its own action.
+	if (anyDone) {
+		menu->AddItem(new BMenuItem(label("Reopen").c_str(),
 			new BMessage(gui::MSG_TASK_REOPEN)));
 	}
 	menu->AddSeparatorItem();
-	BMenuItem* remove = new BMenuItem("Delete",
+	BMenuItem* remove = new BMenuItem(label("Delete").c_str(),
 		new BMessage(gui::MSG_TASK_DELETE));
-	remove->SetEnabled(!running);
+	// Offered while anything in the selection can go: a batch of five
+	// with one of them running still deletes the other four.
+	remove->SetEnabled(!anyRunning || count > 1);
 	menu->AddItem(remove);
 	menu->SetTargetForItems(fTarget);
 
@@ -410,6 +476,24 @@ ColumnView::MouseDown(BPoint where)
 	// must therefore delete itself rather than leak on every right-click.
 	menu->SetAsyncAutoDestruct(true);
 	menu->Go(screen, true, true, true);
+}
+
+
+void
+ColumnView::KeyDown(const char* bytes, int32 numBytes)
+{
+	// Delete acts on the selection, so there has to be one. With none,
+	// the key is left to the base class rather than swallowed.
+	if (numBytes == 1 && bytes[0] == B_DELETE
+	    && CurrentSelection() >= 0) {
+		// Unparameterised, like the menu items: BoardView attaches the
+		// selected card's path in _PostForSelection, so one place decides
+		// what "the selection" means. It also raises the confirmation and
+		// refuses a running card.
+		fTarget.SendMessage(gui::MSG_TASK_DELETE);
+		return;
+	}
+	BListView::KeyDown(bytes, numBytes);
 }
 
 
@@ -586,16 +670,18 @@ BoardView::SetTasks(const std::vector<board::Task>& tasks,
 {
 	// Remember what was selected so a refresh — which happens after every
 	// run, and now whenever the board directory changes — does not throw
-	// away the card the user is reading.
-	std::string selected;
-	if (const TaskItem* item = _Selected()) selected = item->Path();
+	// away the cards the user is reading. All of them, not just the
+	// first: a node-monitor refresh landing mid-selection would otherwise
+	// narrow a batch to one card between two keystrokes.
+	std::set<std::string> selected;
+	for (const TaskItem* item : _SelectedItems())
+		selected.insert(item->Path());
 
 	for (int i = 0; i < 4; ++i) {
 		while (BListItem* old = fColumns[i]->RemoveItem(int32(0)))
 			delete old;
 	}
 
-	bool restored = false;
 	for (const board::Task& task : tasks) {
 		int column = 0;
 		for (int i = 0; i < 4; ++i)
@@ -606,18 +692,19 @@ BoardView::SetTasks(const std::vector<board::Task>& tasks,
 		                              _PersonNamed(task.from));
 		fColumns[column]->AddItem(item);
 
-		if (!selected.empty() && task.path == selected) {
-			fColumns[column]->Select(fColumns[column]->CountItems() - 1);
-			_ShowDetail(item);
-			restored = true;
+		// Extend rather than replace, so a batch comes back whole.
+		if (selected.count(task.path) != 0) {
+			fColumns[column]->Select(fColumns[column]->CountItems() - 1,
+			                         /*extend=*/true);
 		}
 	}
 
-	// The selected card can be gone — deleted, or moved out of the
-	// project. Clearing the detail matters more than it looks: it is what
-	// disables Run, and a stale pane would leave the button pointing at a
-	// task that no longer exists.
-	if (!restored) _ShowDetail(nullptr);
+	// The detail pane follows whatever survived the rebuild, including
+	// nothing: the selected card can be gone — deleted, or moved out of
+	// the project. Clearing the pane matters more than it looks, since it
+	// is what disables Run, and a stale pane would leave the button
+	// pointing at a task that no longer exists.
+	_RefreshDetail();
 
 	// Counts in the headers: a kanban column says how much is in it, and
 	// it is the one number you read a board for. "(12)", the same
@@ -687,17 +774,68 @@ BoardView::_UpdatePulse()
 }
 
 
-const TaskItem*
-BoardView::_Selected() const
+// Every selected card, in column then list order. A selection lives in
+// one column at a time (MSG_BOARD_SELECT clears the others), so in
+// practice these are all neighbours in one list.
+std::vector<const TaskItem*>
+BoardView::_SelectedItems() const
 {
+	std::vector<const TaskItem*> items;
 	for (int i = 0; i < 4; ++i) {
-		const int32 index = fColumns[i]->CurrentSelection();
-		if (index < 0) continue;
-		if (const TaskItem* item =
-		        dynamic_cast<TaskItem*>(fColumns[i]->ItemAt(index)))
-			return item;
+		if (fColumns[i] == nullptr) continue;
+		int32 index = 0;
+		for (int32 n = 0; (index = fColumns[i]->CurrentSelection(n)) >= 0; ++n) {
+			if (const TaskItem* item =
+			        dynamic_cast<TaskItem*>(fColumns[i]->ItemAt(index)))
+				items.push_back(item);
+		}
 	}
-	return nullptr;
+	return items;
+}
+
+
+// Point the detail pane at whatever is selected now, however much that is.
+// Every caller that used to call _ShowDetail(_Selected()) goes through
+// here, so one card and five are handled in one place.
+void
+BoardView::_RefreshDetail()
+{
+	const std::vector<const TaskItem*> items = _SelectedItems();
+	if (items.size() > 1) {
+		_ShowMultiDetail(items);
+		return;
+	}
+	_ShowDetail(items.empty() ? nullptr : items.front());
+}
+
+
+// What the pane says about several selected cards.
+//
+// It lists them rather than showing one card's request: with five
+// selected, the request on display would not be what the buttons are
+// about to act on, which is the one thing the pane exists to tell you.
+void
+BoardView::_ShowMultiDetail(const std::vector<const TaskItem*>& items)
+{
+	if (fDetail == nullptr) return;
+
+	std::string text = "## " + std::to_string(items.size())
+		+ " tasks selected";
+	bool anyRunnable = false;
+	for (const TaskItem* item : items) {
+		const board::Task& task = item->Task();
+		text += "\n- " + (task.title.empty() ? std::string("(untitled)")
+		                                     : task.title);
+		if (item->Running())
+			text += "  *(running)*";
+		else if (task.status != board::Status::Done)
+			anyRunnable = true;
+	}
+	_RenderMarkdown(text);
+
+	// Run acts on the whole selection, so it stays available while any
+	// one of them can still be run.
+	if (fRunButton) fRunButton->SetEnabled(anyRunnable);
 }
 
 
@@ -812,19 +950,40 @@ BoardView::_RenderMarkdown(const std::string& text)
 void
 BoardView::_PostForSelection(uint32 what)
 {
-	const TaskItem* item = _Selected();
-	if (item == nullptr) return;
+	const std::vector<const TaskItem*> items = _SelectedItems();
+	if (items.empty()) return;
 
-	// Double-clicking a card invokes Run, which bypasses the Run button
-	// and so its disabled state too. A finished task has nothing left to
-	// run, so refuse it here as well.
-	if (what == gui::MSG_TASK_RUN
-	    && item->Task().status == board::Status::Done) {
-		return;
+	// One message carrying every selected path: ChatWindow's run, mark
+	// and delete handlers all read the "path" field repeatedly, and a
+	// single Delete of five cards must raise one confirmation, not five.
+	BMessage msg(what);
+	int32 posted = 0;
+	for (const TaskItem* item : items) {
+		// Double-clicking a card invokes Run, which bypasses the Run
+		// button and so its disabled state too. A finished task has
+		// nothing left to run, so refuse it here as well.
+		if (what == gui::MSG_TASK_RUN
+		    && item->Task().status == board::Status::Done) {
+			continue;
+		}
+
+		// A card with a turn in flight cannot be deleted — ChatWindow
+		// skips a running path, so including it would have the
+		// confirmation count a card that is not going anywhere. The
+		// context menu disables the item when nothing else is selected;
+		// the Delete key and the Delete button have no such state, so
+		// the filtering lives here.
+		if (what == gui::MSG_TASK_DELETE && item->Running()) continue;
+
+		msg.AddString("path", item->Path().c_str());
+		++posted;
 	}
 
-	BMessage msg(what);
-	msg.AddString("path", item->Path().c_str());
+	// Every selected card was refused. Say nothing: a message with no
+	// path reaches a handler that reads it as "no tasks" and does
+	// nothing, but sending it would still cost a refresh.
+	if (posted == 0) return;
+
 	fTarget.SendMessage(&msg);
 }
 
@@ -875,7 +1034,7 @@ BoardView::MessageReceived(BMessage* msg)
 						fColumns[i]->DeselectAll();
 				}
 			}
-			_ShowDetail(_Selected());
+			_RefreshDetail();
 			break;
 		}
 
