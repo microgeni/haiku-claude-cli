@@ -784,6 +784,13 @@ $(UNIT_BUILDDIR)/path_drop_test: tests/unit/path_drop_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/path_drop_test.cpp src/path_drop.cpp
 
+# owner_relay unit test — exercises the cross-thread hand-off, so it
+# needs pthreads.
+$(UNIT_BUILDDIR)/owner_relay_test: tests/unit/owner_relay_test.cpp \
+        src/owner_relay.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -o $@ \
+	    tests/unit/owner_relay_test.cpp src/owner_relay.cpp
+
 # turn_queue unit test — pure state module, no tty.
 $(UNIT_BUILDDIR)/turn_queue_test: tests/unit/turn_queue_test.cpp \
         src/turn_queue.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
@@ -803,6 +810,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/input_sanitize_test \
              $(UNIT_BUILDDIR)/path_drop_test \
              $(UNIT_BUILDDIR)/turn_queue_test \
+             $(UNIT_BUILDDIR)/owner_relay_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \

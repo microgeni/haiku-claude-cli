@@ -538,7 +538,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	}
 
 	std::cout << tui::Bold("Claude CLI interactive mode") << tui::Dim(" (model: " + model + ")") << ".\n"
-			  << tui::Dim("Type /help for commands, /exit or Ctrl+D to leave.") << "\n"
+			  << tui::Dim("Type /help for commands, /quit or Ctrl+D to leave.") << "\n"
 			  << tui::Dim("Multi-line input: Ctrl+J or \\ + Enter.") << "\n"
 			  << tui::Dim("Ctrl+G edits the current line in $EDITOR.") << "\n\n";
 

@@ -64,6 +64,17 @@ void TerminalSink::OnText(const std::string& chunk)
 	// Under the modern layout the reply opens with an accent bar and the
 	// brand label instead of a bare "claude>" prefix.
 	if (cli_layout::IsModern() && !fAnswerOpen) {
+		// Stop the spinner *before* anything of the block is printed.
+		// The spinner runs on its own thread and tears down by clearing
+		// its line ("\r\x1b[2K"), so a label printed while it is still
+		// alive shares that line and is erased with it — the accent bar
+		// or the "✳ Claude" label came out cut. Stop() joins the render
+		// thread, so once it returns the line is clear, the cursor is at
+		// column 0 and no other thread writes to stdout. The classic
+		// path relies on the same ordering inside
+		// MarkdownRenderer::FlushPrefix(); Stop() is idempotent, so the
+		// later call from there is a no-op.
+		if (fSpinner) fSpinner->Stop();
 		fAnswerOpen = true;
 		std::cout << cli_layout::TakeGap()
 		          << cli_layout::AnswerLabel() << "\n" << std::flush;
@@ -165,6 +176,11 @@ void TerminalSink::OnToolBegin(const std::string& name,
 void TerminalSink::OnToolRow(const ToolRow& row)
 {
 	CloseThinking();
+	// Same ordering rule as OnText: the spinner clears its line when it
+	// stops, so it must be gone before the row is printed. OnToolStatus()
+	// usually stops it first, but a row is not guaranteed to be preceded
+	// by one, and Stop() is idempotent.
+	if (fSpinner) fSpinner->Stop();
 	// A tool row ends the answer block: text arriving after it opens a
 	// new one, exactly as a fresh reply would.
 	fAnswerOpen = false;
