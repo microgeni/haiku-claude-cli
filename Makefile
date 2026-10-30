@@ -682,8 +682,24 @@ $(BUILDDIR)/layout-demo: tests/visual/cli_layout_demo.cpp src/cli_layout.cpp \
 	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
 	    tests/visual/cli_layout_demo.cpp src/cli_layout.cpp src/md_text.cpp
 
-# Measures each tool glyph's real column advance by querying the cursor
-# position, and diffs that against md::DisplayCols(). Needs a real
+# Does streamed output from a worker thread disturb a line being edited
+# by libedit? This is the question that decides whether the async-turn
+# refactor is viable - it already defeated one implementation (e502699).
+# Links the real CLI objects minus main.o so it exercises the actual
+# frame, ReadMessage() and OutputLock rather than a mock-up.
+.PHONY: race-probe
+race-probe: $(BUILDDIR)/race-probe
+	@echo "built $(BUILDDIR)/race-probe - run it in a real Terminal"
+	@echo "  ./build/race-probe            # with OutputLock"
+	@echo "  ./build/race-probe --no-lock  # control"
+	@echo "  ./build/race-probe --quiet    # baseline, no streaming"
+
+$(BUILDDIR)/race-probe: tests/visual/libedit_race_probe.cpp \
+        $(filter-out $(BUILDDIR)/main.o,$(OBJS)) | $(BUILDDIR)
+	$(CXX) $(CXXFLAGS) -o $@ tests/visual/libedit_race_probe.cpp \
+	    $(filter-out $(BUILDDIR)/main.o,$(OBJS)) $(LIBS)
+
+# Measures each tool glyph's real column advance by querying the cursor# position, and diffs that against md::DisplayCols(). Needs a real
 # terminal; see the file header. Links the pure md_text.cpp only.
 .PHONY: glyph-probe
 glyph-probe: $(BUILDDIR)/glyph-probe
