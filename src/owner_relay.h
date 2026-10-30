@@ -24,6 +24,11 @@
 // so the whole hand-off can be unit-tested with plain closures.
 namespace owner_relay {
 
+// Install a callback invoked right after a closure is queued, used to
+// wake the owner thread if it is blocked in poll(). Without it a
+// posted job waits until the owner happens to wake for another reason.
+void SetPostNotifier(std::function<void()> notify);
+
 // Mark the calling thread as the owner. Call once from the REPL thread
 // before any worker is started.
 void SetOwnerThread();

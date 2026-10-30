@@ -22,8 +22,15 @@ std::deque<Job*>        g_queue;
 std::thread::id         g_owner;
 bool                    g_haveOwner = false;
 bool                    g_shutdown  = false;
+std::function<void()>   g_notify;
 
 } // namespace
+
+void SetPostNotifier(std::function<void()> notify)
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	g_notify = std::move(notify);
+}
 
 void SetOwnerThread()
 {
@@ -58,6 +65,8 @@ bool RunOnOwner(const std::function<void()>& fn)
 		job.fn = &fn;
 		g_queue.push_back(&job);
 		g_posted.notify_one();
+		// Kick the owner out of poll() so it services this promptly.
+		if (g_notify) g_notify();
 
 		// Wait for this specific job: several workers may be queued,
 		// and each must only return once its own closure has run.
@@ -121,6 +130,7 @@ void Reset()
 	std::lock_guard<std::mutex> lock(g_mutex);
 	g_shutdown = false;
 	g_queue.clear();
+	g_notify = nullptr;
 }
 
 } // namespace owner_relay

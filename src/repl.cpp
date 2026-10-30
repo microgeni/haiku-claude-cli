@@ -77,6 +77,14 @@ std::atomic<bool> g_clear_edit_buffer_requested{false};
 // libedit has already restored the terminal.
 std::atomic<bool> g_editor_requested{false};
 
+// Live-prompt-during-a-turn state. g_abort_requested is set by the
+// worker; the parked line and the "this was an abort" flag are written
+// only on the REPL thread, inside the getc callback.
+std::atomic<bool> g_abort_requested{false};
+std::atomic<bool> g_abort_happened{false};
+std::string       g_parked_line;
+std::atomic<bool> g_turn_active{false};
+
 // Editor preference from config ("editor" key). Empty means fall back
 // to the environment and then to whatever is installed.
 std::string g_editor_pref;
@@ -155,6 +163,18 @@ static int raw_getc_or_wake(FILE* f) {
             if (!g_stdin_blocked.load() && g_clear_edit_buffer_requested.exchange(false)) {
                 rl_replace_line("", 0);
                 rl_point = 0;
+            }
+            // The turn this prompt was running alongside has finished.
+            // Park what is being typed - on this thread, where touching
+            // libedit state is safe - and hand libedit a CR so its
+            // readline() returns immediately. The caller puts the text
+            // back with RestoreInput(). See repl.h.
+            if (!g_stdin_blocked.load() && g_abort_requested.exchange(false)) {
+                g_parked_line.assign(rl_line_buffer ? rl_line_buffer : "");
+                g_abort_happened.store(true);
+                rl_replace_line("", 0);
+                rl_point = 0;
+                return '\r';
             }
             // A worker thread is waiting for something that must run on
             // the thread that owns the terminal - a tool permission
@@ -1193,6 +1213,22 @@ void DrainStaleInput() {
 
 	// Restore blocking mode before handing stdin to readline.
 	fcntl(fd, F_SETFL, flags);
+}
+
+void RequestAbort() {
+	g_abort_requested.store(true);
+	WakeReadMessage();
+}
+
+bool ConsumeAbort(std::string& parked) {
+	if (!g_abort_happened.exchange(false)) return false;
+	parked = g_parked_line;
+	g_parked_line.clear();
+	return true;
+}
+
+void SetTurnActive(bool active) {
+	g_turn_active.store(active);
 }
 
 void Record(const std::string& line) {

@@ -490,6 +490,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// posted back through owner_relay (see owner_relay.h).
 	owner_relay::Reset();
 	owner_relay::SetOwnerThread();
+	// Posting work must kick this thread out of poll(), or it would sit
+	// blocked in readline() until the next keystroke.
+	owner_relay::SetPostNotifier([]() { repl::WakeReadMessage(); });
+
 
 	// Let the streaming path refresh the row mid-turn (queued draft).
 	tui::SetStatusRecomposeHook([&]() { tui::SetStatusBar(compose_status()); });

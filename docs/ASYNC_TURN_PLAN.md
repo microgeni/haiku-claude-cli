@@ -10,6 +10,43 @@ submitted lines queue up as follow-ups instead of being discarded.
 on a worker thread for the GUI. The work is entirely in the terminal
 front-end.
 
+## This has been tried before, and reverted
+
+**Read this first.** `git show e502699` —
+*"refactor: run REPL turns synchronously; remove type-ahead worker"*:
+
+> Removes the LocalWorker background thread, the cout-interceptor/flush-timer
+> output buffering, and the type-ahead input queue. [...] This drops ~700
+> lines of concurrency plumbing and **fixes the multiline edit glitches that
+> stemmed from the flush timer and cout interceptor racing with libedit while
+> the user typed.**
+
+So v1.6.3 shipped `LocalWorker`, v1.4 shipped type-ahead with a queue and
+`[queued: …]` notices (see ROADMAP "True async input"), and all of it was
+deleted. `tests/local_worker_test.sh` S4 and S5 exist to stop it being
+reintroduced casually — S5 greps `session.cpp` for `std::thread`.
+
+**The failure mode was not the permission menu. It was output machinery
+racing libedit while the user typed.** That is the same risk listed under
+"Residual risk" below, and it is the thing that actually has to be solved
+before any of this is worth attempting again. Do not re-plan around the
+permission hand-off and assume the rest follows; that was my error.
+
+What is different now, and might be enough:
+
+- `tui::OutputLock` serialises writes. The reverted version had no lock —
+  it had a cout interceptor and a flush timer, which is a different and
+  worse design: it buffered and re-emitted output on a timer, so writes
+  landed at unpredictable moments relative to libedit's redraw.
+- No cout interception and no flush timer at all in the current design.
+  Streamed text goes straight out under the lock.
+- The fixed-bottom frame now exists (DECSTBM), so the input row is
+  outside the scroll region. The reverted attempt predates some of that.
+
+What is still unsolved: **libedit redraws its own row and does not take
+`OutputLock`.** Until that is addressed the core race is still present,
+just narrower. Any new attempt should start there, not with the worker.
+
 ## The key design decision
 
 The obvious approach — let libedit and the worker both use the tty —
@@ -120,14 +157,28 @@ it is in the main output path.
 
 ## Suggested order
 
-1. `AbortReadMessage()` + manual test that a blocked prompt returns and
-   the typed line comes back.
-2. Esc/Ctrl+X move; verify cancelling a turn still works.
-3. Split `run_turn`; flip to a worker.
-4. Soak test: long turn with several tool calls, typing and submitting
-   throughout, plus a permission prompt mid-draft.
+Given the history above, the order is **not** "flip the worker first".
 
-Step 1 is the gate. If parking and restoring the line proves unreliable
-on Haiku's libedit, the fallback is option **A** from the original
-discussion — a hand-rolled editable draft at the input row — which
-reuses the FIFO and the status-row work already landed.
+1. **Settle the libedit redraw race, before anything depends on it.**
+   Either route the input-row repaint through `OutputLock` instead of
+   letting libedit do it, or prove by experiment that streamed writes
+   confined to the scroll region with cursor save/restore do not
+   disturb a line being edited. A throwaway harness that streams text
+   from a thread while libedit edits a long multi-line prompt would
+   answer it in minutes, and is worth far more than any amount of
+   further planning.
+2. Only if (1) is clean: `repl::RequestAbort()`/`ConsumeAbort()` are
+   already in place — manually verify a blocked prompt returns and the
+   typed line comes back.
+3. Esc/Ctrl+X handling (the guard must not run; see above).
+4. Split `run_turn`; flip to a worker behind an opt-in config flag.
+5. Soak test: long turn with several tool calls, typing and submitting
+   throughout, plus a permission prompt mid-draft, and specifically a
+   **multi-line** prompt being edited while output streams — that is
+   what broke last time.
+
+If (1) cannot be made clean, the honest answer is that option **A** from
+the original discussion is the right design for this front-end: a
+hand-rolled editable draft at the input row, painted only from the
+locked path, with no libedit involvement during a turn. It reuses the
+FIFO, the relay and the status-row work already landed.

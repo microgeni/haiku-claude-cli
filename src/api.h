@@ -75,6 +75,16 @@ extern bool g_allow_destructive_tools;
 // destructive tool calls and skips permission prompts entirely.
 extern std::atomic<bool> g_ludicrous_mode;
 
+// When true, SendWithTools() does NOT start its EscInterruptGuard.
+//
+// The guard puts the tty in raw mode and reads it on a background
+// thread. That is correct while a turn blocks the REPL thread, but
+// fatal once the prompt stays live during a turn: libedit would then
+// be a second reader of the same fd and the two would steal each
+// other's keystrokes. The live-prompt path sets this and takes
+// responsibility for cancellation itself (SIGINT via Ctrl+C).
+extern std::atomic<bool> g_suppress_esc_guard;
+
 // Extended-thinking budget in tokens for the current session. 0 disables
 // extended thinking; > 0 adds `thinking: {type: "enabled", budget_tokens}`
 // to the request so the model reasons before answering. Set by the /think

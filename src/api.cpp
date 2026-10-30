@@ -278,6 +278,7 @@ private:
 
 // Definition of the global declared extern in api.h.
 EscInterruptGuardHandle* g_active_esc_guard = nullptr;
+std::atomic<bool>        g_suppress_esc_guard{false};
 
 // StreamState and ProcessSseEvent moved to sse_parser.{h,cpp} so the SSE
 // state machine can be unit-tested without a live connection. Included via
@@ -929,8 +930,13 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	// Keep stdin in cbreak mode for the entire multi-turn tool loop
 	// so Esc is detected not just during HTTP streaming but also
 	// while tools are executing (Bash, WebFetch, etc.).
-	EscInterruptGuard esc_guard;
-	g_active_esc_guard = &esc_guard;
+	// Suppressed on the live-prompt path, where libedit owns the tty
+	// for the duration of the turn (see api.h).
+	std::unique_ptr<EscInterruptGuard> esc_guard;
+	if (!g_suppress_esc_guard.load()) {
+		esc_guard = std::make_unique<EscInterruptGuard>();
+		g_active_esc_guard = esc_guard.get();
+	}
 	struct EscGuardScope {
 		~EscGuardScope() { g_active_esc_guard = nullptr; }
 	} esc_guard_scope;

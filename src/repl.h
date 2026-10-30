@@ -88,6 +88,28 @@ void ClearEditBuffer();
 void RequestClearEditBuffer();
 bool ConsumeClearEditBufferRequest();
 
+// ── live prompt during a turn ───────────────────────────────────────
+
+// Ask a blocked ReadMessage() to return promptly, because the turn it
+// was running alongside has finished. Safe to call from any thread.
+//
+// Only the flag is set here. The parking of the in-progress line
+// happens on the REPL thread inside the getc callback, because
+// rl_line_buffer is libedit state and must not be touched from a
+// worker. Pair with ConsumeAbort().
+void RequestAbort();
+
+// True if the ReadMessage() that just returned did so because of
+// RequestAbort() rather than because the user pressed Enter. `parked`
+// receives whatever had been typed, for RestoreInput().
+//
+// Consumes the flag, so call it exactly once per ReadMessage() return.
+bool ConsumeAbort(std::string& parked);
+
+// Tell the input layer whether a turn is currently in flight. While it
+// is, Ctrl+X cancels the turn rather than being an ordinary keystroke.
+void SetTurnActive(bool active);
+
 // Append `line` to history and flush to disk. No-op on empty lines.
 void Record(const std::string& line);
 
