@@ -216,8 +216,20 @@ public:
 				//
 				// Multi-byte reads are fed byte by byte so a pasted
 				// fragment or a UTF-8 character arrives intact.
-				for (ssize_t i = 0; i < n; ++i)
-					turn_queue::Feed(buf[i]);
+				for (ssize_t i = 0; i < n; ++i) {
+					const auto action = turn_queue::Feed(buf[i]);
+					if (action == turn_queue::Action::kBuffered) {
+						// Repaint the live prompt. Safe from this
+						// thread: DrawDraftRow takes tui::OutputLock,
+						// and the input row sits outside the scroll
+						// region the streamed output writes into.
+						tui::DrawDraftRow(tui::UserPrompt(),
+						                  turn_queue::Draft(),
+						                  turn_queue::DraftCursor());
+					} else if (action == turn_queue::Action::kQueued) {
+						tui::DrawDraftRow(tui::UserPrompt(), "", 0);
+					}
+				}
 			}
 		});
 	}

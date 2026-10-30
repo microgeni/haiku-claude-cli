@@ -555,7 +555,9 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	std::cout << tui::Bold("Claude CLI interactive mode") << tui::Dim(" (model: " + model + ")") << ".\n"
 			  << tui::Dim("Type /help for commands, /quit or Ctrl+D to leave.") << "\n"
 			  << tui::Dim("Multi-line input: Ctrl+J or \\ + Enter.") << "\n"
-			  << tui::Dim("Ctrl+G edits the current line in $EDITOR.") << "\n\n";
+			  << tui::Dim("Ctrl+G edits the current line in $EDITOR.") << "\n"
+			  << tui::Dim("While Claude works the prompt stays live - type and "
+			              "press Enter to queue a follow-up.") << "\n\n";
 
 	// Drain any bytes the terminal sent in response to our init
 	// sequences (bracketed-paste enable, DECSTBM scroll-region setup,
@@ -607,6 +609,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		                            remote.get());
 
 		turn_queue::End();
+		// The live prompt's row belongs to libedit again.
+		tui::RepaintInputRow("");
 
 		// Restore normal status bar.
 		turn_busy     = false;
@@ -704,7 +708,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			std::string queued;
 			if (turn_queue::TakeQueued(queued) && !queued.empty()) {
 				pending = std::move(queued);
-				std::cout << tui::Meta("[queued while busy]") << "\n";
+				const std::size_t left = turn_queue::QueuedCount();
+				std::cout << tui::Meta(left > 0
+					? "[queued while busy; " + std::to_string(left) + " more]"
+					: "[queued while busy]") << "\n";
 			}
 		}
 

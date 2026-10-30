@@ -463,7 +463,7 @@ std::string KeyHints(bool busy)
 	const std::string dot = Paint(kDim, " \xC2\xB7 ");
 
 	if (busy)
-		return key("tab", "queue") + dot + key("ctrl+x", "amend")
+		return key("enter", "queue") + dot + key("ctrl+x", "amend")
 		     + dot + key("ctrl+c", "stop");
 	return key("/", "commands") + dot + key("tab", "complete");
 }

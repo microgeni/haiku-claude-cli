@@ -800,6 +800,13 @@ $(UNIT_BUILDDIR)/path_drop_test: tests/unit/path_drop_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/path_drop_test.cpp src/path_drop.cpp
 
+# draft_editor unit test - pure state, so the escape-sequence handling
+# is testable rather than only exercisable by hand.
+$(UNIT_BUILDDIR)/draft_editor_test: tests/unit/draft_editor_test.cpp \
+        src/draft_editor.cpp src/md_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/draft_editor_test.cpp src/draft_editor.cpp src/md_text.cpp
+
 # owner_relay unit test — exercises the cross-thread hand-off, so it
 # needs pthreads.
 $(UNIT_BUILDDIR)/owner_relay_test: tests/unit/owner_relay_test.cpp \
@@ -809,9 +816,11 @@ $(UNIT_BUILDDIR)/owner_relay_test: tests/unit/owner_relay_test.cpp \
 
 # turn_queue unit test — pure state module, no tty.
 $(UNIT_BUILDDIR)/turn_queue_test: tests/unit/turn_queue_test.cpp \
-        src/turn_queue.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+        src/turn_queue.cpp src/draft_editor.cpp src/md_text.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
-	    tests/unit/turn_queue_test.cpp src/turn_queue.cpp
+	    tests/unit/turn_queue_test.cpp src/turn_queue.cpp \
+	    src/draft_editor.cpp src/md_text.cpp
 
 # input_sanitize unit test — pure string module, no libedit.
 $(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
@@ -827,6 +836,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/path_drop_test \
              $(UNIT_BUILDDIR)/turn_queue_test \
              $(UNIT_BUILDDIR)/owner_relay_test \
+             $(UNIT_BUILDDIR)/draft_editor_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \

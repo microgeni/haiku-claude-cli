@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -152,6 +153,18 @@ void ClearInputRow();
 // is left just after the prompt text. libedit will naturally
 // overwrite this on its next redraw. No-op when frame is inactive.
 void RepaintInputRow(const std::string& prompt);
+
+// Draw a live draft on the fixed input row and leave the hardware
+// cursor inside it, so the row behaves like a prompt while a turn is
+// still streaming above it.
+//
+// `cursorCols` is display columns from the start of `text`. When the
+// text is wider than the row it scrolls horizontally to keep the
+// cursor visible, the same way a single-line field does. Takes
+// OutputLock, so it cannot interleave with streamed output.
+void DrawDraftRow(const std::string& prompt,
+                  const std::string& text,
+                  std::size_t        cursorCols);
 
 // Position the cursor at the bottom of the scroll region
 // (row N-4 when the 4-row frame is active) so subsequent stdout

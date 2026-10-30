@@ -409,6 +409,54 @@ void RepaintInputRow(const std::string& prompt) {
 	DirectWrite("\x1b[" + std::to_string(input_row) + ";1H\x1b[2K" + prompt);
 }
 
+// Defined further down in this translation unit; declared here so the
+// draft row can measure an ANSI-bearing prompt.
+namespace { int display_width(const std::string& s); }
+
+void DrawDraftRow(const std::string& prompt,
+                  const std::string& text,
+                  std::size_t        cursorCols) {
+	if (!g_status_bar_active) return;
+	const OutputLock lock;
+	if (g_term_dirty) refresh_dims();
+	if (g_cached_term_rows < kStatusBarRows + 1) return;
+
+	const int  input_row    = g_cached_term_rows - 2;
+	const int  promptCols   = display_width(prompt);
+	const int  avail        = g_cached_term_cols - promptCols - 1;
+	if (avail <= 0) return;
+
+	// Horizontal scroll: keep the cursor on screen when the draft is
+	// longer than the row, like any single-line field.
+	std::size_t skipCols = 0;
+	if (static_cast<int>(cursorCols) > avail - 1)
+		skipCols = cursorCols - static_cast<std::size_t>(avail - 1);
+
+	// Clip by display columns, not bytes, so a multi-byte character is
+	// never cut in half.
+	std::string shown = text;
+	if (skipCols > 0) {
+		// Drop `skipCols` columns from the front.
+		std::size_t i = 0, cols = 0;
+		while (i < shown.size() && cols < skipCols) {
+			std::size_t n = 1;
+			while (i + n < shown.size()
+			       && (static_cast<unsigned char>(shown[i + n]) & 0xC0) == 0x80) ++n;
+			cols += md::DisplayCols(shown.substr(i, n));
+			i    += n;
+		}
+		shown = shown.substr(i);
+	}
+	shown = md::ClipCols(shown, static_cast<std::size_t>(avail));
+
+	const int cursorAt = promptCols + 1
+	                   + static_cast<int>(cursorCols - skipCols);
+	DirectWrite("\x1b[" + std::to_string(input_row) + ";1H\x1b[2K"
+	            + prompt + shown
+	            + "\x1b[" + std::to_string(input_row) + ";"
+	            + std::to_string(cursorAt) + "H");
+}
+
 void PositionCursorForChat() {
 	// Move cursor to the scroll-region bottom so spinner and response
 	// output scrolls into chat history above the fixed frame.

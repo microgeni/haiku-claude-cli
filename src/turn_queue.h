@@ -50,6 +50,10 @@ Action Feed(char byte);
 // The draft so far. Empty when nothing has been typed.
 std::string Draft();
 
+// Display columns before the cursor within Draft(), for placing the
+// terminal cursor when the live prompt is repainted.
+std::size_t DraftCursor();
+
 // Queue `text` directly, without going through Feed(). Used once the
 // prompt is live during a turn and a whole line arrives at once.
 void Enqueue(const std::string& text);
