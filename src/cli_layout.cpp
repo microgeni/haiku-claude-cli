@@ -519,6 +519,10 @@ std::string StatusRow(const StatusInfo& info, int width)
 	// this is the only confirmation that the keystrokes are landing.
 	if (!info.draft.empty())
 		add(1, 1, Paint(kBold, "queue> ") + Paint(kDim, info.draft));
+	// Messages already lined up. Ranked high: work the user has handed
+	// over and is relying on being sent must not be invisible.
+	if (info.queued > 0)
+		add(2, 2, Paint(kBold, std::to_string(info.queued) + " queued"));
 
 	if (info.contextWindow > 0 && info.contextTokens > 0) {
 		const double pct = 100.0 * info.contextTokens / info.contextWindow;

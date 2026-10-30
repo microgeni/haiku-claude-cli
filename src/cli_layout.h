@@ -136,6 +136,7 @@ struct StatusInfo {
 	bool        busy          = false;
 	std::string activity;           // what is happening, while busy
 	std::string draft;              // text typed during the turn, if any
+	std::size_t queued = 0;         // messages waiting to be sent
 	double      elapsed       = 0.0; // seconds into the current turn
 };
 

@@ -476,6 +476,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		info.activity      = turn_activity;
 		// Shows the keystrokes are landing while a turn is in flight.
 		info.draft         = turn_busy ? turn_queue::Draft() : std::string{};
+		info.queued        = turn_queue::QueuedCount();
 		if (turn_busy && turn_started > 0.0) {
 			info.elapsed = std::chrono::duration<double>(
 				std::chrono::steady_clock::now().time_since_epoch()).count()

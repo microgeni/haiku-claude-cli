@@ -278,3 +278,25 @@ TEST_CASE("badges survive even when every optional segment is dropped")
 			"badge missing at width " << width);
 	}
 }
+
+TEST_CASE("a queued-message count is never squeezed out")
+{
+	cli_layout::SetColorEnabled(false);
+	auto info = SampleStatus();
+	info.queued = 2;
+	// Work the user has handed over and is relying on being sent must
+	// not become invisible on a narrow terminal.
+	for (int width = 40; width <= 200; ++width) {
+		const std::string row = cli_layout::StatusRow(info, width);
+		CHECK_MESSAGE(row.find("2 queued") != std::string::npos,
+			"queue count missing at width " << width);
+	}
+}
+
+TEST_CASE("the queue count is absent when nothing is queued")
+{
+	cli_layout::SetColorEnabled(false);
+	auto info = SampleStatus();
+	info.queued = 0;
+	CHECK(cli_layout::StatusRow(info, 120).find("queued") == std::string::npos);
+}
