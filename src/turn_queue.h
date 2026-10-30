@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_TURN_QUEUE_H
 #define HAIKU_CLAUDE_CLI_TURN_QUEUE_H
 
+#include <cstddef>
 #include <string>
 
 // turn_queue — what the user typed while a turn was still running.
@@ -49,13 +50,20 @@ Action Feed(char byte);
 // The draft so far. Empty when nothing has been typed.
 std::string Draft();
 
-// Take a completed draft, if Tab has been pressed. Returns false and
-// leaves `out` alone otherwise. Collecting consumes it.
+// Queue `text` directly, without going through Feed(). Used once the
+// prompt is live during a turn and a whole line arrives at once.
+void Enqueue(const std::string& text);
+
+// Take the oldest queued message. Returns false and leaves `out` alone
+// when the queue is empty. Collecting consumes it, so the REPL drains
+// the queue one turn at a time and order is preserved.
 bool TakeQueued(std::string& out);
 
-// Whether a completed draft is waiting. Lets the status row show that
-// something is queued without consuming it.
+// Whether anything is queued, without consuming it.
 bool HasQueued();
+
+// How many messages are waiting, for the status row's "2 queued".
+std::size_t QueuedCount();
 
 } // namespace turn_queue
 

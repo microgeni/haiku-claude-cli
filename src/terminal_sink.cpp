@@ -14,6 +14,7 @@
 
 #include "api.h"
 #include "cli_layout.h"
+#include "owner_relay.h"
 #include "repl.h"
 #include "tools.h"
 #include "tui.h"
@@ -58,6 +59,7 @@ void TerminalSink::SetLiveInputTokens(std::atomic<int>* counter)
 
 void TerminalSink::OnText(const std::string& chunk)
 {
+	const tui::OutputLock lock;
 	// If we streamed thinking, close the dim region and add a blank line
 	// before the real reply so the two are visually separated.
 	CloseThinking();
@@ -87,6 +89,7 @@ void TerminalSink::OnText(const std::string& chunk)
 
 void TerminalSink::OnThinking(const std::string& chunk)
 {
+	const tui::OutputLock lock;
 	// First thinking chunk: stop the spinner and open a dim, labelled
 	// region. Subsequent chunks stream straight into it.
 	if (!fInThinking) {
@@ -136,16 +139,19 @@ void TerminalSink::CloseThinking()
 
 void TerminalSink::OnMeta(const std::string& text)
 {
+	const tui::OutputLock lock;
 	std::cout << tui::Meta(text) << "\n";
 }
 
 void TerminalSink::OnDiag(const std::string& text)
 {
+	const tui::OutputLock lock;
 	std::cerr << tui::Dim(text) << "\n";
 }
 
 void TerminalSink::OnError(const std::string& text)
 {
+	const tui::OutputLock lock;
 	std::cerr << "\n" << tui::ErrorLabel() << " " << text << "\n";
 }
 
@@ -175,6 +181,7 @@ void TerminalSink::OnToolBegin(const std::string& name,
 
 void TerminalSink::OnToolRow(const ToolRow& row)
 {
+	const tui::OutputLock lock;
 	CloseThinking();
 	// Same ordering rule as OnText: the spinner clears its line when it
 	// stops, so it must be gone before the row is printed. OnToolStatus()
@@ -229,6 +236,30 @@ api::Permission TerminalSink::AskPermission(const std::string& tool_name,
                                              std::string* denial_reason)
 {
 	using Permission = api::Permission;
+
+	// The menu draws and reads the terminal, so it must run on the
+	// thread that owns it. Called from the REPL thread (today's
+	// synchronous turn) RunOnOwner() runs inline and this costs
+	// nothing; called from a worker it hands off and blocks. Either way
+	// the prompt below is reached on the owning thread. See
+	// owner_relay.h.
+	if (!owner_relay::IsOwnerThread()) {
+		Permission  decided = Permission::Deny;
+		std::string denial;
+		const bool  served  = owner_relay::RunOnOwner([&]() {
+			decided = AskPermission(tool_name, input, &denial);
+		});
+		if (!served) {
+			// The session is tearing down and nobody will ever answer.
+			// Deny rather than block a worker forever.
+			if (denial_reason)
+				*denial_reason = "session ended before " + tool_name
+				               + " could be approved";
+			return Permission::Deny;
+		}
+		if (denial_reason) *denial_reason = denial;
+		return decided;
+	}
 
 	if (api::AlwaysAllowed().count(tool_name)) return Permission::Allow;
 	if (!tools::RequiresPermission(tool_name, input))  return Permission::Allow;

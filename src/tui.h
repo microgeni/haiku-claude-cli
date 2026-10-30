@@ -78,6 +78,24 @@ void SetStatusBar(const std::string& status);
 // directly by the SIGWINCH handler path.
 void RedrawStatusBar();
 
+// Serialise terminal writes.
+//
+// Once a turn streams from a worker thread while libedit keeps the
+// prompt live on the main thread, two threads write to the same fd.
+// An interleaved write can split an escape sequence down the middle,
+// which corrupts the display rather than merely reordering text. Every
+// multi-byte write that matters takes this lock.
+//
+// Recursive, because the status-bar path and the streaming path both
+// take it and one can call the other.
+class OutputLock {
+public:
+	OutputLock();
+	~OutputLock();
+	OutputLock(const OutputLock&)            = delete;
+	OutputLock& operator=(const OutputLock&) = delete;
+};
+
 // Install a callback that recomposes the status row's text and calls
 // SetStatusBar() with it. Lets live state that changes mid-turn (the
 // queued-draft indicator) reach the screen without a second thread

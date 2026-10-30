@@ -32,6 +32,12 @@ void SetOwnerThread()
 	g_haveOwner = true;
 }
 
+bool IsOwnerThread()
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	return g_haveOwner && std::this_thread::get_id() == g_owner;
+}
+
 bool RunOnOwner(const std::function<void()>& fn)
 {
 	if (!fn) return false;

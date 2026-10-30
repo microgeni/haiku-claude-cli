@@ -1,5 +1,6 @@
 #include "turn_queue.h"
 
+#include <deque>
 #include <mutex>
 #include <string>
 
@@ -7,11 +8,13 @@ namespace turn_queue {
 
 namespace {
 
-std::mutex  g_mutex;
-std::string g_draft;
-std::string g_queued;
-bool        g_open     = false;
-bool        g_hasQueued = false;
+std::mutex              g_mutex;
+std::string             g_draft;
+// A FIFO, not a single slot: while a turn runs the user may line up
+// several follow-ups, and dropping all but the last would silently
+// lose work they typed deliberately.
+std::deque<std::string> g_queued;
+bool                    g_open = false;
 
 // Longest draft worth holding. A stuck key or a pasted file during a
 // turn should not grow this without bound.
@@ -48,9 +51,8 @@ Action Feed(char byte)
 	// Tab completes the draft.
 	if (c == '\t') {
 		if (g_draft.empty()) return Action::kIgnored;
-		g_queued    = g_draft;
+		g_queued.push_back(g_draft);
 		g_draft.clear();
-		g_hasQueued = true;
 		return Action::kQueued;
 	}
 
@@ -85,20 +87,32 @@ std::string Draft()
 	return g_draft;
 }
 
+void Enqueue(const std::string& text)
+{
+	if (text.empty()) return;
+	std::lock_guard<std::mutex> lock(g_mutex);
+	g_queued.push_back(text);
+}
+
 bool TakeQueued(std::string& out)
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
-	if (!g_hasQueued) return false;
-	out         = g_queued;
-	g_queued.clear();
-	g_hasQueued = false;
+	if (g_queued.empty()) return false;
+	out = g_queued.front();
+	g_queued.pop_front();
 	return true;
 }
 
 bool HasQueued()
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
-	return g_hasQueued;
+	return !g_queued.empty();
+}
+
+std::size_t QueuedCount()
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	return g_queued.size();
 }
 
 } // namespace turn_queue

@@ -276,9 +276,13 @@ void InstallStatusBar(const std::string& initial_status) {
 }
 
 namespace {
+std::recursive_mutex                  g_outputMutex;
 std::function<void()>                 g_recomposeHook;
 std::chrono::steady_clock::time_point g_lastRecompose;
 } // namespace
+
+OutputLock::OutputLock()  { g_outputMutex.lock(); }
+OutputLock::~OutputLock() { g_outputMutex.unlock(); }
 
 void SetStatusRecomposeHook(std::function<void()> hook) {
 	g_recomposeHook = std::move(hook);
@@ -293,6 +297,7 @@ void RecomposeStatusThrottled() {
 }
 
 void SetStatusBar(const std::string& status) {
+	OutputLock lock;
 	g_status_bar_text = status;
 	if (!g_status_bar_active) return;
 	if (g_term_dirty) refresh_dims();

@@ -21,6 +21,7 @@
 #include <editline/readline.h>
 #include "paths.h"
 #include "input_sanitize.h"
+#include "owner_relay.h"
 #include "tui.h"
 
 // ---------------------------------------------------------------------------
@@ -154,6 +155,28 @@ static int raw_getc_or_wake(FILE* f) {
             if (!g_stdin_blocked.load() && g_clear_edit_buffer_requested.exchange(false)) {
                 rl_replace_line("", 0);
                 rl_point = 0;
+            }
+            // A worker thread is waiting for something that must run on
+            // the thread that owns the terminal - a tool permission
+            // prompt. Serve it here, with the in-progress line parked
+            // and put back afterwards, so the menu neither steals the
+            // tty nor discards what the user had typed. See
+            // owner_relay.h.
+            if (!g_stdin_blocked.load() && owner_relay::HasPending()) {
+                std::string parked(rl_line_buffer ? rl_line_buffer : "");
+                const int   parkedPoint = rl_point;
+                if (!parked.empty()) {
+                    rl_replace_line("", 0);
+                    rl_point = 0;
+                    rl_redisplay();
+                }
+                while (owner_relay::ServePending()) {}
+                if (!parked.empty()) {
+                    rl_replace_line(parked.c_str(), 0);
+                    rl_point = parkedPoint <= static_cast<int>(parked.size())
+                             ? parkedPoint : static_cast<int>(parked.size());
+                    rl_redisplay();
+                }
             }
         }
 

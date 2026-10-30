@@ -25,6 +25,7 @@
 #include "image_util.h"
 #include "models.h"
 #include "notify.h"
+#include "owner_relay.h"
 #include "path_drop.h"
 #include "paths.h"
 #include "repl.h"
@@ -483,6 +484,12 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		return cli_layout::StatusRow(info, tui::TerminalWidth());
 	};
 
+	// This thread owns the terminal for the life of the session: it is
+	// the only tty reader, and anything a worker needs done here is
+	// posted back through owner_relay (see owner_relay.h).
+	owner_relay::Reset();
+	owner_relay::SetOwnerThread();
+
 	// Let the streaming path refresh the row mid-turn (queued draft).
 	tui::SetStatusRecomposeHook([&]() { tui::SetStatusBar(compose_status()); });
 
@@ -494,6 +501,9 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		~StatusFrameGuard() {
 			// Drop the hook before compose_status()'s captured locals die.
 			tui::SetStatusRecomposeHook(nullptr);
+			// Release any worker still waiting on the relay, or it would
+			// block forever on a main thread that has stopped serving.
+			owner_relay::Shutdown();
 			// Disable bracketed paste and drain stale input BEFORE
 			// resetting the scroll region so the terminal is in a clean
 			// state when the shell takes over.

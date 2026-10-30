@@ -28,6 +28,10 @@ namespace owner_relay {
 // before any worker is started.
 void SetOwnerThread();
 
+// True when the caller is the owner thread. Lets a caller take the
+// direct path instead of posting work to itself.
+bool IsOwnerThread();
+
 // Run `fn` on the owner thread and block until it has finished.
 //
 // Called from the owner thread itself, `fn` runs inline — a turn

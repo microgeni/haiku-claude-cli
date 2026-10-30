@@ -115,3 +115,48 @@ TEST_CASE("the draft is bounded, so a stuck key cannot grow it forever")
 	CHECK(turn_queue::Draft().size() <= 4096u);
 	turn_queue::End();
 }
+
+TEST_CASE("several drafts queue up and come back in order")
+{
+	turn_queue::Begin();
+	FeedAll("first");  turn_queue::Feed('\t');
+	FeedAll("second"); turn_queue::Feed('\t');
+	FeedAll("third");  turn_queue::Feed('\t');
+	CHECK(turn_queue::QueuedCount() == 3u);
+
+	// Order matters: these are follow-ups to each other.
+	std::string out;
+	REQUIRE(turn_queue::TakeQueued(out)); CHECK(out == "first");
+	REQUIRE(turn_queue::TakeQueued(out)); CHECK(out == "second");
+	REQUIRE(turn_queue::TakeQueued(out)); CHECK(out == "third");
+	CHECK_FALSE(turn_queue::TakeQueued(out));
+	CHECK(turn_queue::QueuedCount() == 0u);
+	turn_queue::End();
+}
+
+TEST_CASE("Enqueue adds a whole line without going through Feed")
+{
+	turn_queue::Begin();
+	turn_queue::Enqueue("a whole line");
+	turn_queue::Enqueue("");            // empty is not a message
+	CHECK(turn_queue::QueuedCount() == 1u);
+	std::string out;
+	REQUIRE(turn_queue::TakeQueued(out));
+	CHECK(out == "a whole line");
+	turn_queue::End();
+}
+
+TEST_CASE("ending a turn drops the draft but keeps the queue")
+{
+	turn_queue::Begin();
+	FeedAll("queued"); turn_queue::Feed('\t');
+	FeedAll("half typed");
+	turn_queue::End();
+	// The completed one survives for the REPL to collect; the
+	// uncompleted one does not.
+	CHECK(turn_queue::Draft().empty());
+	CHECK(turn_queue::QueuedCount() == 1u);
+	std::string out;
+	REQUIRE(turn_queue::TakeQueued(out));
+	CHECK(out == "queued");
+}
