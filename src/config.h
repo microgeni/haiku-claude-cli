@@ -52,6 +52,13 @@ struct Config {
 	// Extended-thinking token budget. 0 disables; > 0 enables a visible
 	// reasoning block before each reply (see api::g_thinking_budget).
 	int         thinking_budget         = 0;
+	// Terminal transcript style, config key "cli_layout":
+	// "modern" (default) is the glyph grammar — accent rules framing
+	// each block, "❯" user echo, one glyph row per tool call, a dim
+	// turn footer. "classic" restores the older "[tool: X -> N bytes]"
+	// meta lines. Only ever applied to an interactive TTY session; piped
+	// and one-shot output stays classic so scripts parsing it are safe.
+	std::string cli_layout              = "modern";
 	json        prices;
 	json        hooks;
 	json        mcp_servers;

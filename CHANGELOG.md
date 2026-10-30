@@ -8,6 +8,37 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A glyph transcript for the interactive CLI.** The terminal session
+  now frames each block the way a conversation reads rather than the way
+  a log file does: an accent rule and `❯` opening the user's message, a
+  dim rule around streamed reasoning closed by `∴ Thought for 3s ·
+  <title>`, an accent rule and `✳ Claude` opening the reply, one glyph
+  row per completed tool call (`▤ Read src/main.cpp  0.2s`, a red `×`
+  and `[exit 1]` when it failed), diffs hanging under their tool row
+  behind a dim `│` gutter, and a dim footer closing the turn with its
+  elapsed time, what it did and the wall clock.
+
+  Every row printed into scrollback is width-independent — a column-0
+  glyph and a fixed 40-column rule, never a full-width box — so resizing
+  the terminal cannot re-wrap and garble what is already there.
+
+  Off by default outside an interactive TTY: one-shot and piped output is
+  byte-identical to before, so anything parsing it is unaffected. Set
+  `"cli_layout": "classic"` in `config.json` to restore the previous
+  `[tool: X -> N bytes]` notices in the interactive session too.
+
+### Fixed
+
+- **Emoji that were rendering as nothing.** Haiku's Terminal has patchy
+  coverage of the astral plane: `U+1F527` has a glyph, `U+1F4D6` and
+  `U+1F4BB` do not, and `md::DisplayCols` reports 2 columns for all
+  three — so a missing emoji both drew blank and mis-measured by a
+  column. The tool-status spinner (🔧), the **PLAN** status badge (📋)
+  and the classic thinking label (💭) had all been printing empty; they
+  are now `▸`, `▣` and `∴`. New rule, enforced by a unit test: glyphs in
+  the transcript must be single-column BMP. `make glyph-probe` measures
+  a terminal's real advance per glyph if the set ever needs revisiting.
+
 - **A Docs view.** The project's documentation — README, ROADMAP,
   CHANGELOG, CLAUDE.md and `docs/*.md` — read in place: catalog on the
   left, the document rendered on the right through the same markdown

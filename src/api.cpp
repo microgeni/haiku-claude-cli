@@ -997,23 +997,42 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 
 			if (!tools::IsReadOnly(tname)) round_was_mutating = true;
 
-			const std::string tool_notice = "[tool: " + tname + " " + ShortInputSummary(tinput) + "]";
-			sink.OnMeta(tool_notice);
-			config::LogLine("tool " + tname + " input=" + ShortInputSummary(tinput));
+			const std::string tool_detail = ShortInputSummary(tinput);
+			sink.OnToolBegin(tname, tool_detail);
+			config::LogLine("tool " + tname + " input=" + tool_detail);
+
+			// Wall-clock cost of this call, reported on the completed row.
+			const auto tool_t0 = std::chrono::steady_clock::now();
+			auto tool_elapsed = [&tool_t0]() {
+				return std::chrono::duration<double>(
+					std::chrono::steady_clock::now() - tool_t0).count();
+			};
+			// Emit the one completed-call row for this tool.
+			auto emit_tool_row = [&](const tools::ToolResult& r,
+			                         const std::string& note) {
+				OutputSink::ToolRow row;
+				row.name    = tname;
+				row.detail  = tools::ArgSummary(tname, tinput, 0);
+				row.seconds = tool_elapsed();
+				row.ok      = !r.is_error;
+				row.bytes   = r.content.size();
+				row.note    = note;
+				sink.OnToolRow(row);
+			};
 
 			tools::ToolResult tres;
 			const json pre_payload = { {"tool_input", tinput} };
 			if (hooks::Fire(hooks::Event::PreToolUse, pre_payload, tname) == hooks::Outcome::Block) {
 				tres.content  = "hook blocked " + tname;
 				tres.is_error = true;
-				sink.OnMeta("[tool: " + tname + " -> blocked by hook]");
+				emit_tool_row(tres, "blocked by hook");
 			} else if (std::string denial;
 			           sink.AskPermission(tname, tinput, &denial) == Permission::Deny) {
 				tres.content  = denial.empty()
 				              ? "user denied permission to run " + tname
 				              : denial;
 				tres.is_error = true;
-				sink.OnMeta("[tool: " + tname + " -> denied]");
+				emit_tool_row(tres, "denied");
 			} else if (tname == "Task") {
 				const std::string sub_prompt = tinput.value("prompt", std::string{});
 				if (sub_prompt.empty()) {
@@ -1067,9 +1086,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 						aggregate.output_tokens += sub.output_tokens;
 					}
 				}
-				sink.OnMeta(tres.is_error
-					? "[tool: Task -> error]"
-					: "[tool: Task -> " + std::to_string(tres.content.size()) + " bytes]");
+				emit_tool_row(tres, {});
 				hooks::Fire(hooks::Event::PostToolUse,
 				            json{{"tool_input", tinput}, {"tool_result", tres.content},
 				                 {"is_error", tres.is_error}}, tname);
@@ -1078,15 +1095,13 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 				// CLI's TerminalSink ignores this phase string; the GUI tool
 				// log shows the whole command (no "…" truncation).
 				const std::string args = tools::ArgSummary(tname, tinput, 0);
-				std::string phase = "\xF0\x9F\x94\xA7 running " + tname;
+				std::string phase = "\xE2\x96\xB8 running " + tname; // U+25B8; astral emoji render blank on Haiku
 				if (!args.empty()) phase += ": " + args;
 				phase += "\xE2\x80\xA6";
 				sink.OnToolStatus(phase);
 				tres = tools::Run(tname, tinput);
 				sink.OnToolStatus("");   // done
-				sink.OnMeta(tres.is_error
-					? "[tool: " + tname + " -> error]"
-					: "[tool: " + tname + " -> " + std::to_string(tres.content.size()) + " bytes]");
+				emit_tool_row(tres, {});
 				hooks::Fire(hooks::Event::PostToolUse,
 				            json{{"tool_input", tinput}, {"tool_result", tres.content},
 				                 {"is_error", tres.is_error}}, tname);

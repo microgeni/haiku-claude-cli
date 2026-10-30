@@ -668,6 +668,32 @@ UNIT_CXXFLAGS := $(CXXSTD) $(WARN) -O1 -Itests/unit
 $(UNIT_BUILDDIR):
 	mkdir -p $(UNIT_BUILDDIR)
 
+# Visual harness for the terminal transcript grammar. Not part of
+# `make test` — it has no assertions; it exists so the glyph rows,
+# rules and emoji widths can be eyeballed in a real terminal without
+# spending an API call. Links src/cli_layout.cpp alone, which is only
+# possible because that module has no dependency on the TUI layer.
+.PHONY: layout-demo
+layout-demo: $(BUILDDIR)/layout-demo
+	@echo "built $(BUILDDIR)/layout-demo — run it in a real Terminal"
+
+$(BUILDDIR)/layout-demo: tests/visual/cli_layout_demo.cpp src/cli_layout.cpp \
+        src/cli_layout.h | $(BUILDDIR)
+	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
+	    tests/visual/cli_layout_demo.cpp src/cli_layout.cpp
+
+# Measures each tool glyph's real column advance by querying the cursor
+# position, and diffs that against md::DisplayCols(). Needs a real
+# terminal; see the file header. Links the pure md_text.cpp only.
+.PHONY: glyph-probe
+glyph-probe: $(BUILDDIR)/glyph-probe
+	@echo "built $(BUILDDIR)/glyph-probe — run it in a real Terminal"
+
+$(BUILDDIR)/glyph-probe: tests/visual/glyph_width_probe.cpp src/md_text.cpp \
+        src/md_text.h | $(BUILDDIR)
+	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
+	    tests/visual/glyph_width_probe.cpp src/md_text.cpp
+
 # md_text unit test — links only the pure md_text.cpp translation unit.
 $(UNIT_BUILDDIR)/md_text_test: tests/unit/md_text_test.cpp src/md_text.cpp \
         tests/unit/doctest.h | $(UNIT_BUILDDIR)
@@ -742,9 +768,19 @@ $(UNIT_BUILDDIR)/subagent_system_test: tests/unit/subagent_system_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
 	    tests/unit/subagent_system_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
 
+# cli_layout unit test — links src/cli_layout.cpp (dependency-free by
+# design: no tui.h, no BeAPI) plus the pure md_text.cpp, whose
+# DisplayCols() is the oracle the glyph-width invariant is checked
+# against.
+$(UNIT_BUILDDIR)/cli_layout_test: tests/unit/cli_layout_test.cpp src/cli_layout.cpp src/md_text.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/cli_layout_test.cpp src/cli_layout.cpp src/md_text.cpp
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/subagent_system_test \
              $(UNIT_BUILDDIR)/bench_test \
+             $(UNIT_BUILDDIR)/cli_layout_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \

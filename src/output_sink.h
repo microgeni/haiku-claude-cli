@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_OUTPUT_SINK_H
 #define HAIKU_CLAUDE_CLI_OUTPUT_SINK_H
 
+#include <cstddef>
 #include <string>
 #include <nlohmann/json.hpp>
 
@@ -55,6 +56,41 @@ struct OutputSink {
 
 	// A tool is starting or finishing. Empty `phase` = done.
 	virtual void OnToolStatus(const std::string& phase) = 0;
+
+	// A tool is about to run. `detail` is the one-line argument summary.
+	//
+	// Like OnToolRow below, the default reproduces the legacy meta line
+	// exactly. TerminalSink suppresses it under the modern layout,
+	// where the completed row supersedes the announcement.
+	virtual void OnToolBegin(const std::string& name,
+	                         const std::string& detail) {
+		OnMeta("[tool: " + name + " " + detail + "]");
+	}
+
+	// One completed tool call, as structured data rather than a
+	// pre-formatted notice. `detail` is the one-line argument summary,
+	// `seconds` the wall-clock duration, `note` an optional trailing
+	// annotation ("exit 1").
+	//
+	// The default implementation reproduces the legacy
+	// "[tool: X -> N bytes]" meta line byte for byte, so front-ends
+	// that render tool activity structurally (GUI, Telegram) or just
+	// echo meta (Telegram's log) are unaffected. Only TerminalSink
+	// overrides it, to draw the glyph row.
+	struct ToolRow {
+		std::string name;
+		std::string detail;
+		double      seconds = 0.0;
+		bool        ok      = true;
+		std::size_t bytes   = 0;
+		std::string note;
+	};
+
+	virtual void OnToolRow(const ToolRow& row) {
+		OnMeta(row.ok
+			? "[tool: " + row.name + " -> " + std::to_string(row.bytes) + " bytes]"
+			: "[tool: " + row.name + " -> error]");
+	}
 
 	// Request permission to run a destructive tool. Blocks until the
 	// user responds. Returns Allow or Deny. `denial_reason` may be null.

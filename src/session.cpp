@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,6 +19,7 @@
 
 #include "api.h"
 #include "agents.h"
+#include "cli_layout.h"
 #include "commands.h"
 #include "hooks.h"
 #include "image_util.h"
@@ -71,7 +73,32 @@ std::vector<std::string> shell_tokenize(const std::string& s) {
 	return out;
 }
 
-// True if `line` is a drag-and-drop from Tracker: one or more
+// Echo a submitted user message into the scrollback. Under the modern
+// layout this is the framed "❯ text" block; classic keeps the bare
+// "you> text" prompt echo.
+void echo_user_message(const std::string& line)
+{
+	if (!cli_layout::IsModern()) {
+		std::cout << tui::UserPrompt() << line << "\n" << std::flush;
+		return;
+	}
+	std::cout << cli_layout::TakeGap() << "\n"
+	          << cli_layout::Separator(true) << "\n";
+	// A multi-line message keeps its line breaks; each row is echoed
+	// under the same glyph so the block reads as one message.
+	std::istringstream iss(line);
+	std::string        row;
+	bool               first = true;
+	while (std::getline(iss, row)) {
+		std::cout << (first ? cli_layout::UserEcho(row)
+		                    : "  " + tui::Bold(row))
+		          << "\n";
+		first = false;
+	}
+	std::cout << cli_layout::ClosingSeparator(true) << "\n" << std::flush;
+}
+
+
 // tokens, every one an absolute path that stat-resolves. Bare
 // filenames without a leading slash are NOT treated as drops so the
 // user can still type "main.cpp" as a literal question.
@@ -285,6 +312,15 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	stats::RecordSession();
 	config::LogLine("session start (model=" + model + ")");
 
+	// The glyph transcript is an interactive-only affordance: it frames
+	// blocks with rules and prints a row per tool call, which is helpful
+	// on a terminal and noise in a pipe. tui:: stays the authoritative
+	// source of colour policy; cli_layout is told, so it needs no
+	// dependency on the terminal layer.
+	cli_layout::SetColorEnabled(tui::ColorEnabled());
+	if (isatty(STDOUT_FILENO))
+		cli_layout::SetLayout(cli_layout::LayoutFromString(cfg.cli_layout));
+
 	int turn_count         = 0;
 	int session_input      = 0;
 	int session_output     = 0;
@@ -311,7 +347,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	auto compose_status = [&]() {
 		std::string right;
 		if (api::PlanModeActive()) {
-			right = tui::Green("\xF0\x9F\x93\x8B PLAN"); // 📋 PLAN
+			right = tui::Green("\xE2\x96\xA3 PLAN"); // U+25A3; astral emoji render blank on Haiku
 		}
 		if (api::g_ludicrous_mode.load()) {
 			if (!right.empty()) right += tui::Dim("  \xC2\xB7  ");
@@ -415,6 +451,9 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		tui::SetStatusBar(compose_status()
 			+ "  " + tui::Dim("ctrl+x: amend"));
 
+		// Reset the per-turn tool counters the footer summarises.
+		cli_layout::BeginTurn();
+
 		TurnResult result = RunTurn(auth, model, max_tokens,
 		                            std::move(system_for_turn),
 		                            line, std::move(api_content),
@@ -433,6 +472,11 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		}
 
 		++turn_count;
+		// The dim rule closing the turn: elapsed, what the turn did,
+		// and the wall clock.
+		if (cli_layout::IsModern()) {
+			std::cout << cli_layout::TurnFooter(result.elapsed) << "\n" << std::flush;
+		}
 		session_input  += result.inputTokens;
 		session_output += result.outputTokens;
 		stats::RecordTurn(result.inputTokens, result.outputTokens,
@@ -507,7 +551,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			pending.clear();
 			tui::ClearInputRow();
 			tui::PositionCursorForChat();
-			std::cout << tui::UserPrompt() << line << "\n" << std::flush;
+			echo_user_message(line);
 			tui::PositionCursorForChat();
 		} else {
 			// libedit draws the prompt at the fixed input row N-2
@@ -531,7 +575,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			// Don't echo or dispatch an empty line — just loop back.
 			if (line.empty()) continue;
 			tui::PositionCursorForChat();
-			std::cout << tui::UserPrompt() << line << "\n" << std::flush;
+			echo_user_message(line);
 			tui::PositionCursorForChat();
 		}
 
