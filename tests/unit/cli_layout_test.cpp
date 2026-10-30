@@ -151,3 +151,130 @@ TEST_CASE("separator width is fixed, never the terminal width")
 	CHECK(cli_layout::Separator(true).size() == 40u * 3u);
 	CHECK(cli_layout::Separator(false).size() == 40u * 3u);
 }
+
+// ── status row ─────────────────────────────────────────────────────
+
+namespace {
+
+cli_layout::StatusInfo SampleStatus()
+{
+	cli_layout::StatusInfo info;
+	info.model         = "claude-sonnet-4-5-20250929";
+	info.turnCount     = 7;
+	info.sessionInput  = 48000;
+	info.sessionOutput = 3400;
+	info.contextTokens = 68000;
+	info.contextWindow = 200000;
+	info.cwd           = "~/Code/haiku-claude-cli";
+	info.gitBranch     = "dev";
+	return info;
+}
+
+} // namespace
+
+TEST_CASE("the status row never exceeds the terminal width")
+{
+	cli_layout::SetColorEnabled(false);
+	const auto info = SampleStatus();
+	// Every width from cramped to generous: a row wider than the
+	// terminal wraps and corrupts the fixed-bottom status frame, so
+	// this is the invariant that matters most.
+	for (int width = 20; width <= 200; ++width) {
+		const std::string row = cli_layout::StatusRow(info, width);
+		CHECK_MESSAGE(md::DisplayCols(row) <= static_cast<size_t>(width),
+			"row of " << md::DisplayCols(row) << " cols at width " << width);
+	}
+}
+
+TEST_CASE("the status row never exceeds its width with colour on")
+{
+	cli_layout::SetColorEnabled(true);
+	const auto info = SampleStatus();
+	for (int width = 20; width <= 200; ++width) {
+		const std::string row = cli_layout::StatusRow(info, width);
+		CHECK(md::DisplayCols(Plain(row)) <= static_cast<size_t>(width));
+	}
+	cli_layout::SetColorEnabled(false);
+}
+
+TEST_CASE("the model is the one segment that never drops")
+{
+	cli_layout::SetColorEnabled(false);
+	const auto info = SampleStatus();
+	for (int width = 20; width <= 200; ++width) {
+		const std::string row = cli_layout::StatusRow(info, width);
+		CHECK_MESSAGE(row.find("sonnet-4-5") != std::string::npos,
+			"model missing at width " << width);
+	}
+}
+
+TEST_CASE("the model name loses its vendor prefix and build date")
+{
+	cli_layout::SetColorEnabled(false);
+	const std::string row = cli_layout::StatusRow(SampleStatus(), 120);
+	CHECK(row.find("sonnet-4-5") != std::string::npos);
+	CHECK(row.find("claude-")    == std::string::npos);
+	CHECK(row.find("20250929")   == std::string::npos);
+}
+
+TEST_CASE("segments appear as the terminal gets wider, never the reverse")
+{
+	cli_layout::SetColorEnabled(false);
+	const auto info = SampleStatus();
+	// Monotonicity: once a piece of information is on screen it must
+	// stay on screen at every greater width. A version that chose the
+	// key hints independently of the left segments showed *less* at 80
+	// columns than at 60, which is disorienting as a window is dragged.
+	const std::vector<std::string> markers = {
+		"sonnet-4-5", "34%", "turn 7", "48k", "68k/200k",
+		"haiku-claude-cli", "(dev)", "/ commands",
+	};
+	for (const auto& marker : markers) {
+		int firstSeen = -1;
+		for (int width = 20; width <= 200; ++width) {
+			const bool present =
+				cli_layout::StatusRow(info, width).find(marker) != std::string::npos;
+			if (present && firstSeen < 0) firstSeen = width;
+			if (firstSeen >= 0)
+				CHECK_MESSAGE(present, "'" << marker << "' appeared at width "
+					<< firstSeen << " but is gone again at " << width);
+		}
+	}
+}
+
+TEST_CASE("an unknown context window hides the gauge rather than guessing")
+{
+	cli_layout::SetColorEnabled(false);
+	auto info = SampleStatus();
+	info.contextWindow = 0;
+	const std::string row = cli_layout::StatusRow(info, 160);
+	CHECK(row.find("%") == std::string::npos);
+	CHECK(row.find("[") == std::string::npos);
+}
+
+TEST_CASE("key hints describe the state, and only real affordances")
+{
+	cli_layout::SetColorEnabled(false);
+	const std::string idle = cli_layout::KeyHints(false);
+	const std::string busy = cli_layout::KeyHints(true);
+	CHECK(idle.find("/ commands") != std::string::npos);
+	CHECK(busy.find("ctrl+c")     != std::string::npos);
+	CHECK(idle != busy);
+	// "@ files" and "! shell" are hermes features this CLI lacks;
+	// advertising them would be a promise the prompt cannot keep.
+	CHECK(idle.find("@") == std::string::npos);
+	CHECK(idle.find("!") == std::string::npos);
+}
+
+TEST_CASE("badges survive even when every optional segment is dropped")
+{
+	cli_layout::SetColorEnabled(false);
+	auto info = SampleStatus();
+	info.badges = "PLAN";
+	// Live mode state must not be squeezed out by accounting detail.
+	for (int width = 40; width <= 200; ++width) {
+		const std::string row = cli_layout::StatusRow(info, width);
+		CHECK_MESSAGE(row.find("PLAN") != std::string::npos,
+			"badge missing at width " << width);
+	}
+}

@@ -6,7 +6,10 @@
 #include <ctime>
 #include <map>
 #include <sstream>
+#include <vector>
 #include <string>
+
+#include "md_text.h"
 
 namespace cli_layout {
 
@@ -23,6 +26,7 @@ constexpr const char* kReset  = "\x1b[0m";
 constexpr const char* kDim    = "\x1b[2m";
 constexpr const char* kBold   = "\x1b[1m";
 constexpr const char* kRed    = "\x1b[31m";
+constexpr const char* kAmber  = "\x1b[33m";
 
 // A reasoning title longer than this is elided.
 constexpr std::size_t kTitleMax = 72;
@@ -172,6 +176,82 @@ std::string Elide(const std::string& s)
 std::string Plural(int n, const char* singular, const char* plural)
 {
 	return std::to_string(n) + " " + (n == 1 ? singular : plural);
+}
+
+// Display columns of `s`, ignoring SGR escapes. The status row
+// right-aligns, so a colour escape counted as text would push the row
+// over and wrap it.
+int Cols(const std::string& s)
+{
+	std::string plain;
+	plain.reserve(s.size());
+	bool inEsc = false;
+	for (const char ch : s) {
+		if (inEsc) { if (ch == 'm') inEsc = false; continue; }
+		if (ch == '\x1b') { inEsc = true; continue; }
+		plain += ch;
+	}
+	return static_cast<int>(md::DisplayCols(plain));
+}
+
+// "claude-sonnet-4-6-20250219" → "sonnet-4-6". The vendor prefix and
+// the trailing build date are noise in a status row where every column
+// is contested.
+std::string ShortModel(const std::string& model)
+{
+	std::string out = model;
+	const std::string prefix = "claude-";
+	if (out.rfind(prefix, 0) == 0) out = out.substr(prefix.size());
+	// Strip a trailing -YYYYMMDD.
+	if (out.size() > 9) {
+		const std::string tail = out.substr(out.size() - 9);
+		if (tail[0] == '-'
+		    && tail.find_first_not_of("0123456789", 1) == std::string::npos)
+			out = out.substr(0, out.size() - 9);
+	}
+	return out;
+}
+
+// Compact token count: 940, 9.4k, 94k, 1.2M.
+std::string CompactTokens(int n)
+{
+	char buf[16];
+	if (n < 1000)      { std::snprintf(buf, sizeof(buf), "%d", n); }
+	else if (n < 10000){ std::snprintf(buf, sizeof(buf), "%.1fk", n / 1000.0); }
+	else if (n < 1000000) { std::snprintf(buf, sizeof(buf), "%dk", n / 1000); }
+	else               { std::snprintf(buf, sizeof(buf), "%.1fM", n / 1000000.0); }
+	return buf;
+}
+
+// The context gauge, as a fraction of the model's window.
+//
+// Built from U+2588 and plain spaces inside brackets — the same idiom
+// RenderBar() in stats.cpp has always shipped for /stats, so the one
+// non-ASCII glyph involved is already proven on this terminal. A
+// second shade (U+2591) would look better and is not worth an
+// unverified codepoint.
+const char* ContextStyle(double pct);
+
+std::string ContextGauge(double pct)
+{
+	constexpr int kCells = 8;
+	if (pct < 0.0)   pct = 0.0;
+	if (pct > 100.0) pct = 100.0;
+	const int filled = static_cast<int>(pct * kCells / 100.0 + 0.5);
+	std::string bar = "[";
+	for (int i = 0; i < filled; ++i)          bar += "\xE2\x96\x88"; // █
+	for (int i = 0; i < kCells - filled; ++i) bar += ' ';
+	bar += "]";
+	return Paint(ContextStyle(pct), bar);
+}
+
+// Context pressure reads green/amber/red, so a filling window is
+// noticeable before auto-compact fires at 80%.
+const char* ContextStyle(double pct)
+{
+	if (pct >= 85.0) return kRed;
+	if (pct >= 65.0) return kAmber;
+	return kDim;
 }
 
 } // namespace
@@ -344,7 +424,6 @@ std::string TurnFooter(double seconds)
 // ── per-turn accounting ────────────────────────────────────────────
 
 void BeginTurn() { g_turn = TurnCounters{}; }
-
 void NoteTool(const std::string& name, bool ok)
 {
 	if (!ok) { ++g_turn.failures; return; }
@@ -361,6 +440,149 @@ void NoteTool(const std::string& name, bool ok)
 		++g_turn.commands;
 	else
 		++g_turn.others;
+}
+
+// ── status row ─────────────────────────────────────────────────────
+
+std::string KeyHints(bool busy)
+{
+	// One compact form, deliberately not a tiered or width-adaptive
+	// one. Both of those were tried: a segment that changes size based
+	// on leftover room steals columns from the segments behind it, so
+	// widening the terminal could drop the token counts or shrink the
+	// hints back down. A fixed-width segment at a fixed priority is
+	// what keeps the row monotonic, and the full key list belongs in
+	// /help and the welcome banner anyway.
+	//
+	// Only ever advertise what actually works. "@ files" and "! shell"
+	// are hermes affordances this CLI does not have yet; printing them
+	// would be a promise the prompt cannot keep.
+	const auto key = [](const char* k, const char* what) {
+		return Paint(kBold, k) + Paint(kDim, std::string(" ") + what);
+	};
+	const std::string dot = Paint(kDim, " \xC2\xB7 ");
+
+	if (busy) return key("ctrl+x", "amend") + dot + key("ctrl+c", "stop");
+	return key("/", "commands") + dot + key("tab", "complete");
+}
+
+std::string StatusRow(const StatusInfo& info, int width)
+{
+	if (width <= 0) width = 80;
+
+	const std::string dot = Paint(kDim, " \xC2\xB7 "); // ·
+
+	// A segment's place on screen and its claim on scarce columns are
+	// two different orderings, so both are explicit.
+	//
+	// Filling takes a strict *prefix* of the priority order — it stops
+	// at the first segment that does not fit rather than skipping it
+	// and trying cheaper ones. That is what makes the row monotonic:
+	// the set on screen at one width is always a subset of the set at
+	// any greater width, so dragging a window wider only ever adds.
+	// Skipping broke that (68k/200k appeared at 51 columns, vanished at
+	// 137 when the longer cwd segment displaced it), and a status row
+	// that loses information as the terminal grows is disorienting.
+	//
+	// Priorities therefore run cheapest-useful first, with the long
+	// path last; `order` is where each lands on screen.
+	struct Seg {
+		int         priority = 0;
+		int         order    = 0;
+		std::string text;
+		bool        right    = false;
+		bool        shown    = false;
+	};
+	std::vector<Seg> segs;
+	auto add = [&segs](int priority, int order, std::string text,
+	                   bool right = false) {
+		if (!text.empty())
+			segs.push_back({ priority, order, std::move(text), right, false });
+	};
+
+	add(0, 0, Paint(kAccent, "\xE2\x96\xA3") + " "          // ▣
+	          + Paint(kBold, ShortModel(info.model)));
+
+	if (info.busy && !info.activity.empty()) {
+		std::string act = info.activity;
+		if (info.elapsed >= 1.0) {
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), " %.0fs", info.elapsed);
+			act += buf;
+		}
+		add(1, 1, Paint(kDim, act));
+	}
+
+	if (info.contextWindow > 0 && info.contextTokens > 0) {
+		const double pct = 100.0 * info.contextTokens / info.contextWindow;
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "%.0f%%", pct);
+		add(2, 2, ContextGauge(pct) + " " + Paint(ContextStyle(pct), buf));
+		add(6, 3, Paint(kDim, CompactTokens(info.contextTokens) + "/"
+		                + CompactTokens(info.contextWindow)));
+	}
+	if (info.turnCount > 0)
+		add(3, 4, Paint(kDim, "turn " + std::to_string(info.turnCount)));
+	if (info.sessionInput > 0 || info.sessionOutput > 0)
+		add(4, 5, Paint(kDim, "\xE2\x86\x91 " + CompactTokens(info.sessionInput)
+		                + " \xE2\x86\x93 " + CompactTokens(info.sessionOutput)));
+	// The hints earn their columns ahead of the path: knowing what the
+	// keys do is worth more than knowing where you are.
+	add(5, 7, KeyHints(info.busy), /*right=*/true);
+	if (!info.cwd.empty()) {
+		std::string where = info.cwd;
+		if (!info.gitBranch.empty()) where += " (" + info.gitBranch + ")";
+		add(7, 6, Paint(kDim, where));
+	}
+
+	// Badges are live mode state, pinned right and exempt from the
+	// prefix fill: they drop only if they cannot coexist with the model.
+	std::string badges = info.badges;
+	if (!badges.empty() && Cols(segs[0].text) + Cols(badges) + 3 > width)
+		badges.clear();
+
+	std::vector<Seg*> byPriority;
+	for (auto& s : segs) byPriority.push_back(&s);
+	std::sort(byPriority.begin(), byPriority.end(),
+	          [](const Seg* a, const Seg* b) { return a->priority < b->priority; });
+
+	// `used` counts everything claimed so far plus the single blank
+	// column that must separate the two halves.
+	int used = 1 + (badges.empty() ? 0 : Cols(badges) + 1);
+	for (Seg* s : byPriority) {
+		const int sep  = (used == 1) ? 0 : 3; // separator columns
+		const int need = sep + Cols(s->text);
+		if (used + need + 1 > width) break;   // prefix, not a filter
+		s->shown = true;
+		used += need;
+	}
+
+	// Render: left half in display order, right half pinned to the end.
+	std::sort(segs.begin(), segs.end(),
+	          [](const Seg& a, const Seg& b) { return a.order < b.order; });
+	std::string out   = " ";
+	std::string right = badges;
+	bool        first = true;
+	for (const Seg& s : segs) {
+		if (!s.shown) continue;
+		if (s.right) {
+			if (!right.empty()) right += dot;
+			right += s.text;
+			continue;
+		}
+		if (!first) out += dot;
+		out += s.text;
+		first = false;
+	}
+
+	if (right.empty()) return out;
+
+	// Pad so the row is exactly `width` columns: no trailing space, or
+	// the total would overshoot by one.
+	const int gap = width - Cols(out) - Cols(right);
+	out += std::string(gap > 0 ? gap : 1, ' ');
+	out += right;
+	return out;
 }
 
 } // namespace cli_layout

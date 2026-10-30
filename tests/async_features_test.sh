@@ -183,20 +183,32 @@ grep -q '!result\.cancelledInput\.empty()' "$SESS" \
 pass
 
 # ── B14: status bar shows ctrl+x hint while the turn is in flight ────────────
+# The hint itself moved into cli_layout::KeyHints(busy) when the status row
+# gained real segments; session.cpp now raises a turn_busy flag that selects
+# it. The guarantee under test is unchanged: while a turn runs, the status row
+# must tell the user ctrl+x amends, and the busy state must be set before
+# RunTurn() is entered (not after it returns, which would be useless).
 step "B14: status bar is updated with a ctrl+x hint before the turn runs"
-grep -q 'ctrl+x.*amend\|ctrl+x:amend' "$SESS" \
-    || fail "ctrl+x: amend hint not found in $SESS"
-# The hint must appear inside run_turn, before the RunTurn() call.
+LAYOUT_SRC="src/cli_layout.cpp"
+grep -q 'ctrl+x' "$LAYOUT_SRC" \
+    || fail "ctrl+x amend hint not found in $LAYOUT_SRC KeyHints()"
+grep -q 'busy' "$LAYOUT_SRC" \
+    || fail "KeyHints() in $LAYOUT_SRC does not branch on busy state"
+# The busy flag must be raised inside run_turn, before the RunTurn() call.
 LINE_RUN=$(grep -n 'auto run_turn' "$SESS" | head -1 | cut -d: -f1)
 LINE_HINT=$(awk -v after="$LINE_RUN" \
-    'NR > after && /ctrl\+x/ {print NR; exit}' "$SESS")
+    'NR > after && /turn_busy[[:space:]]*=[[:space:]]*true/ {print NR; exit}' "$SESS")
 LINE_CALL=$(awk -v after="$LINE_RUN" \
     'NR > after && /RunTurn\(/ {print NR; exit}' "$SESS")
 [ -n "$LINE_RUN"  ] || fail "run_turn lambda not found in $SESS"
-[ -n "$LINE_HINT" ] || fail "ctrl+x hint not found in run_turn in $SESS"
+[ -n "$LINE_HINT" ] || fail "turn_busy = true not found in run_turn in $SESS"
 [ -n "$LINE_CALL" ] || fail "RunTurn() call not found in run_turn in $SESS"
 [ "$LINE_HINT" -lt "$LINE_CALL" ] \
-    || fail "ctrl+x hint (L$LINE_HINT) must be set before RunTurn() (L$LINE_CALL)"
+    || fail "turn_busy (L$LINE_HINT) must be set before RunTurn() (L$LINE_CALL)"
+# ...and lowered again afterwards, or the hint would outlive the turn.
+LINE_CLEAR=$(awk -v after="$LINE_CALL" \
+    'NR > after && /turn_busy[[:space:]]*=[[:space:]]*false/ {print NR; exit}' "$SESS")
+[ -n "$LINE_CLEAR" ] || fail "turn_busy is never cleared after RunTurn() in $SESS"
 pass
 
 # ── B15: status bar is restored after the turn completes (hint removed) ───────

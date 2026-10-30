@@ -27,6 +27,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `"cli_layout": "classic"` in `config.json` to restore the previous
   `[tool: X -> N bytes]` notices in the interactive session too.
 
+- **A status row that says something.** The bottom row grew from
+  `model · turn · ↑ · ↓ · max` into real segments: the model (minus its
+  vendor prefix and build date), a context gauge that turns amber at 65%
+  and red at 85% so a filling window is visible before auto-compact
+  fires, tokens used against the window, the turn count, session token
+  flow, the working directory with its git branch, and key hints that
+  change with state — `/ commands · tab complete` when idle,
+  `ctrl+x amend · ctrl+c stop` while a turn runs. Mode badges (PLAN,
+  LUDICROUS, remote control) keep their place at the right.
+
+  Segments are filled as a strict prefix of a priority order, so the row
+  is *monotonic*: widening the terminal only ever adds information. The
+  branch comes from reading `.git` directly rather than forking git on
+  every repaint, and handles worktrees and detached HEAD.
+
 ### Fixed
 
 - **Emoji that were rendering as nothing.** Haiku's Terminal has patchy

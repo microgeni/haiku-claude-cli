@@ -678,9 +678,9 @@ layout-demo: $(BUILDDIR)/layout-demo
 	@echo "built $(BUILDDIR)/layout-demo — run it in a real Terminal"
 
 $(BUILDDIR)/layout-demo: tests/visual/cli_layout_demo.cpp src/cli_layout.cpp \
-        src/cli_layout.h | $(BUILDDIR)
+        src/cli_layout.h src/md_text.cpp | $(BUILDDIR)
 	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
-	    tests/visual/cli_layout_demo.cpp src/cli_layout.cpp
+	    tests/visual/cli_layout_demo.cpp src/cli_layout.cpp src/md_text.cpp
 
 # Measures each tool glyph's real column advance by querying the cursor
 # position, and diffs that against md::DisplayCols(). Needs a real

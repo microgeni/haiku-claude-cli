@@ -98,6 +98,38 @@ int main()
 	std::cout << cli_layout::ToolRow("Bash", "", 0.0, false, "")
 	          << std::string(24 - 4, ' ') << "|\n";
 
+	Heading("status row at several widths");
+	cli_layout::StatusInfo st;
+	st.model         = "claude-sonnet-4-5-20250929";
+	st.turnCount     = 7;
+	st.sessionInput  = 48000;
+	st.sessionOutput = 3400;
+	st.contextTokens = 68000;
+	st.contextWindow = 200000;
+	st.cwd           = "~/Code/Projects/haiku-claude-cli";
+	st.gitBranch     = "dev";
+	std::cout << "\n";
+	for (const int w : { 100, 80, 60, 40 }) {
+		std::printf("%3d |", w);
+		std::cout << cli_layout::StatusRow(st, w) << "|\n";
+	}
+	std::cout << "\nbusy, and with a mode badge:\n\n";
+	st.busy     = true;
+	st.activity = "running tests";
+	st.elapsed  = 14.0;
+	st.badges   = "\x1b[32m\xE2\x96\xA3 PLAN\x1b[0m";
+	for (const int w : { 100, 80, 60 }) {
+		std::printf("%3d |", w);
+		std::cout << cli_layout::StatusRow(st, w) << "|\n";
+	}
+	std::cout << "\ncontext pressure (gauge turns amber at 65%, red at 85%):\n\n";
+	st.busy = false; st.activity.clear(); st.badges.clear();
+	for (const int pct : { 10, 50, 70, 90 }) {
+		st.contextTokens = st.contextWindow * pct / 100;
+		std::printf("%3d%% |", pct);
+		std::cout << cli_layout::StatusRow(st, 80) << "|\n";
+	}
+
 	Heading("classic layout (unchanged legacy output)");
 	cli_layout::SetLayout(cli_layout::Layout::Classic);
 	std::cout << "\nIsModern() = " << (cli_layout::IsModern() ? "true" : "false")

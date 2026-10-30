@@ -98,7 +98,74 @@ void echo_user_message(const std::string& line)
 	std::cout << cli_layout::ClosingSeparator(true) << "\n" << std::flush;
 }
 
+// Current git branch for the work tree containing `dir`, or empty.
+//
+// Reads .git directly rather than shelling out: this runs on every
+// status-bar repaint, and forking a process per repaint would be
+// absurd. Handles the worktree/submodule form where .git is a file
+// containing "gitdir: <path>", and falls back to a short commit hash
+// when HEAD is detached.
+std::string git_branch(const std::string& dir)
+{
+	// Walk up until a .git appears, stopping at the filesystem root.
+	std::string probe = dir;
+	std::string gitPath;
+	for (int depth = 0; depth < 64 && !probe.empty(); ++depth) {
+		struct stat st;
+		const std::string candidate = probe + "/.git";
+		if (::stat(candidate.c_str(), &st) == 0) { gitPath = candidate; break; }
+		const auto slash = probe.rfind('/');
+		if (slash == std::string::npos || slash == 0) break;
+		probe = probe.substr(0, slash);
+	}
+	if (gitPath.empty()) return {};
 
+	// A .git *file* points at the real git dir (worktrees, submodules).
+	struct stat st;
+	if (::stat(gitPath.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+		std::ifstream f(gitPath);
+		std::string   line;
+		if (!std::getline(f, line)) return {};
+		const std::string tag = "gitdir:";
+		if (line.rfind(tag, 0) != 0) return {};
+		std::string target = line.substr(tag.size());
+		while (!target.empty() && (target.front() == ' ' || target.front() == '\t'))
+			target.erase(target.begin());
+		while (!target.empty() && (target.back() == '\r' || target.back() == '\n'))
+			target.pop_back();
+		if (target.empty()) return {};
+		gitPath = target.front() == '/' ? target : probe + "/" + target;
+	}
+
+	std::ifstream head(gitPath + "/HEAD");
+	std::string   line;
+	if (!std::getline(head, line)) return {};
+	while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+		line.pop_back();
+
+	const std::string ref = "ref: refs/heads/";
+	if (line.rfind(ref, 0) == 0) return line.substr(ref.size());
+	// Detached HEAD: show an abbreviated hash.
+	if (line.size() >= 7
+	    && line.find_first_not_of("0123456789abcdef") == std::string::npos)
+		return line.substr(0, 7);
+	return {};
+}
+
+// Replace a leading $HOME with "~" so the status row spends its
+// columns on the part of the path that varies.
+std::string tilde_path(const std::string& dir)
+{
+	const char* home = ::getenv("HOME");
+	if (home == nullptr || *home == '\0') return dir;
+	const std::string h(home);
+	if (dir == h) return "~";
+	if (dir.size() > h.size() && dir.rfind(h, 0) == 0 && dir[h.size()] == '/')
+		return "~" + dir.substr(h.size());
+	return dir;
+}
+
+// True if `line` is a drag-and-drop from Tracker: one or more
 // tokens, every one an absolute path that stat-resolves. Bare
 // filenames without a leading slash are NOT treated as drops so the
 // user can still type "main.cpp" as a literal question.
@@ -325,6 +392,28 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	int session_input      = 0;
 	int session_output     = 0;
 
+	// The last turn's prompt size, which is what "context used" means:
+	// the window is consumed by what we send, not by the whole session's
+	// cumulative traffic. Drives the status row's gauge.
+	int last_input_tokens  = 0;
+
+	// Where the session is running, resolved once. The status row shows
+	// it with the current branch; neither changes mid-session.
+	std::string cwd_label;
+	std::string branch_label;
+	{
+		char buf[PATH_MAX];
+		if (::getcwd(buf, sizeof(buf)) != nullptr) {
+			cwd_label    = tilde_path(buf);
+			branch_label = git_branch(buf);
+		}
+	}
+
+	// Live turn state for the status row, set while a turn is in flight.
+	bool        turn_busy     = false;
+	std::string turn_activity;
+	double      turn_started   = 0.0;
+
 	// Notification state — start from config, toggleable at runtime
 	// via `/notify on|off|<seconds>`.
 	bool   notify_enabled       = cfg.notify_enabled;
@@ -347,7 +436,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	auto compose_status = [&]() {
 		std::string right;
 		if (api::PlanModeActive()) {
-			right = tui::Green("\xE2\x96\xA3 PLAN"); // U+25A3; astral emoji render blank on Haiku
+			right = tui::Green("\xE2\x96\xA3 PLAN"); // ▣ PLAN
 		}
 		if (api::g_ludicrous_mode.load()) {
 			if (!right.empty()) right += tui::Dim("  \xC2\xB7  ");
@@ -360,8 +449,30 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 				right += tui::Yellow(" \xC2\xB7 muted");
 			}
 		}
-		return models::FormatStatusRow(model, turn_count, session_input,
-								 session_output, max_tokens, right);
+
+		if (!cli_layout::IsModern()) {
+			return models::FormatStatusRow(model, turn_count, session_input,
+									 session_output, max_tokens, right);
+		}
+
+		cli_layout::StatusInfo info;
+		info.model         = model;
+		info.turnCount     = turn_count;
+		info.sessionInput  = session_input;
+		info.sessionOutput = session_output;
+		info.contextTokens = last_input_tokens;
+		info.contextWindow = models::DetectContextWindow(model, compact_window_override);
+		info.cwd           = cwd_label;
+		info.gitBranch     = branch_label;
+		info.badges        = right;
+		info.busy          = turn_busy;
+		info.activity      = turn_activity;
+		if (turn_busy && turn_started > 0.0) {
+			info.elapsed = std::chrono::duration<double>(
+				std::chrono::steady_clock::now().time_since_epoch()).count()
+				- turn_started;
+		}
+		return cli_layout::StatusRow(info, tui::TerminalWidth());
 	};
 
 	// Install the fixed-bottom status frame first. This clears the
@@ -448,8 +559,11 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	                    json snapshot,
 	                    std::string system_for_turn) -> bool {
 		// Status hint while the turn is in flight (Ctrl+X to amend).
-		tui::SetStatusBar(compose_status()
-			+ "  " + tui::Dim("ctrl+x: amend"));
+		turn_busy     = true;
+		turn_activity = "working";
+		turn_started  = std::chrono::duration<double>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+		tui::SetStatusBar(compose_status());
 
 		// Reset the per-turn tool counters the footer summarises.
 		cli_layout::BeginTurn();
@@ -461,6 +575,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		                            remote.get());
 
 		// Restore normal status bar.
+		turn_busy     = false;
+		turn_activity.clear();
+		turn_started  = 0.0;
+		if (result.inputTokens > 0) last_input_tokens = result.inputTokens;
 		tui::SetStatusBar(compose_status());
 
 		if (!result.ok) {

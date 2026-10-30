@@ -118,6 +118,40 @@ std::string TurnFooter(double seconds);
 void BeginTurn();
 void NoteTool(const std::string& name, bool ok);
 
+// ── status row ─────────────────────────────────────────────────────
+
+// Everything the bottom status row can show. The caller gathers it;
+// this module only formats, which is what keeps StatusRow() a pure
+// function of its inputs and therefore unit-testable at any width.
+struct StatusInfo {
+	std::string model;              // full id; shortened for display
+	int         turnCount     = 0;
+	int         sessionInput   = 0;
+	int         sessionOutput  = 0;
+	int         contextTokens  = 0; // last turn's input tokens; 0 = unknown
+	int         contextWindow  = 0; // 0 = unknown
+	std::string cwd;                // already ~-shortened by the caller
+	std::string gitBranch;          // empty when not in a work tree
+	std::string badges;             // pre-coloured PLAN / LUDICROUS / remote
+	bool        busy          = false;
+	std::string activity;           // what is happening, while busy
+	double      elapsed       = 0.0; // seconds into the current turn
+};
+
+// Render the status row to exactly `width` columns.
+//
+// Segments are added in priority order while they fit, rather than
+// switching between hard-coded width tiers: the model never drops, the
+// key hints go first, and a narrow terminal degrades gracefully instead
+// of falling off a cliff at a magic number. Right-aligned content is
+// positioned with this module's own ANSI-aware column count, so SGR
+// escapes in the badges cannot push the row over.
+std::string StatusRow(const StatusInfo& info, int width);
+
+// The key hints shown at the right of the status row: what actually
+// does something in the current state. Exposed for testing.
+std::string KeyHints(bool busy);
+
 } // namespace cli_layout
 
 #endif // HAIKU_CLAUDE_CLI_CLI_LAYOUT_H
