@@ -100,6 +100,21 @@ std::vector<std::string> g_completed_lines;
 } // namespace
 
 // Write directly to the terminal.
+// Supplies the live draft, when one is being edited during a turn.
+// draw_fixed_frame() clears row N-2 on every status update, so without
+// this the draft was wiped several times a second.
+static std::function<bool(std::string&, std::string&, std::size_t&)>
+	g_draftProvider;
+
+// Build the on-screen content of the draft row: prompt, text, and the
+// cursor in reverse video, horizontally scrolled to keep the cursor
+// visible. Shared by DrawDraftRow() and draw_fixed_frame() so row N-2
+// has exactly one renderer and they cannot disagree.
+static std::string build_draft_row(const std::string& prompt,
+                                   const std::string& text,
+                                   std::size_t        cursorByte,
+                                   int                termCols);
+
 static void DirectWrite(const std::string& s) {
 	if (s.empty()) return;
 	const ssize_t n = ::write(fileno(stdout), s.data(), s.size());
@@ -212,7 +227,15 @@ void draw_fixed_frame(int rows, int cols, const std::string& status) {
 
 	out += "\x1b[";
 	out += std::to_string(rows - 2);
-	out += ";1H\x1b[2K";                          // row N-2 input (blank)
+	out += ";1H\x1b[2K";                          // row N-2 input
+	// A live draft owns this row while a turn runs; blanking it here is
+	// what made the prompt appear to be overwritten constantly.
+	if (g_draftProvider) {
+		std::string dp, dt;
+		std::size_t dc = 0;
+		if (g_draftProvider(dp, dt, dc))
+			out += build_draft_row(dp, dt, dc, cols);
+	}
 
 	out += "\x1b[";
 	out += std::to_string(rows - 1);
@@ -280,6 +303,12 @@ std::recursive_mutex                  g_outputMutex;
 std::function<void()>                 g_recomposeHook;
 std::chrono::steady_clock::time_point g_lastRecompose;
 } // namespace
+
+void SetDraftProvider(
+	std::function<bool(std::string&, std::string&, std::size_t&)> provider) {
+	const OutputLock lock;
+	g_draftProvider = std::move(provider);
+}
 
 OutputLock::OutputLock()  { g_outputMutex.lock(); }
 OutputLock::~OutputLock() { g_outputMutex.unlock(); }
@@ -413,18 +442,17 @@ void RepaintInputRow(const std::string& prompt) {
 // draft row can measure an ANSI-bearing prompt.
 namespace { int display_width(const std::string& s); }
 
-void DrawDraftRow(const std::string& prompt,
-                  const std::string& text,
-                  std::size_t        cursorCols) {
-	if (!g_status_bar_active) return;
-	const OutputLock lock;
-	if (g_term_dirty) refresh_dims();
-	if (g_cached_term_rows < kStatusBarRows + 1) return;
+static std::string build_draft_row(const std::string& prompt,
+                                   const std::string& text,
+                                   std::size_t        cursorByte,
+                                   int                termCols)
+{
+	const int promptCols = display_width(prompt);
+	const int avail      = termCols - promptCols - 1;
+	if (avail <= 0) return {};
 
-	const int  input_row    = g_cached_term_rows - 2;
-	const int  promptCols   = display_width(prompt);
-	const int  avail        = g_cached_term_cols - promptCols - 1;
-	if (avail <= 0) return;
+	if (cursorByte > text.size()) cursorByte = text.size();
+	const std::size_t cursorCols = md::DisplayCols(text.substr(0, cursorByte));
 
 	// Horizontal scroll: keep the cursor on screen when the draft is
 	// longer than the row, like any single-line field.
@@ -432,29 +460,61 @@ void DrawDraftRow(const std::string& prompt,
 	if (static_cast<int>(cursorCols) > avail - 1)
 		skipCols = cursorCols - static_cast<std::size_t>(avail - 1);
 
-	// Clip by display columns, not bytes, so a multi-byte character is
-	// never cut in half.
-	std::string shown = text;
+	// Split at the cursor so it can be drawn in reverse video.
+	std::string before = text.substr(0, cursorByte);
+	std::string at     = " ";
+	std::string after;
+	if (cursorByte < text.size()) {
+		std::size_t n = 1;
+		while (cursorByte + n < text.size()
+		       && (static_cast<unsigned char>(text[cursorByte + n]) & 0xC0) == 0x80)
+			++n;
+		at    = text.substr(cursorByte, n);
+		after = text.substr(cursorByte + n);
+	}
+
+	// Drop `skipCols` display columns from the front of `before`.
 	if (skipCols > 0) {
-		// Drop `skipCols` columns from the front.
 		std::size_t i = 0, cols = 0;
-		while (i < shown.size() && cols < skipCols) {
+		while (i < before.size() && cols < skipCols) {
 			std::size_t n = 1;
-			while (i + n < shown.size()
-			       && (static_cast<unsigned char>(shown[i + n]) & 0xC0) == 0x80) ++n;
-			cols += md::DisplayCols(shown.substr(i, n));
+			while (i + n < before.size()
+			       && (static_cast<unsigned char>(before[i + n]) & 0xC0) == 0x80) ++n;
+			cols += md::DisplayCols(before.substr(i, n));
 			i    += n;
 		}
-		shown = shown.substr(i);
+		before = before.substr(i);
 	}
-	shown = md::ClipCols(shown, static_cast<std::size_t>(avail));
 
-	const int cursorAt = promptCols + 1
-	                   + static_cast<int>(cursorCols - skipCols);
-	DirectWrite("\x1b[" + std::to_string(input_row) + ";1H\x1b[2K"
-	            + prompt + shown
-	            + "\x1b[" + std::to_string(input_row) + ";"
-	            + std::to_string(cursorAt) + "H");
+	const int used = static_cast<int>(md::DisplayCols(before))
+	               + static_cast<int>(md::DisplayCols(at));
+	if (used < avail)
+		after = md::ClipCols(after, static_cast<std::size_t>(avail - used));
+	else
+		after.clear();
+
+	return prompt + before + "\x1b[7m" + at + "\x1b[0m" + after;
+}
+
+void DrawDraftRow(const std::string& prompt,
+                  const std::string& text,
+                  std::size_t        cursorByte) {
+	if (!g_status_bar_active) return;
+	const OutputLock lock;
+	if (g_term_dirty) refresh_dims();
+	if (g_cached_term_rows < kStatusBarRows + 1) return;
+
+	const int input_row = g_cached_term_rows - 2;
+	// A balanced DECSC/DECRC pair, as draw_fixed_frame() uses: borrow
+	// the cursor and put it back. Leaving the hardware cursor on this
+	// row is what made the streaming path write over the draft, since
+	// it writes wherever the cursor happens to be.
+	std::string out;
+	out += "\x1b""7";
+	out += "\x1b[" + std::to_string(input_row) + ";1H\x1b[2K";
+	out += build_draft_row(prompt, text, cursorByte, g_cached_term_cols);
+	out += "\x1b""8";
+	DirectWrite(out);
 }
 
 void PositionCursorForChat() {

@@ -495,6 +495,18 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	owner_relay::SetPostNotifier([]() { repl::WakeReadMessage(); });
 
 
+	// The fixed frame repaints row N-2 on every status update; this is
+	// how it learns there is a live draft to redraw there rather than
+	// blank. Reports false between turns, when libedit owns the row.
+	tui::SetDraftProvider([](std::string& prompt, std::string& text,
+	                         std::size_t& cursor) {
+		if (!turn_queue::Active()) return false;
+		prompt = tui::UserPrompt();
+		text   = turn_queue::Draft();
+		cursor = turn_queue::DraftCursor();
+		return true;
+	});
+
 	// Let the streaming path refresh the row mid-turn (queued draft).
 	tui::SetStatusRecomposeHook([&]() { tui::SetStatusBar(compose_status()); });
 
@@ -506,6 +518,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		~StatusFrameGuard() {
 			// Drop the hook before compose_status()'s captured locals die.
 			tui::SetStatusRecomposeHook(nullptr);
+			tui::SetDraftProvider(nullptr);
 			// Release any worker still waiting on the relay, or it would
 			// block forever on a main thread that has stopped serving.
 			owner_relay::Shutdown();

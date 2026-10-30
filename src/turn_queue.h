@@ -47,11 +47,15 @@ void End();
 // byte the guard sees.
 Action Feed(char byte);
 
+// Whether a turn is open for collecting, i.e. whether the live draft
+// owns the input row. False between turns, when libedit owns it.
+bool Active();
+
 // The draft so far. Empty when nothing has been typed.
 std::string Draft();
 
-// Display columns before the cursor within Draft(), for placing the
-// terminal cursor when the live prompt is repainted.
+// Byte offset of the cursor within Draft(), for drawing it when the
+// live prompt is repainted.
 std::size_t DraftCursor();
 
 // Queue `text` directly, without going through Feed(). Used once the

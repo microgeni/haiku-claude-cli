@@ -158,13 +158,28 @@ void RepaintInputRow(const std::string& prompt);
 // cursor inside it, so the row behaves like a prompt while a turn is
 // still streaming above it.
 //
-// `cursorCols` is display columns from the start of `text`. When the
-// text is wider than the row it scrolls horizontally to keep the
-// cursor visible, the same way a single-line field does. Takes
-// OutputLock, so it cannot interleave with streamed output.
+// `cursorByte` is a byte offset into `text`; the cursor is drawn in
+// reverse video at that character. When the text is wider than the row
+// it scrolls horizontally to keep the cursor visible.
+//
+// The cursor is drawn rather than placed: leaving the *hardware*
+// cursor on this row makes the streaming path write over the draft,
+// because it writes wherever the cursor is. Like the status frame,
+// this is a balanced DECSC/DECRC pair, so it borrows the terminal
+// cursor and puts it back and a half-written streamed line survives.
+// Takes OutputLock, so it cannot interleave with streamed output.
 void DrawDraftRow(const std::string& prompt,
                   const std::string& text,
-                  std::size_t        cursorCols);
+                  std::size_t        cursorByte);
+
+// Tell the status frame how to find the live draft.
+//
+// Every status-bar update repaints the whole fixed frame, including
+// row N-2, so without this the draft was blanked several times a
+// second and the prompt looked permanently overwritten. The provider
+// fills prompt/text/cursor and returns false when no draft is active.
+void SetDraftProvider(
+	std::function<bool(std::string&, std::string&, std::size_t&)> provider);
 
 // Position the cursor at the bottom of the scroll region
 // (row N-4 when the 4-row frame is active) so subsequent stdout

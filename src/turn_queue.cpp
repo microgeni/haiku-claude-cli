@@ -80,7 +80,13 @@ Action Feed(char byte)
 std::size_t DraftCursor()
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
-	return g_editor.CursorCols();
+	return g_editor.CursorByte();
+}
+
+bool Active()
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	return g_open;
 }
 
 std::string Draft()
