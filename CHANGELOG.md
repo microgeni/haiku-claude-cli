@@ -50,6 +50,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   regular files qualify, so slash commands and ordinary prompts are
   untouched; a line that is purely paths behaves exactly as before.
 
+- **A live prompt while Claude works.** The input row stays a real
+  prompt during a turn: type into it, move the cursor, erase a word,
+  and press Enter to queue the message as the next turn. A reverse-video
+  block marks the cursor and the status row shows `N queued`.
+
+  Deliberately not the async-REPL architecture that was removed in
+  v1.6.4 — there is no worker thread and libedit is not involved during
+  a turn, because libedit running concurrently with streamed output is
+  what caused the multiline edit glitches that killed that attempt.
+  Instead the thread that already watches for Esc feeds keystrokes to a
+  small self-contained line editor, and the fixed input row — which
+  sits outside the scroll region the response writes into — is painted
+  from the serialised output path.
+
+  What it gives up: no history recall or tab completion until the turn
+  ends and libedit takes the row back. A follow-up is usually typed
+  rather than recalled, so that trade is deliberate.
+
 - **Type ahead during a turn and queue it with Tab.** Anything typed
   while a turn is still running used to be discarded on the way back to
   the prompt. It is now collected, and Tab turns it into the next
