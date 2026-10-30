@@ -13,10 +13,14 @@
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
+#include <fstream>
+#include <sys/wait.h>
+#include <iostream>
 #include <vector>
 
 #include <editline/readline.h>
 #include "paths.h"
+#include "input_sanitize.h"
 #include "tui.h"
 
 // ---------------------------------------------------------------------------
@@ -66,6 +70,11 @@ void fix_cr_lf_translation() {
 // when the wake pipe fires, replacing the old rl_event_hook mechanism
 // (which breaks rl_getc_function on Haiku libedit — see Init() comment).
 std::atomic<bool> g_clear_edit_buffer_requested{false};
+
+// Set by bracketed_getc() when Ctrl+G is pressed; consumed by
+// ReadMessage(), which runs the editor between readline() calls where
+// libedit has already restored the terminal.
+std::atomic<bool> g_editor_requested{false};
 
 // Self-pipe used to wake the blocking poll() in raw_getc_or_wake().
 // g_wake_pipe[0] = read end (polled alongside stdin).
@@ -226,6 +235,20 @@ static int bracketed_getc_impl(FILE* f) {
 
     const int c = raw_getc(f);
     if (c == EOF) return c;
+
+    // Ctrl+G (0x07) — hand the line to $EDITOR.
+    //
+    // Bound here rather than with rl_set_key for the same reason Ctrl+J
+    // is: Haiku's libedit ignores key bindings for bare control bytes
+    // once a custom rl_getc_function is installed. Returning CR makes
+    // libedit accept the line immediately; ReadMessage() sees the flag,
+    // opens the editor seeded with whatever had been typed, and returns
+    // the edited text instead. So the partially-typed line is carried
+    // into the editor rather than thrown away.
+    if (c == '\x07') {
+        g_editor_requested.store(true);
+        return '\r';
+    }
 
     // Ctrl+J (0x0A) — soft newline.
     // After fix_cr_lf_translation() clears ICRNL/INLCR, Enter sends
@@ -811,7 +834,76 @@ bool ReadLine(const std::string& prompt, std::string& out) {
 	return true;
 }
 
-bool ReadMessage(const std::string& prompt,
+// Compose text in $VISUAL / $EDITOR, seeded with `seed`.
+//
+// Run between readline() calls, where libedit has already restored the
+// terminal, so the editor gets a sane tty. The scroll region is
+// suspended first: a full-screen editor painting inside a DECSTBM
+// region leaves the status frame shredded.
+//
+// Uses fork/execvp rather than system() so the seed text and filename
+// never go near a shell, and so no quoting bug can turn a prompt into
+// a command.
+static bool compose_in_editor(const std::string& seed, std::string& out)
+{
+	const char* editor = ::getenv("VISUAL");  // flawfinder: ignore (null-checked; exec'd without a shell)
+	if (editor == nullptr || *editor == '\0') editor = ::getenv("EDITOR");  // flawfinder: ignore (null-checked)
+	if (editor == nullptr || *editor == '\0') editor = "nano";
+
+	char templ[] = "/tmp/claude-prompt-XXXXXX";
+	const int fd = ::mkstemp(templ);  // flawfinder: ignore (mkstemp is the safe form)
+	if (fd < 0) return false;
+	if (!seed.empty()) {
+		const ssize_t w = ::write(fd, seed.data(), seed.size());
+		(void)w;
+	}
+	::close(fd);
+
+	tui::SuspendScrollRegion();
+	fflush(stdout);
+
+	const pid_t pid = ::fork();
+	if (pid < 0) {
+		::unlink(templ);
+		tui::RestoreScrollRegion();
+		return false;
+	}
+	if (pid == 0) {
+		// Child: hand the terminal to the editor.
+		const char* argv[] = { editor, templ, nullptr };
+		// Fixed 2-element argv and no shell, so the seed text and the
+		// filename cannot be reinterpreted as commands.
+		// flawfinder: ignore
+		::execvp(editor, const_cast<char* const*>(argv));
+		::_exit(127);
+	}
+
+	int status = 0;
+	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+	tui::RestoreScrollRegion();
+
+	const bool ran = WIFEXITED(status) && WEXITSTATUS(status) != 127;
+	std::string text;
+	if (ran) {
+		std::ifstream f(templ);
+		text.assign((std::istreambuf_iterator<char>(f)),
+		            std::istreambuf_iterator<char>());
+	}
+	::unlink(templ);
+	if (!ran) return false;
+
+	// Editors habitually append a trailing newline; it is not part of
+	// the prompt.
+	while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+		text.pop_back();
+	out = std::move(text);
+	return true;
+}
+
+// The assembled-but-unscrubbed read. ReadMessage() wraps this so the// terminal-chatter scrub happens at exactly one place regardless of
+// which of the several return paths below produced the line.
+static bool ReadMessageRaw(const std::string& prompt,
 				  const std::string& ContinuationPrompt,
 				  std::string&       out) {
 	out.clear();
@@ -873,6 +965,46 @@ bool ReadMessage(const std::string& prompt,
 	}
 
 	out = std::move(first);
+	return true;
+}
+
+bool ReadMessage(const std::string& prompt,
+				  const std::string& ContinuationPrompt,
+				  std::string&       out) {
+	const bool ok = ReadMessageRaw(prompt, ContinuationPrompt, out);
+	if (!ok) return false;
+
+	// Ctrl+G during the line: re-open it in $EDITOR and use the result.
+	if (g_editor_requested.exchange(false)) {
+		std::string edited;
+		if (compose_in_editor(out, edited)) {
+			out = std::move(edited);
+		} else {
+			std::cout << tui::Meta("[editor unavailable - set $EDITOR]")
+			          << "\n";
+		}
+	}
+	// A terminal report that raced into the edit buffer mid-line cannot
+	// be drained away after the fact, so strip it from the submitted
+	// text. Without this the model is handed prompts with "^[[39;1R"
+	// wedged into them. See input_sanitize.h.
+	bool sawMouse = false;
+	std::string cleaned = input_sanitize::StripTerminalReports(out, &sawMouse);
+	if (sawMouse) {
+		// Mouse tracking should never be on; if a report got through,
+		// something enabled it. Turn it back off rather than leave the
+		// next keystroke to be eaten as a mouse event too.
+		if (isatty(fileno(stdout))) {
+			// Disable SGR, any-motion, button-motion and click tracking.
+			static const char kMouseOff[] =
+				"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+			fflush(stdout);
+			const ssize_t w = ::write(fileno(stdout), kMouseOff,
+			                          sizeof(kMouseOff) - 1);
+			(void)w;
+		}
+	}
+	out = std::move(cleaned);
 	return true;
 }
 

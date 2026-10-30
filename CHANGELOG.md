@@ -42,7 +42,35 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   branch comes from reading `.git` directly rather than forking git on
   every repaint, and handles worktrees and detached HEAD.
 
+- **Attach a file and ask about it in one line.** A dragged path
+  followed by text now attaches the file *and* sends the rest as the
+  prompt — drop `main.cpp`, type "why does this fail?", hit Enter.
+  Paths containing spaces resolve (boundaries are tried longest-first)
+  and a quoted path ends at its quote. Only leading absolute paths to
+  regular files qualify, so slash commands and ordinary prompts are
+  untouched; a line that is purely paths behaves exactly as before.
+
+- **Ctrl+G edits the current line in `$EDITOR`.** Whatever has been
+  typed so far is carried into `$VISUAL`/`$EDITOR` (or `nano`) and the
+  saved result becomes the prompt, which makes composing a long or
+  multi-paragraph message bearable. Bound through the same
+  `bracketed_getc` interception Ctrl+J uses, because Haiku's libedit
+  ignores key bindings for bare control bytes once a custom
+  `rl_getc_function` is installed. Spawned with fork/execvp rather than
+  `system()`, so no quoting bug can turn a prompt into a command.
+
 ### Fixed
+
+- **Terminal chatter no longer reaches the model.** A terminal answers
+  some escape sequences with escape sequences of its own — a Cursor
+  Position Report, a mouse report, a focus event. Under a resize storm,
+  an SSH hiccup or a tmux re-attach those replies can land in the edit
+  buffer mid-line, and the prompt was submitted with `^[[39;1R` wedged
+  into it. Submitted lines are now scrubbed at a single choke point
+  (`repl::ReadMessage`), a line that was *nothing but* chatter counts as
+  empty rather than becoming a wasted turn, and a stray mouse report
+  also turns mouse tracking back off. `repl::DrainStaleInput()` already
+  handled the gap *between* prompts; this is the other half.
 
 - **Emoji that were rendering as nothing.** Haiku's Terminal has patchy
   coverage of the astral plane: `U+1F527` has a glyph, `U+1F4D6` and

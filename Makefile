@@ -777,10 +777,25 @@ $(UNIT_BUILDDIR)/cli_layout_test: tests/unit/cli_layout_test.cpp src/cli_layout.
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/cli_layout_test.cpp src/cli_layout.cpp src/md_text.cpp
 
+# path_drop unit test — the file-existence predicate is injected, so
+# these assert the splitting logic against a fake filesystem.
+$(UNIT_BUILDDIR)/path_drop_test: tests/unit/path_drop_test.cpp \
+        src/path_drop.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/path_drop_test.cpp src/path_drop.cpp
+
+# input_sanitize unit test — pure string module, no libedit.
+$(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
+        src/input_sanitize.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/input_sanitize_test.cpp src/input_sanitize.cpp
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/subagent_system_test \
              $(UNIT_BUILDDIR)/bench_test \
              $(UNIT_BUILDDIR)/cli_layout_test \
+             $(UNIT_BUILDDIR)/input_sanitize_test \
+             $(UNIT_BUILDDIR)/path_drop_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \

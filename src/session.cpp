@@ -25,6 +25,7 @@
 #include "image_util.h"
 #include "models.h"
 #include "notify.h"
+#include "path_drop.h"
 #include "paths.h"
 #include "repl.h"
 #include "skills.h"
@@ -526,7 +527,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 
 	std::cout << tui::Bold("Claude CLI interactive mode") << tui::Dim(" (model: " + model + ")") << ".\n"
 			  << tui::Dim("Type /help for commands, /exit or Ctrl+D to leave.") << "\n"
-			  << tui::Dim("Multi-line input: Ctrl+J or \\ + Enter.") << "\n\n";
+			  << tui::Dim("Multi-line input: Ctrl+J or \\ + Enter.") << "\n"
+			  << tui::Dim("Ctrl+G edits the current line in $EDITOR.") << "\n\n";
 
 	// Drain any bytes the terminal sent in response to our init
 	// sequences (bracketed-paste enable, DECSTBM scroll-region setup,
@@ -708,11 +710,12 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		// Drag-and-drop from Tracker: if libedit hands back a line
 		// that's purely one-or-more absolute paths that all exist on
 		// disk, treat it as an attachment event rather than a prompt.
+		// A path followed by free text attaches *and* asks the question.
 		{
-			std::vector<std::string> dropped;
-			if (line_is_path_drop(line, dropped)) {
+			// Attach `paths`, announcing what was taken on.
+			auto attach_paths = [&](const std::vector<std::string>& paths) {
 				std::vector<std::string> announced;
-				for (auto& p : dropped) {
+				for (const auto& p : paths) {
 					const std::string mt = image::MediaTypeForPath(p);
 					if (!mt.empty()) {
 						// Image file → base64 `image` content block. Cap at
@@ -738,7 +741,26 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 				}
 				if (!announced.empty())
 					std::cout << tui::Meta(FormatAttachedLine(announced)) << "\n";
+			};
+
+			std::vector<std::string> dropped;
+			if (line_is_path_drop(line, dropped)) {
+				attach_paths(dropped);
 				continue;
+			}
+
+			// Path(s) followed by a question: attach, then carry on and
+			// send the remaining text as the turn.
+			std::string remainder;
+			if (path_drop::SplitLeadingPaths(line, dropped, remainder)
+			    && !remainder.empty()) {
+				attach_paths(dropped);
+				line = remainder;
+				// Re-echo: what the user is actually asking is the
+				// remainder, not the path they dragged in.
+				tui::PositionCursorForChat();
+				echo_user_message(line);
+				tui::PositionCursorForChat();
 			}
 		}
 
