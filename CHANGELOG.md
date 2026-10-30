@@ -50,6 +50,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   regular files qualify, so slash commands and ordinary prompts are
   untouched; a line that is purely paths behaves exactly as before.
 
+- **Type ahead during a turn and queue it with Tab.** Anything typed
+  while a turn is still running used to be discarded on the way back to
+  the prompt. It is now collected, and Tab turns it into the next
+  message — "do this next" can be written while watching a long turn.
+  The status row echoes the draft as `queue> ...` so the keystrokes are
+  visibly landing, and the busy key hints advertise `tab queue`.
+
+  Collected by the background thread `EscInterruptGuard` already runs to
+  watch for Esc and Ctrl+X, so no second reader touches the tty. The
+  draft is only ever *painted* from the main thread's streaming path, so
+  nothing new writes to the terminal concurrently with streamed output.
+  A draft never completed with Tab is dropped when the turn ends: the
+  user never asked for it to be sent.
+
 - **Ctrl+G edits the current line in `$EDITOR`.** Whatever has been
   typed so far is carried into `$VISUAL`/`$EDITOR` (or `nano`) and the
   saved result becomes the prompt, which makes composing a long or

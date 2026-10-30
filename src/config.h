@@ -59,6 +59,12 @@ struct Config {
 	// meta lines. Only ever applied to an interactive TTY session; piped
 	// and one-shot output stays classic so scripts parsing it are safe.
 	std::string cli_layout              = "modern";
+	// Editor spawned by Ctrl+G to compose a prompt, config key "editor".
+	// Empty falls back to $VISUAL, then $EDITOR, then whichever of a
+	// short list of known editors is actually installed — so a machine
+	// with neither variable set still gets something sensible rather
+	// than a hardcoded guess.
+	std::string editor;
 	json        prices;
 	json        hooks;
 	json        mcp_servers;

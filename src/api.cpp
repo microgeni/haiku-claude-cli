@@ -32,6 +32,7 @@
 #include "terminal_sink.h"
 #include "tools.h"
 #include "tui.h"
+#include "turn_queue.h"
 
 // Shared cancellation flag used across tools.cpp and api.cpp. Lives
 // at global scope so the SIGINT handler (C callback) can write it.
@@ -205,6 +206,18 @@ public:
 					RequestInterrupt();
 					return;
 				}
+
+				// Anything else typed during the turn is offered to the
+				// draft collector, so a "do this next" typed while
+				// watching a long turn can be queued with Tab instead
+				// of being drained away at the prompt. Esc and Ctrl+X
+				// are handled above and never reach here; turn_queue
+				// ignores the remaining control bytes itself.
+				//
+				// Multi-byte reads are fed byte by byte so a pasted
+				// fragment or a UTF-8 character arrives intact.
+				for (ssize_t i = 0; i < n; ++i)
+					turn_queue::Feed(buf[i]);
 			}
 		});
 	}

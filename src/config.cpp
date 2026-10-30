@@ -322,6 +322,8 @@ Config Load() {
 			cfg.thinking_budget = j["thinking_budget"].get<int>();
 		if (j.contains("cli_layout") && j["cli_layout"].is_string())
 			cfg.cli_layout = j["cli_layout"].get<std::string>();
+		if (j.contains("editor") && j["editor"].is_string())
+			cfg.editor = j["editor"].get<std::string>();
 		if (j.contains("system"))     cfg.system     = j["system"].get<std::string>();
 		if (j.contains("show_usage")) cfg.show_usage = j["show_usage"].get<bool>();
 		if (j.contains("prices"))       cfg.prices      = j["prices"];

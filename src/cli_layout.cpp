@@ -462,7 +462,9 @@ std::string KeyHints(bool busy)
 	};
 	const std::string dot = Paint(kDim, " \xC2\xB7 ");
 
-	if (busy) return key("ctrl+x", "amend") + dot + key("ctrl+c", "stop");
+	if (busy)
+		return key("tab", "queue") + dot + key("ctrl+x", "amend")
+		     + dot + key("ctrl+c", "stop");
 	return key("/", "commands") + dot + key("tab", "complete");
 }
 
@@ -512,6 +514,11 @@ std::string StatusRow(const StatusInfo& info, int width)
 		}
 		add(1, 1, Paint(kDim, act));
 	}
+	// A draft being typed during the turn, or one already queued with
+	// Tab. Ranked just behind the activity: while you are typing blind
+	// this is the only confirmation that the keystrokes are landing.
+	if (!info.draft.empty())
+		add(1, 1, Paint(kBold, "queue> ") + Paint(kDim, info.draft));
 
 	if (info.contextWindow > 0 && info.contextTokens > 0) {
 		const double pct = 100.0 * info.contextTokens / info.contextWindow;

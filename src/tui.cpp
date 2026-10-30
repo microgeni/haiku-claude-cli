@@ -275,6 +275,23 @@ void InstallStatusBar(const std::string& initial_status) {
 	std::cout.flush();
 }
 
+namespace {
+std::function<void()>                 g_recomposeHook;
+std::chrono::steady_clock::time_point g_lastRecompose;
+} // namespace
+
+void SetStatusRecomposeHook(std::function<void()> hook) {
+	g_recomposeHook = std::move(hook);
+}
+
+void RecomposeStatusThrottled() {
+	if (!g_recomposeHook) return;
+	const auto now = std::chrono::steady_clock::now();
+	if (now - g_lastRecompose < std::chrono::milliseconds(200)) return;
+	g_lastRecompose = now;
+	g_recomposeHook();
+}
+
 void SetStatusBar(const std::string& status) {
 	g_status_bar_text = status;
 	if (!g_status_bar_active) return;

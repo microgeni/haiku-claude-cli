@@ -135,6 +135,7 @@ struct StatusInfo {
 	std::string badges;             // pre-coloured PLAN / LUDICROUS / remote
 	bool        busy          = false;
 	std::string activity;           // what is happening, while busy
+	std::string draft;              // text typed during the turn, if any
 	double      elapsed       = 0.0; // seconds into the current turn
 };
 

@@ -784,6 +784,12 @@ $(UNIT_BUILDDIR)/path_drop_test: tests/unit/path_drop_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/path_drop_test.cpp src/path_drop.cpp
 
+# turn_queue unit test — pure state module, no tty.
+$(UNIT_BUILDDIR)/turn_queue_test: tests/unit/turn_queue_test.cpp \
+        src/turn_queue.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/turn_queue_test.cpp src/turn_queue.cpp
+
 # input_sanitize unit test — pure string module, no libedit.
 $(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
         src/input_sanitize.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
@@ -796,6 +802,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/cli_layout_test \
              $(UNIT_BUILDDIR)/input_sanitize_test \
              $(UNIT_BUILDDIR)/path_drop_test \
+             $(UNIT_BUILDDIR)/turn_queue_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
              $(UNIT_BUILDDIR)/image_util_test \

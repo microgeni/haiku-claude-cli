@@ -69,6 +69,9 @@ void TerminalSink::OnText(const std::string& chunk)
 		          << cli_layout::AnswerLabel() << "\n" << std::flush;
 	}
 	fRenderer.Write(chunk);
+	// Live status refresh from the main thread: picks up the queued-draft
+	// indicator while a turn streams. Throttled inside tui.
+	tui::RecomposeStatusThrottled();
 }
 
 void TerminalSink::OnThinking(const std::string& chunk)

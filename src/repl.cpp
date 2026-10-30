@@ -76,6 +76,10 @@ std::atomic<bool> g_clear_edit_buffer_requested{false};
 // libedit has already restored the terminal.
 std::atomic<bool> g_editor_requested{false};
 
+// Editor preference from config ("editor" key). Empty means fall back
+// to the environment and then to whatever is installed.
+std::string g_editor_pref;
+
 // Self-pipe used to wake the blocking poll() in raw_getc_or_wake().
 // g_wake_pipe[0] = read end (polled alongside stdin).
 // g_wake_pipe[1] = write end (written by tui::WakeReadMessage()).
@@ -816,6 +820,10 @@ void Deinit() {
 	if (g_real_tty_fd >= 0) { ::close(g_real_tty_fd); g_real_tty_fd = -1; }
 }
 
+void SetEditor(const std::string& program) {
+	g_editor_pref = program;
+}
+
 void SetSlashCommands(const std::vector<std::string>& names) {
 	g_slash_commands = names;
 	std::sort(g_slash_commands.begin(), g_slash_commands.end());
@@ -834,6 +842,63 @@ bool ReadLine(const std::string& prompt, std::string& out) {
 	return true;
 }
 
+// Is `program` an executable somewhere on PATH?
+static bool program_in_path(const std::string& program)
+{
+	if (program.empty()) return false;
+	// An explicit path is checked directly, not searched for.
+	if (program.find('/') != std::string::npos)
+		return ::access(program.c_str(), X_OK) == 0;  // flawfinder: ignore (probe only; exec'd without a shell)
+
+	const char* path = ::getenv("PATH");  // flawfinder: ignore (null-checked)
+	if (path == nullptr || *path == '\0') return false;
+
+	const std::string paths(path);
+	std::size_t start = 0;
+	while (start <= paths.size()) {
+		const std::size_t colon = paths.find(':', start);
+		const std::string dir   = paths.substr(start, colon == std::string::npos
+		                                              ? std::string::npos
+		                                              : colon - start);
+		if (!dir.empty()) {
+			const std::string full = dir + "/" + program;
+			if (::access(full.c_str(), X_OK) == 0) return true;  // flawfinder: ignore (probe only)
+		}
+		if (colon == std::string::npos) break;
+		start = colon + 1;
+	}
+	return false;
+}
+
+// Which editor Ctrl+G should run.
+//
+// Order: the "editor" config key, then $VISUAL, then $EDITOR, then the
+// first of a short list that is actually installed. The config key wins
+// over the environment because it is this app's explicit setting, while
+// the environment still works for anyone who has already set it.
+//
+// The final step probes PATH rather than hardcoding a name: defaulting
+// blindly to "nano" meant a machine with neither variable set got nano
+// even with vim installed.
+static std::string resolve_editor()
+{
+	if (!g_editor_pref.empty()) {
+		if (program_in_path(g_editor_pref)) return g_editor_pref;
+		// An explicitly configured editor that is missing is worth
+		// saying out loud rather than silently substituting.
+		std::cout << tui::Meta("[editor \"" + g_editor_pref
+			+ "\" from config not found on PATH]") << "\n";
+	}
+	for (const char* var : { "VISUAL", "EDITOR" }) {
+		const char* v = ::getenv(var);  // flawfinder: ignore (null-checked)
+		if (v != nullptr && *v != '\0' && program_in_path(v)) return v;
+	}
+	for (const char* candidate : { "vim", "nvim", "vi", "nano", "pico", "ee" }) {
+		if (program_in_path(candidate)) return candidate;
+	}
+	return {};
+}
+
 // Compose text in $VISUAL / $EDITOR, seeded with `seed`.
 //
 // Run between readline() calls, where libedit has already restored the
@@ -846,9 +911,8 @@ bool ReadLine(const std::string& prompt, std::string& out) {
 // a command.
 static bool compose_in_editor(const std::string& seed, std::string& out)
 {
-	const char* editor = ::getenv("VISUAL");  // flawfinder: ignore (null-checked; exec'd without a shell)
-	if (editor == nullptr || *editor == '\0') editor = ::getenv("EDITOR");  // flawfinder: ignore (null-checked)
-	if (editor == nullptr || *editor == '\0') editor = "nano";
+	const std::string editor = resolve_editor();
+	if (editor.empty()) return false;
 
 	char templ[] = "/tmp/claude-prompt-XXXXXX";
 	const int fd = ::mkstemp(templ);  // flawfinder: ignore (mkstemp is the safe form)
@@ -870,11 +934,11 @@ static bool compose_in_editor(const std::string& seed, std::string& out)
 	}
 	if (pid == 0) {
 		// Child: hand the terminal to the editor.
-		const char* argv[] = { editor, templ, nullptr };
+		const char* argv[] = { editor.c_str(), templ, nullptr };
 		// Fixed 2-element argv and no shell, so the seed text and the
 		// filename cannot be reinterpreted as commands.
 		// flawfinder: ignore
-		::execvp(editor, const_cast<char* const*>(argv));
+		::execvp(editor.c_str(), const_cast<char* const*>(argv));
 		::_exit(127);
 	}
 

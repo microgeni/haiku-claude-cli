@@ -26,6 +26,12 @@ void Deinit();
 // when the current word starts with `/`. Replaces any previous list.
 void SetSlashCommands(const std::vector<std::string>& names);
 
+// Set the editor Ctrl+G should run (the "editor" config key). Empty
+// restores the default search: $VISUAL, then $EDITOR, then the first
+// of a short list of known editors found on PATH. Call before the
+// first ReadMessage(); safe to call more than once.
+void SetEditor(const std::string& program);
+
 // Read one line from stdin with editing. `prompt` may contain ANSI
 // escape sequences — they're wrapped in \001/\002 internally so libedit
 // counts columns correctly. Returns false on EOF (Ctrl+D).

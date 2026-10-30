@@ -32,6 +32,7 @@
 #include "stats.h"
 #include "telegram.h"
 #include "tui.h"
+#include "turn_queue.h"
 
 namespace session {
 
@@ -385,6 +386,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// on a terminal and noise in a pipe. tui:: stays the authoritative
 	// source of colour policy; cli_layout is told, so it needs no
 	// dependency on the terminal layer.
+	// Which editor Ctrl+G opens. Empty falls back to $VISUAL/$EDITOR
+	// and then to whatever is installed.
+	repl::SetEditor(cfg.editor);
+
 	cli_layout::SetColorEnabled(tui::ColorEnabled());
 	if (isatty(STDOUT_FILENO))
 		cli_layout::SetLayout(cli_layout::LayoutFromString(cfg.cli_layout));
@@ -468,6 +473,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		info.badges        = right;
 		info.busy          = turn_busy;
 		info.activity      = turn_activity;
+		// Shows the keystrokes are landing while a turn is in flight.
+		info.draft         = turn_busy ? turn_queue::Draft() : std::string{};
 		if (turn_busy && turn_started > 0.0) {
 			info.elapsed = std::chrono::duration<double>(
 				std::chrono::steady_clock::now().time_since_epoch()).count()
@@ -476,12 +483,17 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		return cli_layout::StatusRow(info, tui::TerminalWidth());
 	};
 
+	// Let the streaming path refresh the row mid-turn (queued draft).
+	tui::SetStatusRecomposeHook([&]() { tui::SetStatusBar(compose_status()); });
+
 	// Install the fixed-bottom status frame first. This clears the
 	// terminal so output from any prior session in the same window
 	// doesn't bleed into the new session's scroll area.
 	tui::InstallStatusBar(compose_status());
 	struct StatusFrameGuard {
 		~StatusFrameGuard() {
+			// Drop the hook before compose_status()'s captured locals die.
+			tui::SetStatusRecomposeHook(nullptr);
 			// Disable bracketed paste and drain stale input BEFORE
 			// resetting the scroll region so the terminal is in a clean
 			// state when the shell takes over.
@@ -569,12 +581,17 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 
 		// Reset the per-turn tool counters the footer summarises.
 		cli_layout::BeginTurn();
+		// Collect anything typed while the turn runs; Tab queues it as
+		// the next message (see turn_queue.h).
+		turn_queue::Begin();
 
 		TurnResult result = RunTurn(auth, model, max_tokens,
 		                            std::move(system_for_turn),
 		                            line, std::move(api_content),
 		                            snapshot, messages, session_urls,
 		                            remote.get());
+
+		turn_queue::End();
 
 		// Restore normal status bar.
 		turn_busy     = false;
@@ -663,6 +680,18 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		}
 		tui::ShowCursor();
 		tui::PositionCursorForInput();
+
+		// A draft typed during the last turn and completed with Tab
+		// becomes the next message, exactly as if it had been typed at
+		// the prompt. Goes through `pending` so it takes the same echo
+		// and dispatch path as real input.
+		if (pending.empty()) {
+			std::string queued;
+			if (turn_queue::TakeQueued(queued) && !queued.empty()) {
+				pending = std::move(queued);
+				std::cout << tui::Meta("[queued while busy]") << "\n";
+			}
+		}
 
 		std::string line;
 

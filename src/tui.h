@@ -78,6 +78,17 @@ void SetStatusBar(const std::string& status);
 // directly by the SIGWINCH handler path.
 void RedrawStatusBar();
 
+// Install a callback that recomposes the status row's text and calls
+// SetStatusBar() with it. Lets live state that changes mid-turn (the
+// queued-draft indicator) reach the screen without a second thread
+// writing to the terminal: RecomposeStatusThrottled() is called from
+// the streaming path, which is the main thread.
+void SetStatusRecomposeHook(std::function<void()> hook);
+
+// Run the recompose hook, at most a few times a second. Cheap to call
+// per streamed chunk; a no-op when no hook is installed.
+void RecomposeStatusThrottled();
+
 // Non-zero if the SIGWINCH handler has fired since the last
 // call. Resets to zero on read. Used by the REPL loop to
 // trigger a redraw between prompts without touching signal
