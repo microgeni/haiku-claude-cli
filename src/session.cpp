@@ -21,6 +21,7 @@
 #include "agents.h"
 #include "cli_layout.h"
 #include "commands.h"
+#include "compaction_pass.h"
 #include "hooks.h"
 #include "image_util.h"
 #include "models.h"
@@ -28,6 +29,7 @@
 #include "owner_relay.h"
 #include "path_drop.h"
 #include "paths.h"
+#include "prepared_compaction.h"
 #include "repl.h"
 #include "skills.h"
 #include "stats.h"
@@ -637,6 +639,15 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// after each turn by notify::ExtractUrls; consumed by `/open`.
 	std::vector<std::string> session_urls;
 
+	// Prepared-compaction state. Declared at file scope (see PrepareState)
+	// and held behind a shared_ptr because the background pass is detached:
+	// the session loop can return (/exit, EOF, an error) while a pass is
+	// still in flight, and a thread writing into InteractiveLoop's stack
+	// frame after that would be a use-after-free. Shared ownership means the
+	// state outlives whichever of the two finishes last, and an abandoned
+	// pass simply drops its result on the floor.
+	auto prep = compaction_pass::MakeState();
+
 	// Helper: run one turn synchronously and do all post-turn
 	// bookkeeping. Blocks until SendWithTools returns; the user cannot
 	// type while it runs. Returns false if the session should exit
@@ -710,22 +721,48 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			const int window  = models::DetectContextWindow(model, compact_window_override);
 			const int trigger = static_cast<int>(window * compact_auto_threshold);
 			if (result.inputTokens >= trigger) {
-				char note[160];
-				std::snprintf(note, sizeof(note),
-					"[auto-compact: context at %d%% (%d / %d tokens) — compacting now]",
-					(result.inputTokens * 100) / window,
-					result.inputTokens, window);
-				std::cout << tui::Meta(note) << "\n";
-				commands::LoopCtx ac_ctx{auth, max_tokens, custom_system, prices, model,
-				                         turn_count, session_input, session_output, messages,
-				                         session_urls, notify_enabled, notify_min_duration,
-				                         [&]() { tui::SetStatusBar(compose_status()); }};
-				ac_ctx.auto_compact          = true;
-				ac_ctx.resume_name           = resume_name;
-				ac_ctx.compact_auto_threshold  = compact_auto_threshold;
-				ac_ctx.compact_window_override = compact_window_override;
-				std::string dummy;
-				commands::Dispatch("/compact", ac_ctx, dummy);
+				// A background pass may already hold a usable summary, in
+				// which case compacting costs no model call and no wait.
+				const bool spliced = compaction_pass::TryApply(*prep, messages);
+				if (spliced) {
+					char note[176];
+					std::snprintf(note, sizeof(note),
+						"[auto-compact: context at %d%% (%d / %d tokens) — "
+						"used prepared summary]",
+						(result.inputTokens * 100) / window,
+						result.inputTokens, window);
+					std::cout << tui::Meta(note) << "\n";
+					// Same persistence the synchronous path does, so a
+					// later --resume loads the pruned state either way.
+					config::SaveHistory(messages, model, resume_name);
+					tui::SetStatusBar(compose_status());
+				} else {
+					// The synchronous path replaces the whole history, so
+					// any pass still in flight is about to be describing a
+					// conversation that no longer exists. Drop what we hold
+					// now; the in-flight one is rejected on fingerprint.
+					compaction_pass::Discard(*prep);
+					char note[160];
+					std::snprintf(note, sizeof(note),
+						"[auto-compact: context at %d%% (%d / %d tokens) — compacting now]",
+						(result.inputTokens * 100) / window,
+						result.inputTokens, window);
+					std::cout << tui::Meta(note) << "\n";
+					commands::LoopCtx ac_ctx{auth, max_tokens, custom_system, prices, model,
+					                         turn_count, session_input, session_output, messages,
+					                         session_urls, notify_enabled, notify_min_duration,
+					                         [&]() { tui::SetStatusBar(compose_status()); }};
+					ac_ctx.auto_compact          = true;
+					ac_ctx.resume_name           = resume_name;
+					ac_ctx.compact_auto_threshold  = compact_auto_threshold;
+					ac_ctx.compact_window_override = compact_window_override;
+					std::string dummy;
+					commands::Dispatch("/compact", ac_ctx, dummy);
+				}
+			} else if (prepared_compaction::InPrepareBand(
+						   result.inputTokens, window, compact_auto_threshold)) {
+				compaction_pass::Start(prep, messages, auth, model, max_tokens,
+				                       config::ComposeSystem(custom_system));
 			}
 		}
 
