@@ -735,6 +735,17 @@ $(UNIT_BUILDDIR)/prepared_compaction_test: \
 	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -o $@ \
 	    tests/unit/prepared_compaction_test.cpp src/prepared_compaction.cpp
 
+# The prepared-compaction state machine: pass gating, stale-result
+# handling, failure recovery and abandonment. api::SendConversation is
+# stubbed inside the test, which keeps the API client and libcurl out of
+# the link while still exercising the real thread and mutex.
+$(UNIT_BUILDDIR)/compaction_pass_test: tests/unit/compaction_pass_test.cpp \
+        src/compaction_pass.cpp src/prepared_compaction.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/compaction_pass_test.cpp src/compaction_pass.cpp \
+	    src/prepared_compaction.cpp
+
 # sse_parser unit test — links the pure sse_parser.cpp translation unit.
 # nlohmann/json headers come from pkg-config (JSON_CFLAGS).
 $(UNIT_BUILDDIR)/sse_parser_test: tests/unit/sse_parser_test.cpp src/sse_parser.cpp \
@@ -866,7 +877,8 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/agents_input_test \
              $(UNIT_BUILDDIR)/tools_context_test \
              $(UNIT_BUILDDIR)/telegram_text_test \
-             $(UNIT_BUILDDIR)/prepared_compaction_test
+             $(UNIT_BUILDDIR)/prepared_compaction_test \
+             $(UNIT_BUILDDIR)/compaction_pass_test
 
 # GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).
 # Haiku-only: GuiSink uses BMessenger, so this needs libbe. The four
