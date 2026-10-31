@@ -6,16 +6,17 @@
 // TeeSink — an OutputSink that fans every event out to two underlying
 // sinks. Used by the GUI to stream a locally-typed turn to both the
 // chat window (fPrimary, a GuiSink) and the phone (fSecondary, a
-// TelegramSink) while remote control is active.
+// TelegramSink) while remote control is active, and by the CLI to do
+// the same with a TerminalSink as primary.
 //
 // Both sinks must outlive the TeeSink. The TeeSink does not own them.
 //
-// Permission prompts go to the primary sink ONLY: the user is sitting
-// at the GUI, so the GUI owns the decision. Routing AskPermission to
-// both would pop a Telegram inline keyboard for a turn the local user
-// is already answering, and the two replies would race. The secondary
-// sink still sees the tool start/finish notices so the phone transcript
-// stays coherent.
+// Permission prompts go to the primary sink ONLY: whoever is typing
+// owns the decision, and the primary is by definition the surface the
+// turn was typed at. Routing AskPermission to both would pop a Telegram
+// inline keyboard for a turn the local user is already answering, and
+// the two replies would race. The secondary sink still sees the tool
+// start/finish notices so the phone transcript stays coherent.
 class TeeSink : public OutputSink {
 public:
 	// `primary` owns user interaction (permission prompts); `secondary`
@@ -31,6 +32,35 @@ public:
 	void OnText(const std::string& chunk) override {
 		if (fPrimary)   fPrimary->OnText(chunk);
 		if (fSecondary) fSecondary->OnText(chunk);
+	}
+
+	// The remaining overrides exist because OutputSink gives several
+	// events a default implementation that forwards to OnMeta(). Without
+	// an explicit override here, TeeSink inherits that default, and the
+	// forwarding happens at the TEE level: each child's own override is
+	// bypassed and both children receive a flattened meta line instead.
+	// The GUI lost extended thinking entirely this way and showed legacy
+	// "[tool: X]" text in place of structured rows. Forward each event as
+	// itself so every child renders it its own way.
+	void OnThinking(const std::string& chunk) override {
+		if (fPrimary)   fPrimary->OnThinking(chunk);
+		if (fSecondary) fSecondary->OnThinking(chunk);
+	}
+
+	void OnNotice(const std::string& text) override {
+		if (fPrimary)   fPrimary->OnNotice(text);
+		if (fSecondary) fSecondary->OnNotice(text);
+	}
+
+	void OnToolBegin(const std::string& name,
+	                 const std::string& detail) override {
+		if (fPrimary)   fPrimary->OnToolBegin(name, detail);
+		if (fSecondary) fSecondary->OnToolBegin(name, detail);
+	}
+
+	void OnToolRow(const ToolRow& row) override {
+		if (fPrimary)   fPrimary->OnToolRow(row);
+		if (fSecondary) fSecondary->OnToolRow(row);
 	}
 
 	void OnMeta(const std::string& text) override {
@@ -63,6 +93,21 @@ public:
 		if (fSecondary)
 			return fSecondary->AskPermission(tool_name, input, denial_reason);
 		return api::Permission::Deny;
+	}
+
+	// Answer for whichever child reaches a terminal, so api.cpp can
+	// still find the spinner and Flush() through the wrapper. Checks
+	// both children because either position may hold the TerminalSink:
+	// the GUI tees GuiSink with TelegramSink (neither is a terminal),
+	// while the CLI tees TerminalSink with TelegramSink.
+	TerminalSink* AsTerminalSink() override {
+		if (fPrimary) {
+			if (TerminalSink* const ts = fPrimary->AsTerminalSink())
+				return ts;
+		}
+		if (fSecondary)
+			return fSecondary->AsTerminalSink();
+		return nullptr;
 	}
 
 private:

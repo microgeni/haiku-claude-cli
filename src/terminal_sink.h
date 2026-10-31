@@ -40,6 +40,9 @@ public:
 	                              const nlohmann::json& input,
 	                              std::string* denial_reason) override;
 
+	// This sink IS the terminal.
+	TerminalSink* AsTerminalSink() override { return this; }
+
 	// Called by SendConversation after the stream ends to flush any
 	// buffered markdown (e.g. a final line without a trailing newline).
 	void Flush();

@@ -10,6 +10,10 @@
 // forward-declares OutputSink).
 namespace api { enum class Permission { Allow, Deny }; }
 
+// Forward-declared for AsTerminalSink() below. output_sink.h must not
+// include terminal_sink.h, which includes this header.
+class TerminalSink;
+
 // OutputSink — the UI seam between the API/tool-use core and any
 // front-end (terminal, GUI, Telegram). The core emits semantic events
 // through this interface; each front-end implements it independently.
@@ -97,6 +101,23 @@ struct OutputSink {
 	virtual api::Permission AskPermission(const std::string& tool_name,
 	                                      const nlohmann::json& input,
 	                                      std::string* denial_reason) = 0;
+
+	// The TerminalSink this sink ultimately writes to, or null if it
+	// does not reach a terminal at all.
+	//
+	// api.cpp needs the concrete TerminalSink for two things the
+	// OutputSink interface deliberately does not express: wiring the
+	// live input-token counter into the spinner, and Flush()ing a
+	// trailing partial line when the transfer ends. It used to find it
+	// with dynamic_cast<TerminalSink*>(&sink), which a wrapper defeats —
+	// a TeeSink holding a TerminalSink is not itself one, so teeing a
+	// local turn to the phone silently lost the spinner teardown and the
+	// last line of the reply.
+	//
+	// Asking the sink to identify its terminal lets a wrapper answer for
+	// what it wraps. Only override this to return a TerminalSink that
+	// really is downstream of this sink.
+	virtual TerminalSink* AsTerminalSink() { return nullptr; }
 };
 
 #endif // HAIKU_CLAUDE_CLI_OUTPUT_SINK_H

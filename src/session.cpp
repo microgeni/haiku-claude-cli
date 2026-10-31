@@ -33,7 +33,9 @@
 #include "repl.h"
 #include "skills.h"
 #include "stats.h"
+#include "tee_sink.h"
 #include "telegram.h"
+#include "terminal_sink.h"
 #include "tools.h"
 #include "tui.h"
 #include "turn_queue.h"
@@ -250,11 +252,20 @@ static TurnResult RunTurn(const config::Auth& auth,
 	const bool hasTelegram = remote && remote->Running();
 	const int64_t telegramChatId = hasTelegram ? remote->PrimaryUserId() : 0;
 
-	// Build the sink: when remote-control is active, construct a
-	// TelegramSink for the primary chat so the local turn streams live
-	// to the phone. Otherwise the sink is null and SendWithTools writes
-	// directly to stdout.
+	// Build the sink: when remote-control is active, stream the turn to
+	// BOTH the terminal and the phone. Handing SendWithTools a bare
+	// TelegramSink streamed only to the phone — api.cpp builds a
+	// TerminalSink solely when the sink is null, so a locally-typed turn
+	// printed the prompt (echoed by libedit) and then nothing, while the
+	// reply arrived on Telegram alone.
+	//
+	// The TerminalSink is primary, so permission prompts stay at the
+	// keyboard the turn was typed at. api.cpp finds it through
+	// OutputSink::AsTerminalSink(), which TeeSink forwards, so the
+	// spinner and the trailing-line Flush() still work through the tee.
 	std::unique_ptr<telegram::TelegramSink> tg_sink;
+	std::unique_ptr<TerminalSink>           term_sink;
+	std::unique_ptr<TeeSink>                tee_sink;
 	OutputSink* active_sink = nullptr;
 
 	if (hasTelegram && telegramChatId != 0) {
@@ -267,7 +278,9 @@ static TurnResult RunTurn(const config::Auth& auth,
 			remote->AllowedToolsRef(),
 			remote->PermQueueRef());
 		tg_sink->BeginMessage("assistant");
-		active_sink = tg_sink.get();
+		term_sink = std::make_unique<TerminalSink>();
+		tee_sink  = std::make_unique<TeeSink>(term_sink.get(), tg_sink.get());
+		active_sink = tee_sink.get();
 	}
 
 	messages.push_back({{"role", "user"}, {"content", std::move(apiContent)}});
@@ -276,10 +289,14 @@ static TurnResult RunTurn(const config::Auth& auth,
 		auth, model, maxTokens, messages, systemPrompt, active_sink);
 
 	if (hasTelegram) {
+		// Tear the tee down first: it holds non-owning pointers to both
+		// sinks below and must not outlive either.
+		tee_sink.reset();
 		if (tg_sink) {
 			tg_sink->EndMessage();
 			tg_sink.reset();
 		}
+		term_sink.reset();
 		remote->ReleaseTurn();
 	}
 
@@ -990,11 +1007,14 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 									// streaming it) is deliberate, and matches
 									// what the GUI does over MSG_REMOTE_APPEND.
 									// The alternative — handing ProcessUpdate a
-									// local mirror sink to tee into — streams from
-									// the Telegram worker thread and loses a
-									// trailing partial line, because api.cpp
-									// reaches TerminalSink::Flush through a
-									// dynamic_cast that a TeeSink defeats.
+									// local mirror sink to tee into — would
+									// stream into the terminal from the Telegram
+									// worker thread, interleaving with whatever
+									// the main thread is drawing. (The TeeSink
+									// itself is no longer the obstacle: it now
+									// forwards AsTerminalSink(), which is what
+									// lets a locally-typed turn in RunTurn tee
+									// to both surfaces.)
 									//
 									// This runs on the Telegram worker thread, but
 									// inside ProcessUpdate's CursorGuard: the

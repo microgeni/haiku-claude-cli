@@ -153,6 +153,32 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The CLI now shows the reply to your own question while remote
+  control is active.** Typing at the terminal with the Telegram bridge
+  running put your prompt on both screens but the answer only on the
+  phone: the turn was handed a Telegram sink, and `api.cpp` builds a
+  terminal sink *only* when no sink is passed, so stdout got nothing.
+  (The prompt still appeared locally because libedit had already echoed
+  it.) A local turn now streams to both surfaces through a `TeeSink`,
+  the way the GUI has always done it. Permission prompts go to the
+  terminal rather than the phone — whoever is typing owns the decision.
+
+- **Teed turns no longer flatten thinking and tool rows.** `TeeSink`
+  forwarded only five of the nine sink events, inheriting
+  `OutputSink`'s defaults for the rest — and those defaults forward to
+  `OnMeta()`, so the flattening happened at the tee and both front-ends
+  received a plain meta line instead of their own rendering. While
+  remote control was active the GUI therefore lost extended-thinking
+  output entirely and drew legacy `[tool: …]` text where structured
+  tool rows belong. All nine events are now forwarded as themselves.
+
+- **`api.cpp` finds the terminal through the sink, not a cast.** The
+  spinner's live token counter and the trailing-line `Flush()` were
+  reached with `dynamic_cast<TerminalSink*>(&sink)`, which any wrapper
+  defeats — the reason a tee could not previously be dropped in. Sinks
+  now answer `AsTerminalSink()` and a wrapper answers for what it
+  wraps, so a wrapped terminal keeps its spinner and its last line.
+
 - **Terminal chatter no longer reaches the model.** A terminal answers
   some escape sequences with escape sequences of its own — a Cursor
   Position Report, a mouse report, a focus event. Under a resize storm,

@@ -738,8 +738,10 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 	StreamState state;
 	state.sink = &sink;
-	// Wire the live token counter to the sink's spinner.
-	if (auto* ts = dynamic_cast<TerminalSink*>(&sink))
+	// Wire the live token counter to the sink's spinner. Asks the sink
+	// for its terminal rather than casting, so a TeeSink can answer for
+	// the TerminalSink it wraps.
+	if (auto* ts = sink.AsTerminalSink())
 		ts->SetLiveInputTokens(&state.input_tokens);
 
 	curl_easy_setopt(curl, CURLOPT_URL, kApiUrl);
@@ -776,7 +778,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		res = curl_easy_perform(curl);
 		// Stop the spinner (lives in TerminalSink) now that the HTTP
 		// transfer is done.
-		if (auto* ts = dynamic_cast<TerminalSink*>(&sink)) ts->Flush();
+		if (auto* ts = sink.AsTerminalSink()) ts->Flush();
 	}
 	long http_status = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);

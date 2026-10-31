@@ -859,6 +859,15 @@ $(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/input_sanitize_test.cpp src/input_sanitize.cpp
 
+# TeeSink event fan-out and AsTerminalSink() forwarding. Header-only:
+# TerminalSink is referenced but never constructed, so neither
+# terminal_sink.cpp nor tui.cpp is needed in the link.
+$(UNIT_BUILDDIR)/tee_sink_test: tests/unit/tee_sink_test.cpp \
+        src/tee_sink.h src/terminal_sink.h src/output_sink.h \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/tee_sink_test.cpp
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/subagent_system_test \
              $(UNIT_BUILDDIR)/bench_test \
@@ -877,6 +886,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/agents_input_test \
              $(UNIT_BUILDDIR)/tools_context_test \
              $(UNIT_BUILDDIR)/telegram_text_test \
+             $(UNIT_BUILDDIR)/tee_sink_test \
              $(UNIT_BUILDDIR)/prepared_compaction_test \
              $(UNIT_BUILDDIR)/compaction_pass_test
 
