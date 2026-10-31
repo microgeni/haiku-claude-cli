@@ -313,8 +313,15 @@ std::string UserEcho(const std::string& text)
 
 std::string AnswerLabel(const std::string& timestamp)
 {
+	// U+2733 (✳ eight-spoked asterisk) used to lead this line but, like
+	// the U+2736-273D star glyphs the spinner used to use, its rendered
+	// pixels bleed past the terminal cell boundary in Haiku Terminal's
+	// default font -- here the overhang clipped the first letter(s) of
+	// "Claude" immediately after it. U+25C6 (black diamond) is a BMP
+	// geometric shape, the same family as the tool-row glyphs already
+	// proven safe, and sits cleanly within its cell.
 	std::string out = "\n" + Separator(true) + "\n";
-	out += Paint(kAccent, "\xE2\x9C\xB3 Claude"); // ✳ Claude
+	out += Paint(kAccent, "\xE2\x97\x86 Claude"); // ◆ Claude
 	if (!timestamp.empty()) out += " " + Paint(kDim, timestamp);
 	return out;
 }
