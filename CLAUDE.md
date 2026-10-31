@@ -59,6 +59,10 @@ src/
   mcp.cpp/h      — MCP stdio-transport client
   oauth.cpp/h    — OAuth 2.0 + PKCE flow
   paths.cpp/h    — platform config/data paths
+  prepared_compaction.cpp/h — prepared-compaction band policy, history
+                   fingerprint and splice (pure, unit-tested)
+  compaction_pass.cpp/h — the background summarisation pass and the state
+                   it shares with the session loop
   skills.cpp/h   — skill library: load, expand, usage lifecycle,
                    authoring gate (Validate) and Save
   skill_review.cpp/h — post-turn skill review: trigger + review prompt
@@ -318,6 +322,68 @@ no environment-specific breakage, no "tool X does not work" verdicts —
 which harden into refusals cited against itself long after the cause is
 fixed — no transient errors that resolved on retry, and above all no
 procedure that was never actually got working.
+
+
+### Prepared compaction
+
+Auto-compact fires in `session.cpp` after a turn whose input tokens cross
+`compact_auto_threshold` (80% of the window). `prepared_compaction.{h,cpp}`
+plus `compaction_pass.{h,cpp}` let that crossing cost no model call: entering
+the band below the trigger starts the summarisation in the background, and
+crossing it splices the finished result.
+
+It does **not** compact more often, and must not be changed to. The
+threshold is untouched; only the latency moves. Every compaction rewrites
+the prompt prefix and invalidates the provider prompt cache, which is why
+the aggressive rolling variants in the agent this was modelled on ship
+disabled.
+
+Five things there are load-bearing:
+
+- **The split between the two modules is about testability.**
+  `prepared_compaction` is pure — band policy, fingerprint, splice — and
+  links into a unit test on its own. `compaction_pass` owns the thread and
+  the API call. Do not give `prepared_compaction` a dependency; the reason
+  the off-by-one-prone parts have tests at all is that they have none.
+- **The thread is not in `session.cpp`, deliberately.**
+  `tests/local_worker_test.sh` asserts `session.cpp` contains no
+  `std::thread`, guarding the removal of an older async turn worker. A
+  background compaction is not a turn, so the letter of that guard does not
+  apply — but its intent, a session loop that is single-threaded and
+  readable, is worth more than putting the thread where the trigger is.
+  `session.cpp` calls `MakeState` / `Start` / `TryApply` / `Discard` and owns
+  no concurrency primitives.
+- **The splice carries a verbatim tail.** The summary describes history as
+  it stood when the pass began, so splicing it alone would silently discard
+  whichever turns ran while it worked. `messages[prefixLen..]` follows the
+  summary. `IsValid` also refuses a tail that does not start with a user
+  message: a boundary inside a tool round would summarise an assistant
+  `tool_use` away and leave its `tool_result` orphaned, which the API
+  rejects. That check is a backstop — `prefixLen` is only ever captured at a
+  turn boundary, because the role check cannot tell a `tool_result` message
+  from a typed one.
+- **The pass is tools-free, and cannot be otherwise.** The synchronous
+  `/compact` prompt also asks the model to persist `claude:summary`
+  attributes, which needs the tool loop. `api::SendWithTools` installs the
+  process-wide Esc guard and flushes the terminal — fatal from a CLI worker
+  thread, the same reason `subagent.cpp` runs its own loop. And that loop is
+  no way round it: `WriteAttr` is in neither `kSubAgentTools` nor
+  `IsReadOnly()`, and a second `ToolWriter` caller is forbidden above. So a
+  compaction served from a prepared summary **skips the attribute write**.
+  The synchronous path is unchanged and still does both; what is lost is an
+  opportunistic write at some compactions, which is cheaper than widening
+  what a sub-agent may do.
+- **State is shared by `shared_ptr` because abandonment is normal.** The
+  user can `/exit` while a pass is in flight; a thread writing into
+  `InteractiveLoop`'s frame after that is a use-after-free. A stale waiting
+  summary is also discarded when the next pass is considered and when the
+  synchronous path takes over — without that, one unusable result blocks
+  every later pass for the rest of the session (regression-tested).
+
+The GUI has **no** automatic compaction at all — `/compact` there is manual
+(`ChatTabView::LaunchCompact`). Wiring prepared compaction into it means
+first deciding that the GUI should auto-compact, which is a product change,
+not parity.
 
 
 ## Code Style
