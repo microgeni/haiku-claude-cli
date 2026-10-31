@@ -312,6 +312,52 @@ int cancel_cb(void* clientp,
 	return (flag && !flag->load()) ? 1 : 0;
 }
 
+// How many times a 429 is waited out before PostJson gives up. Telegram's
+// own retry_after is honoured, so this bounds the number of waits, not
+// their length.
+constexpr int kMaxFloodRetries = 3;
+
+// Upper bound on a single honoured retry_after. Telegram normally asks for
+// a few seconds; a pathological or hostile value must not park a streaming
+// turn for minutes, so anything larger is treated as "give up" rather than
+// silently clamped — a caller that waited 30s and still failed should see
+// the failure, not a message delivered long after it was relevant.
+constexpr long kMaxRetryAfterSec = 30;
+
+// Seconds Telegram asked us to wait, from `parameters.retry_after` of a 429
+// body. Returns -1 when the value is absent, unparseable or out of range:
+// the caller then fails rather than guessing an interval, since a wrong
+// guess means either hammering a flood-limited endpoint or stalling.
+long flood_retry_after(const std::string& response) {
+	try {
+		const json j = json::parse(response);
+		const auto params = j.find("parameters");
+		if (params == j.end() || !params->is_object()) return -1;
+		const auto ra = params->find("retry_after");
+		if (ra == params->end() || !ra->is_number_integer()) return -1;
+		const long secs = ra->get<long>();
+		if (secs < 0 || secs > kMaxRetryAfterSec) return -1;
+		return secs;
+	} catch (const std::exception&) {
+		return -1;
+	}
+}
+
+// Sleep `secs` in short slices, bailing out early if the caller's
+// keep_running flag drops. Returns false when the wait was cut short, so a
+// cancelled long-poll does not go on to burn a retry. A zero retry_after
+// (Telegram does send it) still yields one slice, which is what keeps a
+// retry storm from becoming a busy loop.
+bool interruptible_wait(long secs, std::atomic<bool>* keep_running) {
+	using namespace std::chrono;
+	const auto deadline = steady_clock::now() + seconds(secs);
+	do {
+		if (keep_running && !keep_running->load()) return false;
+		std::this_thread::sleep_for(milliseconds(200));
+	} while (steady_clock::now() < deadline);
+	return true;
+}
+
 } // namespace
 
 Client::Client(std::string bot_token) : fToken(std::move(bot_token)) {}
@@ -323,41 +369,68 @@ std::string Client::ApiUrl(const std::string& method) const {
 bool Client::PostJson(const std::string& method, const std::string& body,
 					   std::string* out_response, long timeout_sec,
 					   std::atomic<bool>* keep_running) {
-	CURL* curl = curl_easy_init();
-	if (!curl) return false;
-
-	curl_slist* headers = nullptr;
-	headers = curl_slist_append(headers, "content-type: application/json");
-
 	std::string sink;
 	if (!out_response) out_response = &sink;
 
-	curl_easy_setopt(curl, CURLOPT_URL, ApiUrl(method).c_str());
-	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-	curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_cb);
-	curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_response);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, "haiku-claude-cli");
+	// Telegram answers a flood with HTTP 429 and `parameters.retry_after`.
+	// This used to fall into the generic non-2xx branch below and return
+	// false, which every caller reports as a send failure — so a rate-limited
+	// chunk of a streamed reply was simply dropped, with the user seeing
+	// output stop mid-sentence. We live-edit a message as tokens arrive and
+	// Telegram caps edits at roughly one per second, so 429 is an expected
+	// operating condition here, not an error. Waiting it out is the only
+	// response that preserves the message.
+	for (int attempt = 0;; ++attempt) {
+		// append_cb appends, so a retry that reused the buffer would hand the
+		// caller two concatenated JSON documents and fail to parse.
+		out_response->clear();
 
-	if (keep_running) {
-		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_cb);
-		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, keep_running);
+		CURL* curl = curl_easy_init();
+		if (!curl) return false;
+
+		curl_slist* headers = nullptr;
+		headers = curl_slist_append(headers, "content-type: application/json");
+
+		curl_easy_setopt(curl, CURLOPT_URL, ApiUrl(method).c_str());
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_cb);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_response);
+		curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "haiku-claude-cli");
+
+		if (keep_running) {
+			curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+			curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_cb);
+			curl_easy_setopt(curl, CURLOPT_XFERINFODATA, keep_running);
+		}
+
+		const CURLcode res = curl_easy_perform(curl);
+		long http_code = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+		curl_slist_free_all(headers);
+		curl_easy_cleanup(curl);
+
+		if (res != CURLE_OK) return false;
+
+		if (http_code == 429 && attempt < kMaxFloodRetries) {
+			const long wait = flood_retry_after(*out_response);
+			// No usable retry_after: fail rather than invent an interval.
+			if (wait < 0) return false;
+			config::LogLine("telegram " + method + ": 429, waiting "
+				+ std::to_string(wait) + "s (attempt "
+				+ std::to_string(attempt + 1) + "/"
+				+ std::to_string(kMaxFloodRetries) + ")");
+			if (!interruptible_wait(wait, keep_running)) return false;
+			continue;
+		}
+
+		if (http_code < 200 || http_code >= 300) return false;
+		return true;
 	}
-
-	const CURLcode res = curl_easy_perform(curl);
-	long http_code = 0;
-	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-	curl_slist_free_all(headers);
-	curl_easy_cleanup(curl);
-
-	if (res != CURLE_OK) return false;
-	if (http_code < 200 || http_code >= 300) return false;
-	return true;
 }
 
 // Synchronous getMe health check. Returns true and the bot is reachable
