@@ -98,6 +98,10 @@ void TelegramSink::AppendText(const std::string& chunk) {
 void TelegramSink::EndMessage() {
 	if (!fInMessage) return;
 	fInMessage = false;
+	// Before the final edit, not after: the reply is about to become
+	// visible, and a refresh racing in behind it would re-assert "typing"
+	// over a message that is already complete.
+	StopTyping();
 	EditCurrent(/*final=*/true);
 	fCurrentMsgId = 0;
 }
@@ -210,9 +214,46 @@ sink::Permission TelegramSink::AskPermission(const std::string& tool,
 }
 
 void TelegramSink::SetStatus(sink::StatusKind kind) {
-	// Sends a transient "typing…" action — never a persistent message.
-	if (kind == sink::StatusKind::kIdle) return;
-	fClient.SendChatAction(fChatId, "typing");
+	// Arms (or disarms) the typing keepalive — never a persistent message.
+	if (kind == sink::StatusKind::kIdle) {
+		StopTyping();
+		return;
+	}
+	StartTyping();
+}
+
+// Begin refreshing the typing indicator, if it is not already running.
+// The first action is sent by the worker immediately rather than here, so
+// that arming the keepalive costs the turn thread nothing but a spawn.
+void TelegramSink::StartTyping() {
+	if (fTypingRun.exchange(true)) return; // already armed
+	fTypingThread = std::thread([this] {
+		while (fTypingRun.load()) {
+			fClient.SendChatAction(fChatId, "typing");
+			// Wait on the condition variable rather than sleeping, so a
+			// stop lands within microseconds instead of up to four seconds
+			// — the difference between a tidy handover to the finished
+			// reply and a stale "typing" flickering on after it.
+			std::unique_lock<std::mutex> lk(fTypingMu);
+			fTypingCv.wait_for(lk, std::chrono::seconds(kTypingRefreshSec),
+				[this] { return !fTypingRun.load(); });
+		}
+	});
+}
+
+// Stop and join the keepalive. Idempotent: the exchange means only the
+// first of several calls (kIdle, then EndMessage, then the destructor)
+// does the work, and the rest are no-ops.
+void TelegramSink::StopTyping() {
+	if (!fTypingRun.exchange(false)) return; // not armed
+	fTypingCv.notify_all();
+	if (fTypingThread.joinable()) fTypingThread.join();
+}
+
+// The keepalive thread borrows `this`, so it must be stopped before any
+// member it touches is destroyed — not left to chance on an error path.
+TelegramSink::~TelegramSink() {
+	StopTyping();
 }
 
 void TelegramSink::OnError(const std::string& message) {

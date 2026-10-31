@@ -190,7 +190,7 @@ public:
 	TelegramSink(Client& client, int64_t chatId, bool allowDestructive,
 	             std::unordered_set<std::string>& allowedSet,
 	             PermQueue& permQueue);
-	~TelegramSink() override = default;
+	~TelegramSink() override;
 
 	TelegramSink(const TelegramSink&)            = delete;
 	TelegramSink& operator=(const TelegramSink&) = delete;
@@ -244,6 +244,39 @@ private:
 		bool        ok{false};
 	};
 	std::vector<ToolCard> fToolCards;
+
+	// ── Typing-indicator keepalive ────────────────────────────────────────
+	//
+	// Telegram expires a chat action after about five seconds, so the single
+	// sendChatAction SetStatus used to fire was only ever visible at the very
+	// start of a turn. Through the part that actually takes time — a long
+	// tool call, or the model thinking before the first token — the
+	// indicator had already lapsed and the user was left watching dead air,
+	// unable to tell a working agent from a wedged one.
+	//
+	// Refreshing from the streaming callbacks instead would not fix it:
+	// those are exactly the moments when nothing arrives. So the refresh has
+	// to come from a timer, which means its own thread.
+	//
+	// The sink is stack-allocated for the duration of one turn, so the
+	// destructor is the load-bearing stop: whatever sequence of status
+	// callbacks a turn happens to make (or skip, on an error path), the
+	// thread cannot outlive the turn. SetStatus(kIdle) and EndMessage are
+	// refinements that stop it earlier, so "typing" does not linger over a
+	// reply that has already been delivered.
+	//
+	// Start/Stop are expected on the turn thread only; the worker touches
+	// nothing but fClient (which builds a fresh CURL handle per call) and
+	// fChatId, both of which outlive it by construction.
+	static constexpr int kTypingRefreshSec = 4; // under Telegram's ~5s expiry
+
+	std::thread             fTypingThread;
+	std::atomic<bool>       fTypingRun{false};
+	std::mutex              fTypingMu;
+	std::condition_variable fTypingCv;
+
+	void StartTyping();
+	void StopTyping();
 
 	// Internal helpers.
 	int64_t        SentPlaceholder(const std::string& text = "\xE2\x80\xA6"); // "…"
