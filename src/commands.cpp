@@ -135,7 +135,7 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			"  /memory [user]     open CLAUDE.md in $EDITOR (project by default)\n"
 			"  /stats             lifetime token usage and tool stats\n"
 			"  /doctor            diagnostics: memory, skills, MCP servers, hooks\n"
-			"  /skills            list Agent Skills (invoke one with /skill-name)\n"
+			"  /skills            list Agent Skills (invoke one with /skill-<name>)\n"
 			"                     /skills pin|unpin <name>, /skills prune\n"
 			"  /learn [what]      distill a reusable skill from sources or this session\n"
 			"  /agents            list subagents Claude can delegate to via Task\n"
@@ -382,9 +382,9 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 				  "/learn to distil one from this session]") << "\n";
 			return SlashAction::Continue;
 		}
-		std::string body = "skills (invoke with /<name>):\n";
+		std::string body = "skills (invoke with /skill-<name>):\n";
 		for (const auto& s : all) {
-			body += "  /" + s.name;
+			body += "  /skill-" + s.name;
 			if (s.disableModelInvocation) body += "  (manual)";
 			if (s.pinned)                 body += "  [pinned]";
 			if (!s.state.empty() && s.state != "active")
@@ -697,14 +697,35 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 	// .claude/commands/*.md. If a match exists we substitute
 	// {{args}} and hand the expanded text back to the REPL loop.
 	const std::string cmd_name = cmd.substr(1); // drop leading '/'
+
+	// Skills live under a reserved /skill-<name> prefix, checked before
+	// user commands so that nothing can shadow the prefix. Keeping them
+	// out of the bare '/' namespace is what stops a large skill library
+	// from burying the built-in commands in completion.
+	if (cmd_name.rfind("skill-", 0) == 0) {
+		const std::string skillName = cmd_name.substr(6);
+		bool found = false;
+		std::string expanded = skills::Expand(skillName, args, found);
+		// A skill whose own name starts with "skill-" is still reachable:
+		// try the un-stripped name before reporting failure.
+		if (!found)
+			expanded = skills::Expand(cmd_name, args, found);
+		if (found) {
+			passthrough_out = std::move(expanded);
+			return SlashAction::Passthrough;
+		}
+		std::cout << tui::Meta("[no such skill: " + skillName
+			+ " — try /skills]") << "\n";
+		return SlashAction::Continue;
+	}
+
 	if (auto expanded = Expand(cmd_name, args); expanded) {
 		passthrough_out = std::move(*expanded);
 		return SlashAction::Passthrough;
 	}
 
-	// Then user-defined skills (.claude/skills/<name>/SKILL.md). A skill
-	// body is expanded with {{args}} substitution plus !`cmd` dynamic
-	// context injection, then sent as a normal user message.
+	// Bare /<name> still expands a skill, for muscle memory and older
+	// notes, but is no longer advertised or offered in completion.
 	if (bool found = false; true) {
 		std::string skill_expanded = skills::Expand(cmd_name, args, found);
 		if (found) {

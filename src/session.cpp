@@ -409,7 +409,11 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		"/remote-control", "/ludicrous", "/exit", "/quit",
 	};
 	for (const auto& c : commands::Names()) all_slash.push_back("/" + c);
-	for (const auto& c : skills::Names())   all_slash.push_back("/" + c);
+	// Skills are offered under a reserved /skill- prefix, not bare, so a
+	// large skill library cannot crowd the built-in commands out of the
+	// '/' completion list.
+	for (const auto& c : skills::Names())
+		all_slash.push_back("/skill-" + c);
 	repl::SetSlashCommands(all_slash);
 
 	// Mutable copy of the initial auth so we can refresh tokens
