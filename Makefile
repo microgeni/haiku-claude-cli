@@ -265,6 +265,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/sse_parser.cpp  \
     $(SRCDIR)/stats.cpp       \
     $(SRCDIR)/subagent.cpp    \
+    $(SRCDIR)/telegram_text.cpp \
     $(SRCDIR)/transcript_export.cpp \
     $(SRCDIR)/turn_queue.cpp  \
     $(SRCDIR)/tools.cpp
