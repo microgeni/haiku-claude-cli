@@ -163,6 +163,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the way the GUI has always done it. Permission prompts go to the
   terminal rather than the phone — whoever is typing owns the decision.
 
+- **A turn typed on your phone now prints its reply in the terminal.**
+  The CLI showed the remote prompt and then a bare `claude> ` with
+  nothing under it. The conversation was already in sync as *data* — the
+  remote turn is handed the local `messages[]` so the model sees both
+  sides, and the finished exchange is written back and saved to
+  `history.json` — but the turn's output went only to the Telegram sink,
+  so none of the reply reached the screen. Earlier work here fixed the
+  history and not the display; this finishes it. The reply is rendered
+  once, finished, the way the GUI already does it over
+  `MSG_REMOTE_APPEND`, rather than streamed from the Telegram worker
+  thread: streaming there would drop a trailing partial line and start a
+  spinner competing for the same rows.
+
 - **Teed turns no longer flatten thinking and tool rows.** `TeeSink`
   forwarded only five of the nine sink events, inheriting
   `OutputSink`'s defaults for the rest — and those defaults forward to
