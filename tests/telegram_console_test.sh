@@ -345,6 +345,51 @@ DIFF=$(( LINE_SAVE - LINE_SETTER ))
     || fail "SaveHistory (L$LINE_SAVE) is $DIFF lines after SetSharedHistoryAppender (L$LINE_SETTER) — check it is inside the lambda"
 pass
 
+# ── T35: the write-back lambda also RENDERS the reply locally ────────────────
+step "T35: write-back lambda renders the remote reply into the terminal"
+# T28-T34 above put the Telegram turn into messages[] and history.json, which
+# made it visible to the model and to --resume but NOT on screen: the turn's
+# output goes only to TelegramSink, so the local terminal showed the remote
+# prompt and a bare "claude> " with nothing under it. The lambda must render
+# the assistant text so the CLI stays in sync with the phone.
+LINE_SETTER=$(grep -n 'SetSharedHistoryAppender' src/session.cpp | head -1 | cut -d: -f1)
+LINE_RENDER=$(grep -n 'MarkdownRenderer' src/session.cpp \
+    | awk -F: -v after="$LINE_SETTER" '$1 > after {print $1; exit}')
+[ -n "$LINE_RENDER" ] \
+    || fail 'no MarkdownRenderer after SetSharedHistoryAppender in session.cpp — the remote reply is appended but never displayed locally'
+DIFF=$(( LINE_RENDER - LINE_SETTER ))
+[ "$DIFF" -le 15 ] \
+    || fail "MarkdownRenderer (L$LINE_RENDER) is $DIFF lines after the setter (L$LINE_SETTER) — check it is inside the lambda"
+pass
+
+# ── T36: the mirrored render is serialised against other writers ─────────────
+step "T36: write-back lambda takes tui::OutputLock before writing"
+# The appender runs on the Telegram worker thread while libedit holds the
+# prompt on the main thread. Without the lock, this write can interleave with
+# a status-bar repaint and split an escape sequence, corrupting the display.
+LINE_LOCK=$(grep -n 'OutputLock' src/session.cpp \
+    | awk -F: -v after="$LINE_SETTER" '$1 > after {print $1; exit}')
+[ -n "$LINE_LOCK" ] \
+    || fail 'no tui::OutputLock in the write-back lambda — the mirrored write can interleave with the status bar'
+[ "$LINE_LOCK" -lt "$LINE_RENDER" ] \
+    || fail "OutputLock (L$LINE_LOCK) must be taken before the render (L$LINE_RENDER)"
+pass
+
+# ── T37: ProcessUpdate still owns cursor restore around the appender ─────────
+step "T37: the appender is called inside ProcessUpdate's CursorGuard"
+# The lambda does no cursor handling of its own: it relies on ProcessUpdate
+# having parked the cursor in the chat scroll region (PositionCursorForChat)
+# and on CursorGuard repainting the input row on the way out. If the appender
+# call ever moves after that guard's scope, the mirrored text lands on the
+# input row instead of the scroll history.
+LINE_GUARD=$(grep -n 'CursorGuard' src/telegram.cpp | head -1 | cut -d: -f1)
+LINE_CALL=$(grep -n 'historyAppender(user_msg, assistant_msg)' src/telegram.cpp | head -1 | cut -d: -f1)
+[ -n "$LINE_GUARD" ] || fail 'CursorGuard not found in telegram.cpp'
+[ -n "$LINE_CALL"  ] || fail 'historyAppender call site not found in telegram.cpp'
+[ "$LINE_CALL" -gt "$LINE_GUARD" ] \
+    || fail "appender call (L$LINE_CALL) must be inside CursorGuard's scope (declared L$LINE_GUARD)"
+pass
+
 echo
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
 [ "$FAIL" -eq 0 ] || exit 1

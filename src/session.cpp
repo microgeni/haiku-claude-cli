@@ -978,8 +978,43 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 									// turn (user + assistant) into the local REPL
 									// messages[] so the exchange appears in the
 									// scroll history and is saved to history.json.
+									//
+									// Also mirrors the reply into the terminal.
+									// Without this the local screen showed the
+									// remote prompt and a bare "claude> " with
+									// nothing under it: the turn's output went
+									// only to TelegramSink, so the history was in
+									// sync but the display was not.
+									//
+									// Rendering the finished text (rather than
+									// streaming it) is deliberate, and matches
+									// what the GUI does over MSG_REMOTE_APPEND.
+									// The alternative — handing ProcessUpdate a
+									// local mirror sink to tee into — streams from
+									// the Telegram worker thread and loses a
+									// trailing partial line, because api.cpp
+									// reaches TerminalSink::Flush through a
+									// dynamic_cast that a TeeSink defeats.
+									//
+									// This runs on the Telegram worker thread, but
+									// inside ProcessUpdate's CursorGuard: the
+									// cursor is already parked in the chat scroll
+									// region and the input row is repainted on the
+									// way out, so no cursor handling is needed
+									// here. OutputLock keeps the write from
+									// interleaving with a status-bar repaint on
+									// the main thread.
 									remote->SetSharedHistoryAppender(
 										[&messages, &model, &resume_name](json user_msg, json asst_msg) {
+											const std::string reply =
+												asst_msg.value("content", std::string{});
+											if (!reply.empty()) {
+												const tui::OutputLock lock;
+												tui::MarkdownRenderer renderer;
+												renderer.Write(reply);
+												renderer.Flush();
+												std::cout << "\n" << std::flush;
+											}
 											messages.push_back(std::move(user_msg));
 											messages.push_back(std::move(asst_msg));
 											config::SaveHistory(messages, model, resume_name);
