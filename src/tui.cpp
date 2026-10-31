@@ -658,16 +658,34 @@ void CollapseInputArea() {
 }
 
 // Show / hide the terminal cursor via DECTCEM (\e[?25h / \e[?25l).
+// Guarded by the same recursive output mutex as every other direct
+// writer (DrawDraftRow, draw_fixed_frame, ...) because, with the
+// live-prompt draft row, this is now called from three different
+// threads over the course of a single turn — the Spinner thread, the
+// EscInterruptGuard poll thread re-asserting hidden-ness, and the main
+// thread at the real prompt. Unguarded raw writes of these few bytes
+// could otherwise interleave with a longer concurrent write and land
+// a stray escape fragment on screen.
 void HideCursor() {
 	if (!g_color_enabled) return;
 	if (!isatty(fileno(stdout))) return;
+	const OutputLock lock;
 	DirectWrite("\x1b[?25l");
 }
 
 void ShowCursor() {
 	if (!g_color_enabled) return;
 	if (!isatty(fileno(stdout))) return;
+	const OutputLock lock;
 	DirectWrite("\x1b[?25h");
+}
+
+namespace {
+std::atomic<bool> g_guard_owns_cursor { false };
+} // namespace
+
+void SetGuardOwnsCursor(bool owns) {
+	g_guard_owns_cursor.store(owns);
 }
 
 // SuspendScrollRegion / RestoreScrollRegion
@@ -1107,7 +1125,15 @@ std::string ClaudePrompt() {
 	// may have hidden it with \e[?25l.  The escape is only emitted
 	// when color/TTY mode is active (same guard as HideCursor /
 	// ShowCursor), so non-TTY / pipe output is unaffected.
-	const std::string show = g_color_enabled ? "\x1b[?25h" : "";
+	//
+	// Skipped while the live-prompt EscInterruptGuard owns cursor
+	// visibility (classic layout prints this mid-turn, e.g. before an
+	// inline sub-agent's streamed reply): showing it here would only
+	// have the guard hide it again on its next poll tick, producing a
+	// visible flicker instead of the clean "only the draft row's fake
+	// cursor is ever on screen during a turn" the guard is for.
+	const std::string show =
+		(g_color_enabled && !g_guard_owns_cursor.load()) ? "\x1b[?25h" : "";
 	return show + wrap("\x1b[1;35m", "claude> ");
 }
 
@@ -2496,8 +2522,17 @@ void Spinner::Run() {
 			// the next writer starts at column 0, then restore the
 			// cursor. Runs exactly once per Spinner lifetime thanks
 			// to RAII, regardless of how run() exits.
+			//
+			// Skipped while the live-prompt EscInterruptGuard owns
+			// cursor visibility: it is alive for the rest of the turn
+			// (this Spinner dies the moment the first text/thinking
+			// chunk arrives, often long before the turn ends) and will
+			// be the one to show the cursor again, once control is
+			// genuinely back at the real prompt. Showing it here too
+			// would only have the guard hide it again on its next poll
+			// tick — a visible flicker instead of no reveal at all.
 			std::cout << "\r\x1b[2K" << std::flush;
-			ShowCursor();
+			if (!g_guard_owns_cursor.load()) ShowCursor();
 		}
 	} show_guard;
 

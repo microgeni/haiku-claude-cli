@@ -194,6 +194,18 @@ void PositionCursorForChat();
 void HideCursor();
 void ShowCursor();
 
+// Declares that something else (the live-prompt EscInterruptGuard) owns
+// hardware cursor visibility for the rest of the current turn: it will
+// keep the cursor hidden and is the only thing that gets to show it
+// again, once the turn genuinely ends and control is back at the real
+// prompt. While this is set, Spinner and ClaudePrompt() skip their own
+// unconditional "restore visibility" step instead of showing it only
+// for the guard to hide it again on its next poll tick — the live draft
+// row's reverse-video block is the only cursor that should ever be on
+// screen during a turn, with no flicker. Idempotent; safe to call from
+// any thread.
+void SetGuardOwnsCursor(bool owns);
+
 // Expand the fixed input area upward by one row to keep a completed
 // continuation line visible.  Called by repl::ReadMessage() each time
 // the user presses Ctrl+J / Alt+Enter (soft-newline).

@@ -155,6 +155,16 @@ public:
 		}
 
 		fRunning.store(true);
+		// From here on, this guard is the sole owner of hardware cursor
+		// visibility until it is torn down: Spinner and ClaudePrompt()
+		// stop restoring it themselves (tui::SetGuardOwnsCursor), so the
+		// only cursor on screen for the rest of the turn is the draft
+		// row's reverse-video block. Set only after every earlier
+		// early-return above, so a guard that never actually starts
+		// (no tty, raw-mode setup failed) leaves cursor ownership with
+		// whoever already had it.
+		tui::SetGuardOwnsCursor(true);
+		tui::HideCursor();
 		fThread = std::thread([this]() {
 			while (fRunning.load()) {
 				// When paused, spin on a short sleep without touching
@@ -165,6 +175,24 @@ public:
 					continue;
 				}
 				fPausedAck.store(false);
+
+				// Re-assert the hidden hardware cursor on every live
+				// iteration (~10x/sec while idle). The live draft row
+				// drawn below is the only cursor the user should see
+				// during a turn, but several things can turn the real
+				// one back on mid-turn without knowing a turn is still
+				// in progress: the "thinking" Spinner shows it again
+				// the moment it stops (as soon as the first text/
+				// thinking chunk arrives, often long before the turn
+				// ends), and AskPermission's SelectOption menu always
+				// restores it on teardown so it behaves correctly when
+				// used *outside* a turn (e.g. /model). Rather than
+				// teach every such caller about the live-prompt feature,
+				// this thread — alive for exactly the turn's duration —
+				// just insists the cursor stay off, so any reveal is
+				// undone within one poll tick. A no-op when it is
+				// already hidden.
+				tui::HideCursor();
 
 				struct pollfd pfds[2] {};
 				pfds[0].fd     = fTtyFd;      // real tty — ESC/Ctrl+X detection
@@ -247,6 +275,17 @@ public:
 		if (fWakePipe[1] >= 0) { ::close(fWakePipe[1]); fWakePipe[1] = -1; }
 		if (fSavedValid) {
 			tcsetattr(fTtyFd, TCSANOW, &fSaved);
+			// Hand cursor-visibility ownership back and show it:
+			// the thread that could still re-hide it has already been
+			// joined, so this is the end state, not a step some other
+			// re-hide will undo. Callers that loop back to an
+			// interactive prompt (session.cpp) redundantly show it
+			// again themselves, which is harmless; callers that don't
+			// (one-shot `-p`, a single Task-tool round) still need it
+			// restored here or the terminal is left with a hidden
+			// cursor after the process exits.
+			tui::SetGuardOwnsCursor(false);
+			tui::ShowCursor();
 		}
 	}
 
@@ -271,6 +310,11 @@ public:
 	void resume() {
 		fPausedAck.store(false);
 		fPaused.store(false);
+		// Close the gap between SelectOption's teardown (which always
+		// shows the cursor, correct for its callers outside a turn)
+		// and the poll thread's next iteration, which would otherwise
+		// re-hide it up to ~100 ms later — long enough to see it blink.
+		tui::HideCursor();
 	}
 
 	EscInterruptGuard(const EscInterruptGuard&) = delete;
