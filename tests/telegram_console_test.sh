@@ -154,14 +154,27 @@ grep -q 'allowed_user_ids must list at least one Telegram user ID' "$SRC" \
     || fail 'missing allowed_user_ids error message in telegram.cpp'
 pass
 
-# ── T16: turn-lock — AcquireTurn and ReleaseTurn are paired in WorkLoop ───────
-step "T16: WorkLoop pairs AcquireTurn/ReleaseTurn around ProcessUpdate"
-ACQUIRE=$(grep -c 'AcquireTurn'  "$SRC" || true)
-RELEASE=$(grep -c 'ReleaseTurn'  "$SRC" || true)
-# Definition (1) + call in WorkLoop (1) + call in session.cpp = at least 2 each.
-# For telegram.cpp specifically: definition + WorkLoop call = 2 each minimum.
-[ "$ACQUIRE" -ge 2 ] || fail "expected >= 2 AcquireTurn references, found $ACQUIRE"
-[ "$RELEASE" -ge 2 ] || fail "expected >= 2 ReleaseTurn references, found $RELEASE"
+# ── T16: turn-lock — WorkLoop holds the token across ProcessUpdate ───────────
+step "T16: WorkLoop holds the turn token across ProcessUpdate (RAII)"
+# The token must be released however ProcessUpdate exits — it runs a whole
+# turn, and an early return would otherwise strand every later turn behind a
+# token nobody holds. This was a bare AcquireTurn/ReleaseTurn pair, counted by
+# occurrence; it is now RemoteControl::TurnScope, whose destructor releases.
+# Counting references cannot see that, so assert the structure instead.
+grep -q 'TurnScope[[:space:]]\+scope(this);' "$SRC" \
+    || fail 'WorkLoop does not wrap ProcessUpdate in a TurnScope'
+awk '/TurnScope[[:space:]]+scope\(this\);/{f=NR}
+     /ProcessUpdate\(job\)/{if (f && NR-f <= 2) ok=1}
+     END{exit ok?0:1}' "$SRC" \
+    || fail 'TurnScope is not immediately before ProcessUpdate(job) in WorkLoop'
+# ...and that the scope really does release the token on the way out.
+awk '/class TurnScope/{f=1} f && /~TurnScope/{g=1} g && /ReleaseTurn\(\)/{ok=1}
+     END{exit ok?0:1}' "$HDR" \
+    || fail 'TurnScope destructor does not call ReleaseTurn()'
+grep -q 'void RemoteControl::AcquireTurn' "$SRC" \
+    || fail 'AcquireTurn definition not found in telegram.cpp'
+grep -q 'void RemoteControl::ReleaseTurn' "$SRC" \
+    || fail 'ReleaseTurn definition not found in telegram.cpp'
 pass
 
 # ── T17: TelegramSink class exists and implements StructuredSink ─────────────
@@ -270,7 +283,10 @@ pass
 # ── T27: SetSharedHistory registered immediately after Start() in session.cpp ─
 step "T27: SetSharedHistory registered within 10 lines of remote->Start() in session.cpp"
 LINE_START=$(grep -n 'remote->Start()' src/session.cpp | head -1 | cut -d: -f1)
-LINE_SET=$(grep -n 'SetSharedHistory' src/session.cpp | head -1 | cut -d: -f1)
+# Anchor on the CALL, not the bare name: the name also appears in comments
+# describing the invariant, and matching those made this test report a
+# phantom failure at the comment's line number.
+LINE_SET=$(grep -n 'remote->SetSharedHistory(' src/session.cpp | head -1 | cut -d: -f1)
 [ -n "$LINE_START" ] || fail 'remote->Start() not found in session.cpp'
 [ -n "$LINE_SET"   ] || fail 'SetSharedHistory not found in session.cpp'
 DIFF=$(( LINE_SET - LINE_START ))
@@ -333,7 +349,7 @@ step "T34: write-back lambda in session.cpp calls config::SaveHistory"
 # is persisted to disk and survives --resume in a future session.
 # Verify that SaveHistory appears within the SetSharedHistoryAppender
 # lambda body (i.e. after the SetSharedHistoryAppender call site).
-LINE_SETTER=$(grep -n 'SetSharedHistoryAppender' src/session.cpp | head -1 | cut -d: -f1)
+LINE_SETTER=$(grep -n 'remote->SetSharedHistoryAppender(' src/session.cpp | head -1 | cut -d: -f1)
 LINE_SAVE=$(grep -n 'config::SaveHistory' src/session.cpp | awk -F: -v after="$LINE_SETTER" '$1 > after {print $1; exit}')
 [ -n "$LINE_SETTER" ] || fail 'SetSharedHistoryAppender call not found in session.cpp'
 [ -n "$LINE_SAVE"   ] \
@@ -352,7 +368,7 @@ step "T35: write-back lambda renders the remote reply into the terminal"
 # output goes only to TelegramSink, so the local terminal showed the remote
 # prompt and a bare "claude> " with nothing under it. The lambda must render
 # the assistant text so the CLI stays in sync with the phone.
-LINE_SETTER=$(grep -n 'SetSharedHistoryAppender' src/session.cpp | head -1 | cut -d: -f1)
+LINE_SETTER=$(grep -n 'remote->SetSharedHistoryAppender(' src/session.cpp | head -1 | cut -d: -f1)
 LINE_RENDER=$(grep -n 'MarkdownRenderer' src/session.cpp \
     | awk -F: -v after="$LINE_SETTER" '$1 > after {print $1; exit}')
 [ -n "$LINE_RENDER" ] \

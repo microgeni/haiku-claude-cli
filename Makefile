@@ -268,6 +268,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/telegram_text.cpp \
     $(SRCDIR)/transcript_export.cpp \
     $(SRCDIR)/turn_queue.cpp  \
+    $(SRCDIR)/turn_lock.cpp   \
     $(SRCDIR)/tools.cpp
 
 # Vendored tab widget (Genio / WebPositive2 lineage — see src/gtab/README.md).
@@ -869,6 +870,14 @@ $(UNIT_BUILDDIR)/tee_sink_test: tests/unit/tee_sink_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
 	    tests/unit/tee_sink_test.cpp
 
+# TurnLock owns the session's history critical section. It depends on
+# nothing but <mutex>/<condition_variable>, so the test links just the one
+# translation unit — but it does spawn threads, hence -pthread.
+$(UNIT_BUILDDIR)/turn_lock_test: tests/unit/turn_lock_test.cpp \
+        src/turn_lock.cpp src/turn_lock.h tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -I$(SRCDIR) -o $@ \
+	    tests/unit/turn_lock_test.cpp src/turn_lock.cpp
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/subagent_system_test \
              $(UNIT_BUILDDIR)/bench_test \
@@ -888,6 +897,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/tools_context_test \
              $(UNIT_BUILDDIR)/telegram_text_test \
              $(UNIT_BUILDDIR)/tee_sink_test \
+             $(UNIT_BUILDDIR)/turn_lock_test \
              $(UNIT_BUILDDIR)/prepared_compaction_test \
              $(UNIT_BUILDDIR)/compaction_pass_test
 

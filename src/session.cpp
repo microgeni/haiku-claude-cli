@@ -236,6 +236,13 @@ struct TurnResult {
 // then fills in a TurnResult. On failure `messages` is rolled back to
 // `snapshot`. `userText` is the raw typed line (for Telegram preamble and
 // cancel-and-retype); `apiContent` is what actually goes to the API.
+//
+// The caller must already hold the remote turn token (see run_turn's
+// TurnScope) and must have captured `snapshot` while holding it. This
+// function deliberately does not acquire it: the history critical section
+// is wider than one turn — it runs from the snapshot through the rollback
+// and on through the post-turn compaction splice — and a lock taken and
+// dropped in here would leave both ends of that span unprotected.
 static TurnResult RunTurn(const config::Auth& auth,
                           const std::string& model, int maxTokens,
                           const std::string& systemPrompt,
@@ -269,7 +276,6 @@ static TurnResult RunTurn(const config::Auth& auth,
 	OutputSink* active_sink = nullptr;
 
 	if (hasTelegram && telegramChatId != 0) {
-		remote->AcquireTurn();
 		remote->SendPromptNotice(userText);
 		tg_sink = std::make_unique<telegram::TelegramSink>(
 			remote->GetClient(),
@@ -297,7 +303,6 @@ static TurnResult RunTurn(const config::Auth& auth,
 			tg_sink.reset();
 		}
 		term_sink.reset();
-		remote->ReleaseTurn();
 	}
 
 	result.elapsed     = std::chrono::duration<double>(
@@ -671,8 +676,31 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	// (currently always true — turns never request exit).
 	auto run_turn = [&](const std::string& line,
 	                    json api_content,
-	                    json snapshot,
 	                    std::string system_for_turn) -> bool {
+		// Take the remote turn token for the WHOLE of this lambda, and
+		// capture the pre-turn snapshot under it.
+		//
+		// The Telegram worker appends each completed remote exchange
+		// straight into `messages` (SetSharedHistoryAppender), so this
+		// session has two writers. Everything below touches the history:
+		// the snapshot, the turn's own appends, the rollback on failure,
+		// and the auto-compaction splice that replaces the array
+		// wholesale. All of it has to be one critical section.
+		//
+		// Previously only SendWithTools was covered. The snapshot was
+		// taken before the token was held and the rollback ran after it
+		// was dropped, so a remote exchange landing in either gap was
+		// read mid-append (undefined) and then erased by `messages =
+		// snapshot` — a failed local turn silently deleted a Telegram
+		// exchange. The compaction splice had no protection at all.
+		//
+		// The token is held across the API call either way, so this
+		// widens no wait that was not already there: a remote turn
+		// already queued behind a local one.
+		telegram::RemoteControl::TurnScope turn_scope(
+			(remote && remote->Running()) ? remote.get() : nullptr);
+		const json snapshot = messages;
+
 		// Status hint while the turn is in flight (Ctrl+X to amend).
 		turn_busy     = true;
 		turn_activity = "working";
@@ -1016,14 +1044,23 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 									// lets a locally-typed turn in RunTurn tee
 									// to both surfaces.)
 									//
-									// This runs on the Telegram worker thread, but
-									// inside ProcessUpdate's CursorGuard: the
-									// cursor is already parked in the chat scroll
-									// region and the input row is repainted on the
-									// way out, so no cursor handling is needed
-									// here. OutputLock keeps the write from
-									// interleaving with a status-bar repaint on
-									// the main thread.
+									// This runs on the Telegram worker thread,
+									// inside ProcessUpdate's CursorGuard, and
+									// under the turn token — so the mutation of
+									// messages[] below is exclusive with the
+									// local side's own history critical section
+									// (see run_turn's TurnScope).
+									//
+									// ProcessUpdate re-parks the cursor with
+									// PositionCursorForChat() immediately before
+									// calling this. That is load-bearing: the
+									// guard's preamble parks it, but the turn
+									// then runs and api.cpp's Esc guard leaves
+									// the cursor on the fixed input row, where
+									// anything written is repainted over
+									// milliseconds later. OutputLock keeps the
+									// write from interleaving with a status-bar
+									// repaint on the main thread.
 									remote->SetSharedHistoryAppender(
 										[&messages, &model, &resume_name](json user_msg, json asst_msg) {
 											const std::string reply =
@@ -1105,8 +1142,6 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 				api_content.push_back(std::move(blk));
 			pending_images.clear();
 		}
-		const json snapshot = messages;
-
 		const std::string system_for_turn = config::ComposeSystem(custom_system);
 		// Refresh the OAuth token if it's about to expire so
 		// long-running REPL sessions don't fail mid-conversation.
@@ -1116,7 +1151,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			continue;
 		}
 
-		run_turn(line, std::move(api_content), std::move(snapshot), system_for_turn);
+		run_turn(line, std::move(api_content), system_for_turn);
 	}
 	return 0;
 }

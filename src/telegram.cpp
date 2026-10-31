@@ -991,6 +991,8 @@ bool RemoteControl::Start() {
 	// Clear the session-scoped always-allow set so approvals from a
 	// previous session don't silently carry over.
 	fAllowedTools.clear();
+	// Re-arm the turn token: a previous Stop() cancelled it.
+	fTurnLock.Reset();
 	fRunning.store(true);
 	fWorkerRunning.store(true);
 	// Register with the process-wide session registry so /sessions and
@@ -1016,9 +1018,9 @@ void RemoteControl::Stop() {
 		SessionRegistry::Instance().Unregister(fSessionId);
 		fSessionId = 0;
 	}
-	// Wake any thread blocked in AcquireTurn() so it sees
-	// fRunning == false and unblocks cleanly.
-	fTurnCv.notify_all();
+	// Wake any thread blocked in AcquireTurn() so it sees the lock is
+	// cancelled and unblocks cleanly.
+	fTurnLock.Cancel();
 	if (fPoller.joinable()) fPoller.join();
 	fWorkerRunning.store(false);
 	fWorkCv.notify_one();
@@ -1026,17 +1028,11 @@ void RemoteControl::Stop() {
 }
 
 void RemoteControl::AcquireTurn() {
-	std::unique_lock<std::mutex> lk(fTurnMu);
-	fTurnCv.wait(lk, [this]{ return !fTurnInProgress || !fRunning.load(); });
-	fTurnInProgress = true;
+	fTurnLock.Acquire();
 }
 
 void RemoteControl::ReleaseTurn() {
-	{
-		std::lock_guard<std::mutex> lk(fTurnMu);
-		fTurnInProgress = false;
-	}
-	fTurnCv.notify_all();
+	fTurnLock.Release();
 }
 
 void RemoteControl::SetSharedHistory(std::function<json()> provider) {
@@ -1386,9 +1382,11 @@ void RemoteControl::WorkLoop() {
 		// while a long Claude turn is in progress locally or via a
 		// prior Telegram message.
 		if (TryHandleSlashImmediate(job)) continue;
-		AcquireTurn();
+		// RAII so the token is released however ProcessUpdate exits: it
+		// runs a whole turn, and an early return on a tear-down check
+		// must not strand every later turn behind a token nobody holds.
+		TurnScope scope(this);
 		ProcessUpdate(job);
-		ReleaseTurn();
 	}
 }
 

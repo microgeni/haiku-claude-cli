@@ -519,6 +519,10 @@ ChatSession::_Spawn()
 			telegram::RemoteControl* remote = nullptr;
 			~TurnGuard() { if (remote) remote->ReleaseTurn(); }
 		} turnGuard;
+		// NOTE: the GUI has no auto-compaction and takes no pre-turn
+		// snapshot, so its history critical section really is just the
+		// turn — unlike the CLI, which holds the token across the
+		// snapshot and rollback too (session.cpp run_turn).
 
 		// With no remote, the active sink is just the GuiSink. With remote
 		// active, tee the GuiSink and a TelegramSink so the turn appears on
