@@ -483,6 +483,18 @@ int main(int argc, char** argv) {
 	// Maintenance half of the loop.
 	std::cout << "HAS_MAINTENANCE="
 		<< (bare.find("wrong, outdated") != std::string::npos) << "\n";
+	// The do-not-capture guardrails. Without these the create-by-default
+	// instruction will happily fossilise a dead end or an environment
+	// quirk into a permanent, self-imposed constraint.
+	std::cout << "HAS_NO_ENV="
+		<< (bare.find("environment-specific breakage") != std::string::npos) << "\n";
+	std::cout << "HAS_NO_NEGATIVE="
+		<< (bare.find("does not work") != std::string::npos) << "\n";
+	std::cout << "HAS_NO_FAILED="
+		<< (bare.find("did NOT get working") != std::string::npos) << "\n";
+	// Extend-before-create, so the library does not fill with duplicates.
+	std::cout << "HAS_PREFERENCE_ORDER="
+		<< (bare.find("earliest of these that fits") != std::string::npos) << "\n";
 	// The 60-char rule must be restated here, since this is the path that
 	// bypasses /learn's embedded authoring standards.
 	std::cout << "HAS_60_RULE="
@@ -525,6 +537,264 @@ step "LL37: guidance creates by default, with dedupe, roles, maintenance and the
 step "LL38: guidance sits in the cached stable tier (no per-turn cost)"
 [ "$(gget GUIDANCE_IN_STABLE)" = "1" ] && [ "$(gget GUIDANCE_NOT_VOLATILE)" = "1" ] \
 	&& pass || fail "guidance is in the volatile tier — would break the cache"
+
+step "LL38b: the always-on guidance carries the do-not-capture guardrails"
+[ "$(gget HAS_NO_ENV)" = "1" ] && [ "$(gget HAS_NO_NEGATIVE)" = "1" ] \
+	&& [ "$(gget HAS_NO_FAILED)" = "1" ] \
+	&& pass || fail "create-by-default without guardrails — can fossilise dead ends"
+
+step "LL38c: the always-on guidance states extend-before-create"
+[ "$(gget HAS_PREFERENCE_ORDER)" = "1" ] \
+	&& pass || fail "no preference order — the library will fill with duplicates"
+
+# ── LL39-LL46: the authoring quality gate (skills::Validate) ─────────
+cat > "$WORK/gate.cpp" <<'EOF'
+#include <iostream>
+#include <string>
+#include "skills.h"
+
+// A body that satisfies the advisory checks, so each test below isolates
+// the one rule it is about.
+static std::string GoodBody() {
+	return "## When to use\nWhen the thing breaks.\n\n## Steps\n1. Run it.\n";
+}
+
+static bool HasRule(const std::vector<skills::Finding>& f, const std::string& r) {
+	for (const auto& x : f) if (x.rule == r) return true;
+	return false;
+}
+static bool RuleBlocks(const std::vector<skills::Finding>& f, const std::string& r) {
+	for (const auto& x : f) if (x.rule == r) return x.blocking;
+	return false;
+}
+
+int main(int argc, char** argv) {
+	// NB: not "<work>/gate" — that is this binary's own path, and mkdir
+	// would hit a file.
+	const std::string dir = (argc > 1 ? std::string(argv[1]) : ".") + "/gate-lib";
+
+	// Clean skill: no findings at all.
+	const auto ok = skills::Validate("deploy-arm64-package",
+		"Use when publishing an arm64 hpkg to the Pi repo.", GoodBody());
+	std::cout << "CLEAN_EMPTY=" << ok.empty() << "\n";
+	std::cout << "CLEAN_NOT_BLOCKING=" << !skills::HasBlocking(ok) << "\n";
+
+	// Description over the 60-char index budget: BLOCKING, because it is
+	// paid for in the cached prefix of every future request.
+	const std::string longDesc(61, 'x');
+	const auto d = skills::Validate("a-skill", longDesc, GoodBody());
+	std::cout << "DESC_BLOCKS=" << RuleBlocks(d, "description-length") << "\n";
+	// Exactly at the limit is fine — an off-by-one here would reject
+	// every correctly-sized description.
+	const auto d60 = skills::Validate("a-skill", std::string(60, 'x'), GoodBody());
+	std::cout << "DESC_60_OK=" << !skills::HasBlocking(d60) << "\n";
+
+	// Missing pieces all block.
+	std::cout << "NO_DESC_BLOCKS="
+		<< skills::HasBlocking(skills::Validate("a-skill", "", GoodBody())) << "\n";
+	std::cout << "NO_BODY_BLOCKS="
+		<< skills::HasBlocking(skills::Validate("a-skill", "Use when x.", "")) << "\n";
+	std::cout << "BAD_NAME_BLOCKS="
+		<< skills::HasBlocking(skills::Validate("../etc/passwd", "Use when x.",
+		                                        GoodBody())) << "\n";
+	std::cout << "LONG_NAME_BLOCKS="
+		<< skills::HasBlocking(skills::Validate(std::string(65, 'a'),
+		                                        "Use when x.", GoodBody())) << "\n";
+
+	// Advisory rules: reported, but never block.
+	const auto noSection = skills::Validate("a-skill", "Use when x.",
+		"Just do the thing.\n");
+	std::cout << "NO_SECTION_WARNS=" << HasRule(noSection, "missing-section") << "\n";
+	std::cout << "NO_SECTION_NOT_BLOCKING=" << !skills::HasBlocking(noSection) << "\n";
+
+	const auto market = skills::Validate("a-skill",
+		"A powerful way to do things.", GoodBody());
+	std::cout << "MARKETING_WARNS="
+		<< HasRule(market, "description-marketing") << "\n";
+
+	std::string incident = GoodBody();
+	incident += "See #1234 and #2345 and #3456 and #4567 for history.\n";
+	const auto inc = skills::Validate("a-skill", "Use when x.", incident);
+	std::cout << "INCIDENT_WARNS=" << HasRule(inc, "incident-log-shape") << "\n";
+
+	const auto artifact = skills::Validate("fix-that-one-bug", "Use when x.",
+		GoodBody());
+	std::cout << "ARTIFACT_WARNS="
+		<< HasRule(artifact, "session-artifact-name") << "\n";
+	std::cout << "ARTIFACT_NOT_BLOCKING=" << !skills::HasBlocking(artifact) << "\n";
+
+	const auto big = skills::Validate("a-skill", "Use when x.",
+		GoodBody() + std::string(25000, 'x'));
+	std::cout << "OVERSIZED_WARNS=" << HasRule(big, "oversized-body") << "\n";
+	std::cout << "OVERSIZED_NOT_BLOCKING=" << !skills::HasBlocking(big) << "\n";
+
+	// Save() must refuse anything the gate blocks, so no caller can
+	// bypass it, and must accept a clean one.
+	std::cout << "SAVE_REFUSES_BLOCKED="
+		<< skills::Save(dir, "a-skill", longDesc, "", GoodBody()).empty() << "\n";
+	const std::string path = skills::Save(dir, "good-skill",
+		"Use when the thing breaks.", "", GoodBody());
+	std::cout << "SAVE_ACCEPTS_CLEAN=" << (!path.empty()) << "\n";
+	// Overwriting an existing skill must also work — rename(2) over an
+	// existing file is the path a correction takes.
+	std::cout << "RESAVE_OK="
+		<< (skills::Save(dir, "good-skill", "Use when x.", "", GoodBody()).empty()
+		    ? 0 : 1) << "\n";
+	return 0;
+}
+EOF
+
+step "compile authoring-gate test driver"
+g++ -std=c++17 -Isrc $JSON_CFLAGS "$WORK/gate.cpp" $P_OBJS \
+	$BE_LIB -lcurl -lssl -lcrypto -ledit -o "$WORK/gate" 2>/dev/null \
+	|| { fail "gate driver failed to compile"; \
+	     echo "=== Results: $PASS passed, $((FAIL)) failed, $SKIP skipped ==="; exit 1; }
+pass
+
+GATE=$("$WORK/gate" "$WORK")
+ggate() { echo "$GATE" | grep "^$1=" | cut -d= -f2-; }
+
+step "LL39: a well-formed skill produces no findings at all"
+[ "$(ggate CLEAN_EMPTY)" = "1" ] && [ "$(ggate CLEAN_NOT_BLOCKING)" = "1" ] \
+	&& pass || fail "a clean skill was flagged"
+
+step "LL40: an over-budget description is BLOCKING (it costs every request)"
+[ "$(ggate DESC_BLOCKS)" = "1" ] && pass || fail "overlong description accepted"
+
+step "LL41: a description of exactly 60 chars is accepted (no off-by-one)"
+[ "$(ggate DESC_60_OK)" = "1" ] && pass || fail "the limit itself was rejected"
+
+step "LL42: missing name/description/body and unsafe names all block"
+[ "$(ggate NO_DESC_BLOCKS)" = "1" ] && [ "$(ggate NO_BODY_BLOCKS)" = "1" ] \
+	&& [ "$(ggate BAD_NAME_BLOCKS)" = "1" ] && [ "$(ggate LONG_NAME_BLOCKS)" = "1" ] \
+	&& pass || fail "a malformed skill was accepted"
+
+step "LL43: advisory rules are reported but never block the write"
+[ "$(ggate NO_SECTION_WARNS)" = "1" ] && [ "$(ggate NO_SECTION_NOT_BLOCKING)" = "1" ] \
+	&& [ "$(ggate OVERSIZED_WARNS)" = "1" ] && [ "$(ggate OVERSIZED_NOT_BLOCKING)" = "1" ] \
+	&& [ "$(ggate ARTIFACT_NOT_BLOCKING)" = "1" ] \
+	&& pass || fail "advisory findings are missing or wrongly blocking"
+
+step "LL44: marketing words, incident-log shape and task-named skills are flagged"
+[ "$(ggate MARKETING_WARNS)" = "1" ] && [ "$(ggate INCIDENT_WARNS)" = "1" ] \
+	&& [ "$(ggate ARTIFACT_WARNS)" = "1" ] \
+	&& pass || fail "quality heuristics not firing"
+
+step "LL45: Save() refuses what the gate blocks and accepts what it clears"
+[ "$(ggate SAVE_REFUSES_BLOCKED)" = "1" ] && [ "$(ggate SAVE_ACCEPTS_CLEAN)" = "1" ] \
+	&& [ "$(ggate RESAVE_OK)" = "1" ] \
+	&& pass || fail "Save() does not enforce the gate, or cannot overwrite"
+
+step "LL46: the atomic write leaves no SKILL.md.tmp behind"
+if [ -f "$WORK/gate-lib/good-skill/SKILL.md" ] \
+	&& [ ! -f "$WORK/gate-lib/good-skill/SKILL.md.tmp" ]; then pass
+else fail "temp file left behind, or SKILL.md missing"; fi
+
+# ── LL47-LL52: post-turn skill review ───────────────────────────────
+cat > "$WORK/review.cpp" <<'EOF'
+#include <iostream>
+#include "skill_review.h"
+
+int main() {
+	// The trigger: off at 0, else fires at or above the interval.
+	skill_review::SetInterval(10);
+	std::cout << "INTERVAL=" << skill_review::Interval() << "\n";
+	std::cout << "BELOW=" << skill_review::ShouldReview(9) << "\n";
+	std::cout << "AT="    << skill_review::ShouldReview(10) << "\n";
+	std::cout << "ABOVE=" << skill_review::ShouldReview(50) << "\n";
+	skill_review::SetInterval(0);
+	std::cout << "ZERO_OFF=" << skill_review::ShouldReview(1000) << "\n";
+	skill_review::SetInterval(-5);
+	std::cout << "NEG_CLAMPED=" << skill_review::Interval() << "\n";
+
+	const std::string p = skill_review::BuildPrompt();
+	// The exclusions are the whole safety argument of the feature.
+	std::cout << "HAS_NOT_WORKING="
+		<< (p.find("did not get working") != std::string::npos) << "\n";
+	std::cout << "HAS_NEGATIVE_CLAIM="
+		<< (p.find("does not work") != std::string::npos) << "\n";
+	std::cout << "HAS_ENV="
+		<< (p.find("Environment-specific") != std::string::npos) << "\n";
+	std::cout << "HAS_TRANSIENT="
+		<< (p.find("resolved on retry") != std::string::npos) << "\n";
+	// Preference order, so it extends before it creates.
+	std::cout << "HAS_PREFERENCE="
+		<< (p.find("earliest that fits") != std::string::npos) << "\n";
+	std::cout << "HAS_CLASS_NAMING="
+		<< (p.find("CLASS of task") != std::string::npos) << "\n";
+	// It must be told the tool it actually has, and the enforced limit.
+	std::cout << "HAS_WRITESKILL="
+		<< (p.find("WriteSkill") != std::string::npos) << "\n";
+	std::cout << "HAS_60="
+		<< (p.find("60 characters") != std::string::npos) << "\n";
+	std::cout << "ALLOWS_NOTHING="
+		<< (p.find("Nothing to save.") != std::string::npos) << "\n";
+	return 0;
+}
+EOF
+
+step "compile skill-review test driver"
+g++ -std=c++17 -Isrc $JSON_CFLAGS "$WORK/review.cpp" $P_OBJS \
+	$BE_LIB -lcurl -lssl -lcrypto -ledit -o "$WORK/review" 2>/dev/null \
+	|| { fail "review driver failed to compile"; \
+	     echo "=== Results: $PASS passed, $((FAIL)) failed, $SKIP skipped ==="; exit 1; }
+pass
+
+RV=$("$WORK/review")
+rget() { echo "$RV" | grep "^$1=" | cut -d= -f2-; }
+
+step "LL47: the review trigger fires at the interval, not below it"
+[ "$(rget BELOW)" = "0" ] && [ "$(rget AT)" = "1" ] && [ "$(rget ABOVE)" = "1" ] \
+	&& pass || fail "trigger boundary wrong"
+
+step "LL48: interval 0 disables the review entirely"
+[ "$(rget ZERO_OFF)" = "0" ] && pass || fail "review still fires when disabled"
+
+step "LL49: a negative interval is clamped to off, not treated as always-on"
+[ "$(rget NEG_CLAMPED)" = "0" ] && pass || fail "negative interval not clamped"
+
+step "LL50: the review prompt carries every do-not-capture exclusion"
+[ "$(rget HAS_NOT_WORKING)" = "1" ] && [ "$(rget HAS_NEGATIVE_CLAIM)" = "1" ] \
+	&& [ "$(rget HAS_ENV)" = "1" ] && [ "$(rget HAS_TRANSIENT)" = "1" ] \
+	&& pass || fail "an exclusion is missing — the review could fossilise a dead end"
+
+step "LL51: the review prompt states the preference order and class-level naming"
+[ "$(rget HAS_PREFERENCE)" = "1" ] && [ "$(rget HAS_CLASS_NAMING)" = "1" ] \
+	&& pass || fail "preference order or naming discipline missing"
+
+step "LL52: the review is told its tool, the enforced limit, and that none is an option"
+[ "$(rget HAS_WRITESKILL)" = "1" ] && [ "$(rget HAS_60)" = "1" ] \
+	&& [ "$(rget ALLOWS_NOTHING)" = "1" ] \
+	&& pass || fail "review prompt is missing tool/limit/opt-out framing"
+
+# ── LL53-LL57: source-level wiring for the review and the CLI tool ───
+step "LL53: the review fires only from the clean end-of-turn exit"
+grep -q "skill_review::ShouldReview(tool_rounds)" src/api.cpp \
+	&& grep -q "subagent::StartSkillReview(messages" src/api.cpp \
+	&& pass || fail "review not wired into the turn loop"
+
+step "LL54: ALL tool rounds are counted, not just mutating ones"
+grep -q "++tool_rounds;" src/api.cpp \
+	&& pass || fail "tool_rounds counter missing"
+
+step "LL55: the review's one writer is WriteSkill, gated by Validate()"
+grep -q "review_tools.push_back(\"WriteSkill\")" src/subagent.cpp \
+	&& grep -q "skills::Validate(sname, desc, body)" src/subagent.cpp \
+	&& pass || fail "review writer missing or ungated"
+
+step "LL56: the review runs under plan mode (read-only apart from the writer)"
+grep -q "api::ScopedPlanMode plan(true);" src/subagent.cpp \
+	&& pass || fail "review not plan-mode confined"
+
+step "LL57: the CLI installs a WriteSkill hook of its own"
+grep -q "tools::SetSkillHook" src/session.cpp \
+	&& grep -q "skills::HasBlocking(findings)" src/session.cpp \
+	&& pass || fail "WriteSkill is still GUI-only"
+
+step "LL58: the interval is applied from config by the shared policy hook"
+grep -q "skill_review::SetInterval(cfg.skill_review_interval)" src/config.cpp \
+	&& grep -q "skill_review_interval" src/config.h \
+	&& pass || fail "config key not wired for both front-ends"
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="

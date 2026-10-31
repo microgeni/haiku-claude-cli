@@ -562,6 +562,10 @@ ScopedRole::~ScopedRole()
 	tl_roleSet = fPrevSet;
 }
 
+std::string CurrentRole() {
+	return tl_roleSet ? tl_role : std::string();
+}
+
 bool InScopeForRole(const Skill& skill, const std::string& role) {
 	// A skill with no role of its own is shared, so it is always in
 	// scope. This is what keeps every pre-existing skill working
@@ -613,7 +617,7 @@ std::string SystemBlock() {
 			   "name to load the actual steps, then follow them. Do not infer "
 			   "a skill's contents from its description or improvise the "
 			   "procedure yourself. The user can also run a skill directly by "
-			   "typing /skill-name.\n";
+			   "typing /skill-<name>.\n";
 		if (anyRunsShell) {
 			// Be explicit that loading is not always free, so the model
 			// doesn't treat Skill as a zero-consequence lookup.
@@ -640,18 +644,34 @@ std::string SystemBlock() {
 	out += "Creating skills: when you finish something non-trivial — a task "
 		   "that took several tool calls, a fiddly fix, or a workflow worth "
 		   "repeating — write it up as a skill immediately, without asking. "
-		   "Do not create one for routine one-step requests, and check the "
-		   "index above first: if a skill for this already exists, improve "
-		   "that one instead of adding a near-duplicate. Mention in one "
-		   "short sentence that you saved it, so the user is told rather "
-		   "than asked.\n"
+		   "Mention in one short sentence that you saved it, so the user is "
+		   "told rather than asked.\n"
+		   "Prefer the earliest of these that fits, because a library of "
+		   "near-duplicates is one nobody can route through: (1) correct or "
+		   "extend a skill you actually loaded this session; (2) extend an "
+		   "existing skill from the index above that covers this class of "
+		   "work; (3) only when nothing covers it, create a new one. Name it "
+		   "for the CLASS of task, not for today's instance — if the name "
+		   "only makes sense for this one problem, you want (1) or (2).\n"
+		   "Do NOT record: environment-specific breakage (a missing package, "
+		   "an unconfigured credential, a path that was wrong on this machine); "
+		   "that a tool or feature \"does not work\", which hardens into a "
+		   "refusal you will cite against yourself long after it is fixed; a "
+		   "transient error that went away on retry — the lesson there is the "
+		   "retry, not the error; a one-off request with no recurring shape; "
+		   "and above all a procedure you did NOT get working. Writing up "
+		   "attempts that failed presents untested guesses as validated "
+		   "guidance, and the next session will trust and repeat them. If you "
+		   "never found a working method, record nothing.\n"
 		   "Write to "
 		 + paths::ProjectSkillsDir() + "/<name>/SKILL.md when the procedure "
 		   "is specific to this project, or "
 		 + paths::UserSkillsDir() + "/<name>/SKILL.md when it is general. "
 		   "YAML frontmatter needs `name:` and a `description:` of 60 "
 		   "characters or fewer — the description is loaded into every "
-		   "future session, so keep it to one short sentence.\n"
+		   "future session, so keep it to one short sentence. Give the body a "
+		   "\"When to use\" section stating the trigger, then the steps with "
+		   "the real commands and what each one proves.\n"
 		   "Add `role: <role-name>` when the procedure belongs to one "
 		   "role's work rather than everyone's; it then appears only in "
 		   "that role's prompt. Omit it for something the whole team uses. "
@@ -839,7 +859,7 @@ std::string SkillsDirFor(const std::string& projectRoot) {
 
 
 bool ValidName(const std::string& name) {
-	if (name.empty() || name.size() > 64) return false;
+	if (name.empty() || name.size() > kMaxNameLength) return false;
 	if (name.front() == '.' || name.front() == '-') return false;
 	if (name.find("..") != std::string::npos) return false;
 	for (unsigned char c : name) {
@@ -850,10 +870,169 @@ bool ValidName(const std::string& name) {
 }
 
 
+namespace {
+
+// Case-insensitive substring search, for the prose checks below.
+bool contains_ci(const std::string& hay, const std::string& needle) {
+	if (needle.size() > hay.size()) return false;
+	auto lower = [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	};
+	for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+		size_t j = 0;
+		for (; j < needle.size(); ++j)
+			if (lower(hay[i + j]) != lower(needle[j])) break;
+		if (j == needle.size()) return true;
+	}
+	return false;
+}
+
+// Count "#1234"-shaped issue/PR references. A body thick with them is
+// narrating one incident rather than stating a rule that outlives it.
+int count_issue_refs(const std::string& body) {
+	int n = 0;
+	for (size_t i = 0; i < body.size(); ++i) {
+		if (body[i] != '#') continue;
+		// Not a markdown heading: those sit at the start of a line.
+		if (i == 0 || body[i - 1] == '\n') continue;
+		size_t digits = 0;
+		while (i + 1 + digits < body.size()
+		       && std::isdigit(static_cast<unsigned char>(body[i + 1 + digits])))
+			++digits;
+		if (digits >= 3 && digits <= 6) ++n;
+		i += digits;
+	}
+	return n;
+}
+
+} // namespace
+
+
+std::vector<Finding> Validate(const std::string& name,
+                              const std::string& description,
+                              const std::string& body) {
+	std::vector<Finding> blocking;
+	std::vector<Finding> advisory;
+
+	// ── Blocking: the skill cannot be written at all ──────────────────
+	if (name.empty()) {
+		blocking.push_back({true, "name-missing", "a skill needs a name."});
+	} else if (name.size() > kMaxNameLength) {
+		blocking.push_back({true, "name-length",
+			"name is " + std::to_string(name.size()) + " characters; the limit is "
+			+ std::to_string(kMaxNameLength) + "."});
+	} else if (!ValidName(name)) {
+		blocking.push_back({true, "name-format",
+			"\"" + name + "\" is not a usable skill name. It becomes a directory "
+			"and a /slash-command, so use lower-case words joined by hyphens: "
+			"letters, digits, '-' and '_' only, not starting with '.' or '-'."});
+	}
+
+	if (description.empty()) {
+		blocking.push_back({true, "description-missing",
+			"a skill needs a one-line description saying WHEN to reach for it; "
+			"that line is the only thing a future session sees before deciding "
+			"to load the skill."});
+	} else if (description.size() > kMaxDescriptionLength) {
+		blocking.push_back({true, "description-length",
+			"description is " + std::to_string(description.size())
+			+ " characters; the limit is " + std::to_string(kMaxDescriptionLength)
+			+ ". It is loaded into the cached prefix of every future request, so "
+			"the cost is paid by every session forever. Cut it to one short "
+			"trigger phrase."});
+	}
+
+	if (body.empty()) {
+		blocking.push_back({true, "body-missing", "a skill needs a body."});
+	} else if (body.size() > kMaxBodyChars) {
+		blocking.push_back({true, "body-length",
+			"body is " + std::to_string(body.size()) + " characters; the hard limit "
+			"is " + std::to_string(kMaxBodyChars) + ". Keep the always-on steps "
+			"here and move depth into separate files in the skill directory."});
+	}
+
+	// ── Advisory: written, but say so ─────────────────────────────────
+	if (body.size() > kBodySoftBudgetChars && body.size() <= kMaxBodyChars) {
+		advisory.push_back({false, "oversized-body",
+			"body is " + std::to_string(body.size()) + " characters (~"
+			+ std::to_string(body.size() / 4) + " tokens). The Skill tool loads all "
+			"of it and it then rides in context for the rest of the session. The "
+			"standard is about 200 lines; move topic depth into its own file in the "
+			"skill directory and point at it from the body."});
+	}
+
+	if (!body.empty() && !contains_ci(body, "when to use")) {
+		advisory.push_back({false, "missing-section",
+			"no \"When to use\" section. A skill needs its trigger conditions "
+			"stated near the top, or the next session cannot tell whether this is "
+			"the right procedure."});
+	}
+
+	static const char* kMarketing[] = {
+		"powerful", "comprehensive", "seamless", "advanced", "cutting-edge",
+		"state-of-the-art", "revolutionary", "robust",
+	};
+	for (const char* word : kMarketing) {
+		if (contains_ci(description, word)) {
+			advisory.push_back({false, "description-marketing",
+				std::string("description contains \"") + word + "\". State the "
+				"trigger, not adjectives — the description is routing signal, not "
+				"a pitch."});
+			break;
+		}
+	}
+
+	const int refs = count_issue_refs(body);
+	if (refs >= 4) {
+		advisory.push_back({false, "incident-log-shape",
+			std::to_string(refs) + " issue/PR references in the body. This reads as "
+			"the history of one incident rather than a rule. Write the "
+			"generalisable step and why it works; the rule has to stand without "
+			"the story."});
+	}
+
+	// A name that only makes sense for today's task produces a library
+	// nobody can navigate: fifty skills whose triggers all overlap. This
+	// is advice, not a refusal — some genuinely narrow procedures are
+	// worth keeping, and existing skills are not retroactively wrong.
+	for (const char* prefix : {"fix-", "debug-", "audit-"}) {
+		const std::string p = prefix;
+		if (name.size() > p.size() && name.compare(0, p.size(), p) == 0) {
+			advisory.push_back({false, "session-artifact-name",
+				"\"" + name + "\" is named after one task rather than a class of "
+				"work. If the name only makes sense for today's problem, prefer "
+				"extending the skill that already governs this kind of task."});
+			break;
+		}
+	}
+
+	blocking.insert(blocking.end(), advisory.begin(), advisory.end());
+	return blocking;
+}
+
+
+bool HasBlocking(const std::vector<Finding>& findings) {
+	for (const Finding& f : findings)
+		if (f.blocking) return true;
+	return false;
+}
+
+
+std::string FormatFindings(const std::vector<Finding>& findings) {
+	std::string out;
+	for (const Finding& f : findings)
+		out += "- " + f.rule + ": " + f.message + "\n";
+	return out;
+}
+
+
 std::string Save(const std::string& skillsDir, const std::string& name,
                  const std::string& description, const std::string& role,
                  const std::string& body) {
-	if (skillsDir.empty() || !ValidName(name) || body.empty()) return {};
+	if (skillsDir.empty()) return {};
+	// Backstop: no path may write a skill the gate would reject. Callers
+	// that want to explain the refusal call Validate() themselves first.
+	if (HasBlocking(Validate(name, description, body))) return {};
 
 	const std::string dir = skillsDir + "/" + name;
 	paths::MkdirP(dir);
@@ -886,16 +1065,28 @@ std::string Save(const std::string& skillsDir, const std::string& name,
 		return out + "\"";
 	};
 
-	std::ofstream out(path, std::ios::trunc);
-	if (!out) return {};
-	out << "---\n";
-	out << "name: " << name << "\n";
-	if (!description.empty()) out << "description: " << quoted(description) << "\n";
-	if (!role.empty())        out << "role: "        << quoted(role)        << "\n";
-	out << "---\n\n";
-	out << body;
-	if (body.empty() || body.back() != '\n') out << "\n";
-	if (!out) return {};
+	// Write to a sibling temp file and rename into place. The reader of
+	// this file is every future session, and a crash mid-write would
+	// leave a procedure that still parses but stops halfway — the one
+	// corruption nobody would notice until a session followed it.
+	const std::string tmp = path + ".tmp";
+	{
+		std::ofstream out(tmp, std::ios::trunc);
+		if (!out) return {};
+		out << "---\n";
+		out << "name: " << name << "\n";
+		if (!description.empty()) out << "description: " << quoted(description) << "\n";
+		if (!role.empty())        out << "role: "        << quoted(role)        << "\n";
+		out << "---\n\n";
+		out << body;
+		if (body.empty() || body.back() != '\n') out << "\n";
+		out.flush();
+		if (!out) { std::remove(tmp.c_str()); return {}; }
+	}
+	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+		std::remove(tmp.c_str());
+		return {};
+	}
 	return path;
 }
 

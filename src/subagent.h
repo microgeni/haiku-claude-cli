@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "agents.h"
 #include "config.h"
 
@@ -182,6 +184,33 @@ std::string BeginOnBoard(const std::string& label,
 // Finish a task begun by Begin/BeginOnBoard. Called exactly once by
 // whoever ran the work; closes the board card if it has one.
 void Complete(const std::string& id, bool ok, const std::string& result);
+
+// ── The post-turn skill review ────────────────────────────────────────
+// Spawn a detached review of a finished conversation, which may record
+// what it learned in the skill library. See skill_review.h for why this
+// is a separate pass and what it costs.
+//
+// `transcript` is the completed turn's message array; the review reads it
+// and nothing else. A copy is taken — the caller's array is free to be
+// mutated or destroyed the moment this returns.
+//
+// ── Why this is not just Start() ──────────────────────────────────────
+// A review that cannot write is pointless, and Start()'s sub-agents are
+// read-only by construction — that is what lets StartTask stay
+// IsReadOnly(). So the review gets read-only tools PLUS exactly one
+// writer, WriteSkill, handled inside this module against a skills
+// directory and role captured on the calling thread. It deliberately
+// does NOT go through tools::SetSkillHook: that hook is installed by the
+// GUI and resolves the writing session from a thread-local, which a
+// detached review thread does not have. Writing a SKILL.md is the only
+// mutation the review can perform; Write, Edit and Bash are refused to
+// it exactly as they are to any other sub-agent.
+//
+// Returns the task id (collectable with TaskStatus like any other), or
+// "" with *error set when no review was started — no credentials, no
+// transcript, or the concurrency cap reached.
+std::string StartSkillReview(const nlohmann::json& transcript,
+                             std::string* error);
 
 // Look up one task by id. `known == false` for an unknown id. Completed
 // results stay retrievable for the life of the process — collecting a

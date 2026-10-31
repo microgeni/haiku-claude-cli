@@ -18,6 +18,9 @@
 #include "api.h"
 #include "board.h"
 #include "output_sink.h"
+#include "paths.h"
+#include "skill_review.h"
+#include "skills.h"
 #include "tools.h"
 
 namespace subagent {
@@ -111,11 +114,22 @@ std::string BackgroundNote(const std::vector<std::string>& tools)
 // never do in the CLI. Runs only tools in `allowed`, each re-checked as
 // read-only and prompt-free. `trail` gets one line per tool call, so the
 // caller can audit what the report rests on.
+//
+// `writer` is the single, narrow exception to read-only: when it handles
+// a call it returns true and the read-only checks are skipped. It exists
+// for the post-turn skill review, whose entire purpose is to write a
+// SKILL.md; nothing else passes one, and a null `writer` leaves this loop
+// exactly as read-only as it has always been.
+using ToolWriter = std::function<bool(const std::string& name,
+                                      const nlohmann::json& input,
+                                      tools::ToolResult& out)>;
+
 api::SendResult RunToolLoop(const SpawnParams& params, const std::string& model,
                             const std::string& system,
                             const std::vector<std::string>& allowed,
                             nlohmann::json& messages, OutputSink& sink,
-                            std::vector<std::string>& trail)
+                            std::vector<std::string>& trail,
+                            const ToolWriter& writer = nullptr)
 {
 	constexpr int kMaxRounds = 30;
 	api::SendResult total;
@@ -143,7 +157,9 @@ api::SendResult RunToolLoop(const SpawnParams& params, const std::string& model,
 			tools::ToolResult res;
 			const bool listed = std::find(allowed.begin(), allowed.end(), name)
 			                    != allowed.end();
-			if (!listed || !tools::IsReadOnly(name)
+			if (writer && listed && writer(name, in, res)) {
+				// Handled by the caller's one permitted writer.
+			} else if (!listed || !tools::IsReadOnly(name)
 			    || tools::RequiresPermission(name)) {
 				res = {"error: `" + name + "` is not available to a background "
 				       "sub-agent (read-only tools only).", true};
@@ -582,6 +598,178 @@ std::string Start(const std::string& label, const std::string& prompt,
 			std::chrono::steady_clock::now() - entry->started).count());
 		// Published last: a reader that sees a terminal state is
 		// guaranteed to see the result written above it.
+		entry->state.store(static_cast<int>(final_state));
+	});
+	worker.detach();
+
+	return entry->id;
+}
+
+std::string StartSkillReview(const nlohmann::json& transcript,
+                             std::string* error)
+{
+	auto fail = [error](const std::string& msg) -> std::string {
+		if (error) *error = msg;
+		return {};
+	};
+
+	if (!CanSpawn())
+		return fail("no turn context to inherit credentials from");
+	if (!transcript.is_array() || transcript.empty())
+		return fail("no transcript to review");
+
+	const SpawnParams params = *tl_params;
+
+	// Everything the review needs about WHERE to write is resolved here,
+	// on the turn's own thread, while the thread-locals that answer it are
+	// still installed. A detached thread has none of them.
+	tools::Context sub_ctx = tools::CurrentContext();
+	sub_ctx.todos = nullptr;
+
+	// The project's own library when the session has a project, else the
+	// user's. A review that cannot locate a library still runs — it may
+	// have nothing to save, and reporting that is cheaper than deciding
+	// here that it would have.
+	const std::string skillsDir = !sub_ctx.workingDir.empty()
+		? skills::SkillsDirFor(sub_ctx.workingDir)
+		: paths::ProjectSkillsDir();
+	const std::string role = skills::CurrentRole();
+
+	// Read-only investigation plus the one writer. The review needs Skill
+	// to re-read a procedure before correcting it, which is the whole of
+	// preference order step 1.
+	std::vector<std::string> review_tools = SubAgentTools(nullptr,
+		sub_ctx.allowedTools);
+	review_tools.push_back("WriteSkill");
+	sub_ctx.allowedTools = review_tools;
+
+	// Role-free: a review is nobody's persona. It builds on the same base
+	// a sub-agent does, so project memory and user instructions are in
+	// scope but the caller's identity is not.
+	const std::string review_system = SubAgentSystem(nullptr, params.system_prompt)
+		+ "\n\nYou are reviewing a finished conversation in the background. "
+		  "Nobody reads your reply except a log. Your tools are read-only "
+		  "apart from WriteSkill, which is how you record what you learned.";
+
+	std::string refusal;
+	std::shared_ptr<Entry> entry = NewEntry("skill review", &refusal);
+	if (!entry) return fail(refusal);
+
+	const agents::RegistryPtr    registry = agents::Current();
+	const skills::SnapshotPtr    skillSet = skills::ForProject(sub_ctx.workingDir);
+	const nlohmann::json         convo    = transcript;   // copy, see header
+
+	std::thread worker([entry, params, review_system, review_tools, sub_ctx,
+	                    registry, skillSet, convo, skillsDir, role]() {
+		tools::ScopedContext  ctx(sub_ctx);
+		agents::ScopedRegistry agentScope(registry);
+		skills::ScopedSkills   skillScope(skillSet);
+		// Plan mode, exactly as for any other sub-agent: the read-only
+		// tools stay read-only and a Skill's !`cmd` lines are not run.
+		// WriteSkill is handled by the writer below, which plan mode does
+		// not reach — recording a procedure is the one thing this turn is
+		// for, and it is why this is not a StartTask.
+		api::ScopedPlanMode plan(true);
+		std::atomic<bool> cancel { false };
+		api::ScopedCancelFlag cancelScope(&cancel);
+		DiscardSink sink;
+
+		// The one permitted mutation. Deliberately implemented here
+		// rather than via tools::SetSkillHook, which the GUI installs
+		// against a thread-local session this thread does not have.
+		int written = 0;
+		const ToolWriter writer =
+			[&written, skillsDir, role](const std::string& name,
+			                            const nlohmann::json& in,
+			                            tools::ToolResult& out) -> bool {
+				if (name != "WriteSkill") return false;
+				const std::string sname = in.value("name",        std::string{});
+				const std::string desc  = in.value("description", std::string{});
+				const std::string body  = in.value("body",        std::string{});
+				const bool        shared = in.value("shared",     false);
+				if (sname.empty() || desc.empty() || body.empty()) {
+					out = {"error: WriteSkill requires `name`, `description` "
+					       "and `body`", true};
+					return true;
+				}
+				const std::vector<skills::Finding> findings
+					= skills::Validate(sname, desc, body);
+				if (skills::HasBlocking(findings)) {
+					out = {"error: this skill was not written:\n"
+					       + skills::FormatFindings(findings), true};
+					return true;
+				}
+				if (skillsDir.empty()) {
+					out = {"error: this session has no skill library to write "
+					       "to", true};
+					return true;
+				}
+				const std::string scope = shared ? std::string() : role;
+				const std::string path
+					= skills::Save(skillsDir, sname, desc, scope, body);
+				if (path.empty()) {
+					out = {"error: could not write the skill to " + skillsDir,
+					       true};
+					return true;
+				}
+				++written;
+				std::string msg = "Saved " + path + ".";
+				if (!findings.empty())
+					msg += "\n\nAlso worth fixing:\n"
+					     + skills::FormatFindings(findings);
+				out = {msg, false};
+				return true;
+			};
+
+		// The finished conversation, then the instruction. The review
+		// reads the transcript as its own history, which is what lets it
+		// see the wrong turns and not just the conclusion.
+		nlohmann::json messages = convo;
+		messages.push_back({{"role", "user"},
+		                    {"content", skill_review::BuildPrompt()}});
+
+		api::SendResult sub;
+		State           final_state = State::Failed;
+		std::string     text;
+		std::vector<std::string> trail;
+		try {
+			sub = RunToolLoop(params, params.model, review_system, review_tools,
+			                  messages, sink, trail, writer);
+			if (sub.exit_code != 0) {
+				text = "error: skill review failed";
+			} else {
+				text = sub.assistant_text.empty()
+					? "(skill review returned no output)" : sub.assistant_text;
+				final_state = State::Done;
+			}
+		} catch (const std::exception& ex) {
+			text = std::string("error: skill review threw: ") + ex.what();
+		} catch (...) {
+			text = "error: skill review threw an unknown exception";
+		}
+
+		// Logged rather than shown. The turn is over and the user has
+		// moved on; a skill appearing in the library is the visible
+		// outcome, and `/skills` is where it shows up.
+		config::LogLine("skill review: " + std::to_string(written)
+			+ " skill(s) written, " + std::to_string(trail.size())
+			+ " tool call(s), " + std::to_string(sub.input_tokens) + " in / "
+			+ std::to_string(sub.output_tokens) + " out tokens");
+
+		if (written > 0) {
+			// Republish so the new skill is live for the next turn without
+			// a restart.
+			skills::Load(paths::UserSkillsDir(), skillsDir);
+		}
+
+		{
+			std::lock_guard<std::mutex> g(entry->resultLock);
+			entry->result        = text;
+			entry->input_tokens  = sub.input_tokens;
+			entry->output_tokens = sub.output_tokens;
+		}
+		entry->elapsed.store(std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - entry->started).count());
 		entry->state.store(static_cast<int>(final_state));
 	});
 	worker.detach();

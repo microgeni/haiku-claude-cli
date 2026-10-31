@@ -22,6 +22,7 @@
 #include "oauth.h"
 #include "paths.h"
 #include "skills.h"
+#include "skill_review.h"
 #include "agents.h"
 #include "api.h"       // api::g_plan_mode (plan-mode directive)
 #include "history_util.h"
@@ -374,6 +375,7 @@ Config Load() {
 			cfg.compact_auto_threshold = j["compact"].value("auto_threshold", 0.8);
 			cfg.compact_context_window = j["compact"].value("context_window", 0);
 		}
+		cfg.skill_review_interval = j.value("skill_review_interval", 10);
 	} catch (const json::exception& e) {
 		std::cerr << "warning: failed to parse " << paths::ConfigPath() << ": " << e.what() << "\n";
 	}
@@ -381,6 +383,12 @@ Config Load() {
 }
 
 bool ApplyToolPolicy(const Config& cfg) {
+	// Not a tool permission, but this is the one function both front-ends
+	// call with a parsed Config, which is exactly why it exists. Setting
+	// it here means the post-turn skill review is configurable in the CLI
+	// and the GUI without either front-end knowing about it.
+	skill_review::SetInterval(cfg.skill_review_interval);
+
 	if (!cfg.allow_destructive_tools) return false;
 
 	// Both globals are set. g_ludicrous_mode is what the permission gates

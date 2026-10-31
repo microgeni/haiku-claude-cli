@@ -32,6 +32,7 @@
 #include "skills.h"
 #include "stats.h"
 #include "telegram.h"
+#include "tools.h"
 #include "tui.h"
 #include "turn_queue.h"
 
@@ -360,6 +361,44 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 	for (const std::string& gone : skills::CollectGarbage())
 		config::LogLine("skills: collected garbage skill '" + gone + "'");
 	skills::ApplyLifecycle();
+	// The WriteSkill tool. The GUI installs its own hook (it has a project
+	// directory and a role per window); the CLI's equivalent is simpler —
+	// one process, one working directory, no role — but it has to exist,
+	// or the one front-end that is told to record skills has no way to do
+	// it except Write, which prompts. A permission prompt arriving as the
+	// user reads the answer is exactly the interruption that stopped
+	// skills being written in the first place.
+	tools::SetSkillHook(
+		[](const std::string& name, const std::string& description,
+		   const std::string& body, bool /*shared*/) -> tools::ToolResult {
+			// Report the reasons rather than a bare failure: the model is
+			// the author here and is the only one who can fix them.
+			const std::vector<skills::Finding> findings
+				= skills::Validate(name, description, body);
+			if (skills::HasBlocking(findings))
+				return {"error: this skill was not written:\n"
+				        + skills::FormatFindings(findings), true};
+
+			// No roles in the CLI, so every skill is shared. `shared` is
+			// accepted and ignored rather than rejected: the schema is
+			// shared with the GUI and a refusal would be noise.
+			const std::string dir = paths::ProjectSkillsDir();
+			const std::string path
+				= skills::Save(dir, name, description, std::string(), body);
+			if (path.empty())
+				return {"error: could not write the skill to " + dir, true};
+
+			// Reload so it is invocable in this same turn, not just after
+			// a restart.
+			skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
+
+			std::string msg = "Saved " + path
+				+ ". It is invocable now as /" + name + ".";
+			if (!findings.empty())
+				msg += "\n\nWorth fixing while you still have the context:\n"
+				     + skills::FormatFindings(findings);
+			return {msg, false};
+		});
 	agents::SetProcessDefault(
 		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir()));
 	std::vector<std::string> all_slash = {

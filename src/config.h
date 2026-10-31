@@ -64,6 +64,10 @@ struct Config {
 	// short list of known editors is actually installed — so a machine
 	// with neither variable set still gets something sensible rather
 	// than a hardcoded guess.
+	// Tool rounds a turn must use before its transcript is reviewed for
+	// skills worth keeping, config key "skill_review_interval". 0 turns
+	// the post-turn review off; see skill_review.h for what it costs.
+	int         skill_review_interval   = 10;
 	std::string editor;
 	json        prices;
 	json        hooks;

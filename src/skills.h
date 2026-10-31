@@ -220,6 +220,11 @@ private:
 // (no role of its own) or belongs to that role. Case-insensitive.
 bool InScopeForRole(const Skill& skill, const std::string& role);
 
+// The role installed on this thread by ScopedRole, or "" when none is.
+// Lets a caller leaving the thread — the post-turn skill review — capture
+// whose library it should write to while the scope is still in place.
+std::string CurrentRole();
+
 // Pin / unpin a skill (exempt it from automatic transitions).
 // Returns false when no such skill exists.
 bool SetPinned(const std::string& name, bool pinned);
@@ -245,14 +250,62 @@ std::string SkillsDirFor(const std::string& projectRoot);
 // command, so both have to hold.
 bool ValidName(const std::string& name);
 
+// ── Authoring quality gate ──────────────────────────────────────────
+//
+// A skill is written once and then followed, unread, by every later
+// session — so a bad one is worse than none. These limits are the
+// difference between a procedure and a dumped transcript.
+//
+// The description budget is the load-bearing one: SystemBlock() puts
+// every skill's description into the cached prefix of EVERY request, so
+// an overlong description is a cost paid forever, by every session, for
+// one skill nobody may invoke. It is therefore a hard reject, not a
+// warning.
+constexpr size_t kMaxNameLength        = 64;
+constexpr size_t kMaxDescriptionLength = 60;
+constexpr size_t kMaxBodyChars         = 100000;  // hard stop, ~36k tokens
+constexpr size_t kBodySoftBudgetChars  = 24000;   // advisory: ~200 lines
+
+// One authoring finding. `blocking` findings must be fixed before the
+// skill can be written; the rest are advice handed back to the author,
+// which is the only moment anyone is in a position to act on it.
+struct Finding {
+	bool        blocking = false;
+	std::string rule;      // short stable id, e.g. "description-length"
+	std::string message;   // what is wrong and what to do instead
+};
+
+// Check a skill about to be written. Returns every finding, blocking
+// ones first. An empty result means it is clean.
+//
+// Deliberately separate from Save() so a caller can report the reasons:
+// Save() returns only a path and so can never explain a refusal.
+std::vector<Finding> Validate(const std::string& name,
+                              const std::string& description,
+                              const std::string& body);
+
+// True when any finding in `findings` is blocking.
+bool HasBlocking(const std::vector<Finding>& findings);
+
+// Render findings as lines for a tool result ("- rule: message").
+std::string FormatFindings(const std::vector<Finding>& findings);
+
 // Write (create or replace) <skillsDir>/<name>/SKILL.md with the given
 // frontmatter and body. `role` empty writes no `role:` key, i.e. a
 // skill everyone sees. Creates directories as needed.
+//
+// Refuses when Validate() reports a blocking finding, so no path can
+// write a skill that the gate would reject. Callers wanting to TELL the
+// author why should call Validate() first; this returns only "".
 //
 // Replaces the file wholesale rather than merging: a skill is a short
 // document, the caller has just composed the whole of it, and a partial
 // update would leave a procedure half in one voice and half in another.
 // Supporting files in the directory are left alone.
+//
+// The write is atomic — SKILL.md.tmp then rename — because the reader is
+// every future session: a half-written procedure that still parses is
+// the one failure mode nobody would catch.
 //
 // Returns the path written, or "" on failure.
 std::string Save(const std::string& skillsDir, const std::string& name,

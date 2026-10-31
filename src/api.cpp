@@ -28,6 +28,7 @@
 #include "repl.h"
 #include "sse_parser.h"
 #include "stats.h"
+#include "skill_review.h"
 #include "subagent.h"
 #include "terminal_sink.h"
 #include "tools.h"
@@ -956,6 +957,12 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	// Iterations consumed by this turn. Only non-read-only tool rounds
 	// count; see kMaxToolIterations.
 	int iterations_used = 0;
+	// ALL tool rounds this turn, read-only included. This is the signal
+	// the post-turn skill review triggers on, and it deliberately differs
+	// from iterations_used: a turn that spent fifteen rounds reading its
+	// way to an understanding changed nothing, so it is refunded against
+	// the budget, but its route is exactly what is worth recording.
+	int tool_rounds = 0;
 
 	while (true) {
 		if (Interrupted()) {
@@ -1012,6 +1019,31 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 			           && !result.stop_reason.empty()) {
 				sink.OnError("unexpected stop_reason=" + result.stop_reason);
 				config::LogLine("stop_reason=" + result.stop_reason);
+			}
+			// ── The post-turn skill review ───────────────────────────
+			// Fired HERE and nowhere else: this is the one exit where the
+			// turn ran to completion and produced a real answer. The
+			// interrupt, transport-error and iteration-cap exits above
+			// all return early and deliberately skip it — a turn the user
+			// killed, or one that was cut off mid-investigation, has no
+			// finished procedure in it to record, and reviewing it would
+			// invite exactly the "wrote up a sequence of failures as a
+			// workflow" outcome the review prompt warns against.
+			//
+			// Spawned after the final text has already reached the sink,
+			// on a detached thread, so it adds nothing to the latency the
+			// user feels. Failure to spawn is logged and ignored: losing a
+			// review costs a skill, and must never cost the turn.
+			if (skill_review::ShouldReview(tool_rounds)) {
+				std::string review_err;
+				const std::string id =
+					subagent::StartSkillReview(messages, &review_err);
+				if (id.empty()) {
+					config::LogLine("skill review not started: " + review_err);
+				} else {
+					config::LogLine("skill review " + id + " started after "
+						+ std::to_string(tool_rounds) + " tool rounds");
+				}
 			}
 			return aggregate;
 		}
@@ -1202,6 +1234,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 
 		if (tool_results.empty()) return aggregate;
 		messages.push_back({{"role", "user"}, {"content", tool_results}});
+		++tool_rounds;
 
 		// Spend budget only on rounds that did real work. Read-only
 		// rounds are refunded (never charged), so a research-heavy turn

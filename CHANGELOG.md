@@ -8,6 +8,66 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The skill library now learns on its own, after the turn.** Creating
+  skills used to rest entirely on an instruction in the system prompt,
+  executed inline by the model while it was still working on the user's
+  task. That has a structural flaw: it competes for attention and context
+  with the task itself, so it was dropped exactly on the long, tangled
+  turns most worth capturing. Capture now ALSO runs as its own pass once
+  the reply has been delivered — it sees the finished conversation,
+  has nothing else to do, and cannot be crowded out. Triggered by a
+  turn's tool-round count (`skill_review_interval`, default 10; 0 turns
+  it off), spawned on a detached thread so it adds nothing to the latency
+  the user feels, and fired only from the clean end-of-turn exit: a turn
+  that was interrupted, errored, or hit the iteration cap has no finished
+  procedure in it to record. The review gets read-only tools plus exactly
+  one writer, `WriteSkill`; `Write`, `Edit` and `Bash` are refused to it
+  as to any other sub-agent.
+
+- **Guardrails on what may become a skill.** Create-by-default without
+  limits will happily fossilise a dead end, so both the always-on
+  guidance and the review prompt now refuse four classes of "lesson":
+  environment-specific breakage (a missing package, a path wrong only on
+  this machine), the verdict that a tool "does not work" — which hardens
+  into a refusal cited against itself for months after the cause is
+  fixed — transient errors that resolved on retry, and above all any
+  procedure that was never actually got working, since writing up
+  attempts as guidance presents untested guesses as validated and the
+  next session will trust and repeat them.
+
+- **An authoring quality gate (`skills::Validate`).** A skill is written
+  once and then followed, unread, by every later session, so a bad one is
+  worse than none. Blocking: a missing or unsafe name (>64 chars), a
+  missing body or one over 100,000 chars, a missing description, and a
+  description over 60 characters — that last one hard rather than
+  advisory because it is loaded into the cached prefix of every future
+  request, so the cost is paid forever by every session. Advisory and
+  reported back to the author while it still has the context: an
+  oversized body (>24,000 chars), no "When to use" section, marketing
+  words in the description, a body thick with issue references (narrating
+  one incident rather than stating a rule), and a name describing today's
+  task rather than a class of work. `skills::Save()` enforces the
+  blocking set itself, so no caller can bypass it.
+
+- **Extend-before-create.** Both prompts now state a preference order —
+  correct a skill you actually loaded, else extend one that covers this
+  class of work, else create — and require class-level names. A library
+  of forty near-duplicates is one nobody can route through, so each new
+  skill is a real cost rather than a free action.
+
+- **`WriteSkill` in the CLI.** The tool existed only in the GUI, because
+  its hook was installed there; the CLI's model had to fall back on
+  `Write`, whose permission prompt arrives just as the user is reading
+  the answer — the same interruption that stopped skills being written in
+  the first place. The CLI now installs a hook of its own.
+
+### Changed
+
+- **`skills::Save()` writes atomically** (temp file then rename). The
+  reader of a SKILL.md is every future session, and a crash mid-write
+  would leave a procedure that still parses but stops halfway — the one
+  corruption nobody would notice until a session followed it.
+
 - **A glyph transcript for the interactive CLI.** The terminal session
   now frames each block the way a conversation reads rather than the way
   a log file does: an accent rule and `❯` opening the user's message, a

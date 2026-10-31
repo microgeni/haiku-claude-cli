@@ -259,6 +259,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/notify.cpp      \
     $(SRCDIR)/oauth.cpp       \
     $(SRCDIR)/paths.cpp       \
+    $(SRCDIR)/skill_review.cpp \
     $(SRCDIR)/skills.cpp      \
     $(SRCDIR)/sse_parser.cpp  \
     $(SRCDIR)/stats.cpp       \

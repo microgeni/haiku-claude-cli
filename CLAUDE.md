@@ -59,6 +59,9 @@ src/
   mcp.cpp/h      — MCP stdio-transport client
   oauth.cpp/h    — OAuth 2.0 + PKCE flow
   paths.cpp/h    — platform config/data paths
+  skills.cpp/h   — skill library: load, expand, usage lifecycle,
+                   authoring gate (Validate) and Save
+  skill_review.cpp/h — post-turn skill review: trigger + review prompt
   stats.cpp/h    — per-turn token accounting
   notify.cpp/h   — Haiku BNotification wrapper
   telegram.cpp/h — Telegram bridge (optional)
@@ -109,7 +112,8 @@ what they are trusted to do:
 | `WriteAttr` | no | no | gated to the `claude:*` namespace |
 | `IndexAttr` | **yes** | no | mutates volume-wide BFS state |
 | MCP tools | **yes** | no | external, unaudited |
-| `Ask`, `Assign`, `Report`, `WriteSkill` | no | no | GUI-only (hooks live there) |
+| `Ask`, `Assign`, `Report` | no | no | GUI-only (hooks live there) |
+| `WriteSkill` | no | no | writes a SKILL.md only; gated by `skills::Validate` |
 
 `IsReadOnly()` is a **positive allowlist** and is what Plan Mode trusts
 to decide what may run unsupervised. Never mark a tool read-only that
@@ -227,6 +231,94 @@ Three things there are easy to get wrong:
   (collecting does not consume), capped at 256 entries with at most 8
   running.
 
+### The post-turn skill review
+
+Skills are created by two mechanisms, not one. The system prompt tells
+the model to write a skill as it finishes something non-trivial
+(`skills::SystemBlock()`), and `subagent::StartSkillReview()` runs a
+second pass over the finished transcript after the reply has gone out.
+
+The second exists because the first has a structural flaw: an inline
+instruction competes with the user's task for attention and context, so
+it is dropped exactly on the long, tangled turns most worth capturing.
+The prompt-only version is cheapest to ignore precisely when it matters.
+Policy and prompt live in `src/skill_review.{h,cpp}`; the spawn lives in
+`subagent.cpp` because it needs `tl_params`, `RunToolLoop` and
+`DiscardSink`.
+
+Five things there are load-bearing:
+
+- **It fires from exactly one place** — the clean `end_turn` exit of
+  `api::SendWithTools`. The interrupt, transport-error and
+  iteration-cap exits all return early and deliberately skip it. A turn
+  the user killed, or one cut off mid-investigation, contains no
+  finished procedure; reviewing it invites the "wrote a sequence of
+  failures up as a workflow" outcome the review prompt spends a
+  paragraph forbidding.
+- **The trigger counts ALL tool rounds** (`tool_rounds`), not the
+  mutating ones `iterations_used` charges against the budget. A turn
+  that spent fifteen rounds reading its way to an understanding changed
+  nothing and is rightly refunded against the iteration cap, but its
+  route is the thing worth recording. Threshold is
+  `skill_review_interval` (default 10, `0` disables), applied in
+  `config::ApplyToolPolicy` — the one function both front-ends run with
+  a parsed `Config`, which is why this works in the CLI *and* the GUI
+  with no front-end code.
+- **The review may write, and that is the one exception to read-only.**
+  `RunToolLoop` takes an optional `ToolWriter` that gets first refusal
+  on a call and, when it handles one, bypasses the `IsReadOnly()` /
+  `RequiresPermission()` re-checks. It is null for every other caller,
+  so `StartTask`'s sub-agents stay exactly as read-only as before and
+  `StartTask` stays `IsReadOnly()`. The review's writer handles
+  `WriteSkill` and nothing else; `Write`, `Edit` and `Bash` are refused
+  to it as to any sub-agent. **Do not pass a `ToolWriter` from anywhere
+  else** — a second caller is how that guarantee stops being one.
+- **`WriteSkill` is reimplemented inside the review, not taken from
+  `tools::SetSkillHook`.** The GUI's hook resolves the writing session
+  from a thread-local (`tl_current`) that a detached review thread does
+  not have, so going through it would fail in the GUI and succeed in the
+  CLI. The skills directory and role are captured on the turn's thread,
+  while the scopes that answer them are still installed, and the review
+  calls `skills::Validate` / `skills::Save` directly.
+- **It costs a real model turn over the whole transcript** — the most
+  expensive thing in the file, which is why it is rate-limited by tool
+  rounds rather than run after every turn. It is spawned after the final
+  text has reached the sink, on a detached thread, so it adds nothing to
+  the latency the user feels, and it is abandoned on exit like any other
+  sub-task. Outcome goes to the log, not the screen: the turn is over and
+  the user has moved on. The visible result is a skill appearing in
+  `/skills`.
+
+### Writing a skill: the authoring gate
+
+`skills::Validate()` is the quality gate every authoring path goes
+through, and `skills::Save()` enforces its blocking findings itself so no
+caller can bypass it. A skill is written once and then followed, unread,
+by every later session — a bad one is worse than none.
+
+Blocking: missing or unsafe name (>64 chars, path separators, leading dot
+or `-`), missing body or one over 100,000 chars, missing description, and
+**a description over 60 characters**. That last one is hard rather than
+advisory on purpose: `SystemBlock()` puts every description into the
+cached prefix of every request, so an overlong one is paid for forever,
+by every session, for a skill nobody may invoke.
+
+Advisory findings are returned to the author rather than dropped — the
+moment it is writing the skill is the only moment anyone can act on them:
+oversized body (>24,000 chars), no "When to use" section, marketing words
+in the description, a body thick with issue references (narrating one
+incident instead of stating a rule that outlives it), and a name
+describing today's task rather than a class of work.
+
+Both prompts also carry **do-not-capture** rules, terse in
+`SystemBlock()` and in full in `skill_review::BuildPrompt()` (the system
+prompt is in every cached prefix; the review prompt is paid for only when
+a review runs). Create-by-default without them will fossilise a dead end:
+no environment-specific breakage, no "tool X does not work" verdicts —
+which harden into refusals cited against itself long after the cause is
+fixed — no transient errors that resolved on retry, and above all no
+procedure that was never actually got working.
+
 
 ## Code Style
 
@@ -332,6 +424,7 @@ src/main.cpp        src/tui.cpp         src/tui.h
 src/repl.cpp        src/repl.h          src/tools.h
 src/paths.cpp       src/notify.cpp      src/notify.h
 src/stats.h         src/telegram.cpp    src/telegram.h
+src/skills.h        src/skill_review.h  src/skill_review.cpp
 Makefile            README.md
 ci_scripts/test.sh  docs/GIT_WORKFLOW.md  docs/ROADMAP.md
 tests/bfs_tools_test.sh

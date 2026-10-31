@@ -1848,6 +1848,15 @@ ChatSession::InstallTeamHooks()
 				        "Use lower-case words joined by hyphens: letters, "
 				        "digits, '-' and '_' only.", true};
 
+			// The authoring gate. Reported rather than silently refused:
+			// the model is the author and is the only one who can fix
+			// these, and only while it still has the context.
+			const std::vector<skills::Finding> findings
+				= skills::Validate(name, description, body);
+			if (skills::HasBlocking(findings))
+				return {"error: this skill was not written:\n"
+				        + skills::FormatFindings(findings), true};
+
 			const std::string myRole = writer->Role();
 
 			// Refuse to overwrite a skill that belongs to somebody else.
@@ -1885,6 +1894,9 @@ ChatSession::InstallTeamHooks()
 
 			return {std::string("Saved ") + path + ". Scope: "
 			        + (role.empty() ? "shared (every role)" : role)
-			        + ". It is invocable now as /" + name + ".", false};
+			        + ". It is invocable now as /" + name + "."
+			        + (findings.empty() ? std::string()
+			           : "\n\nWorth fixing while you still have the context:\n"
+			             + skills::FormatFindings(findings)), false};
 		});
 }
