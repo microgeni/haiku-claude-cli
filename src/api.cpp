@@ -718,7 +718,10 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 	std::string body_str;
 	try {
-		body_str = body.dump();
+		// Messages (tool results, resumed history) are not pre-sanitized,
+		// so replace any invalid byte with U+FFFD instead of throwing
+		// type_error.316 and aborting the whole turn.
+		body_str = body.dump(-1, ' ', false, json::error_handler_t::replace);
 	} catch (const json::exception& e) {
 		std::cerr << "\nerror: failed to serialize request body: " << e.what() << "\n"
 				  << "  (hint: a system prompt or message may contain invalid UTF-8)\n";

@@ -671,6 +671,16 @@ std::string SanitizeUtf8(const std::string& s) {
 		}
 		if (!ok) { out += "\xEF\xBF\xBD"; ++p; continue; }
 
+		// Reject what nlohmann rejects: overlong forms (C0/C1, E0 80..9F,
+		// F0 80..8F), UTF-16 surrogates (ED A0..BF) and > U+10FFFF.
+		if (c == 0xC0 || c == 0xC1 || c > 0xF4 ||
+		    (c == 0xE0 && p[1] < 0xA0) ||
+		    (c == 0xED && p[1] > 0x9F) ||
+		    (c == 0xF0 && p[1] < 0x90) ||
+		    (c == 0xF4 && p[1] > 0x8F)) {
+			out += "\xEF\xBF\xBD"; ++p; continue;
+		}
+
 		for (int k = 0; k <= need; ++k) out += static_cast<char>(p[k]);
 		p += need + 1;
 	}
