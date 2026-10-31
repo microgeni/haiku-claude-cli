@@ -153,6 +153,33 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A reply typed on the phone now actually appears in the terminal,
+  instead of leaving blank lines behind.** The mirror was wired up and
+  running — the exchange reached `history.json` every time — but the text
+  was written at whatever position the finished turn had left the cursor
+  in. `api::SendWithTools` installs an Esc guard that takes the cursor
+  over, paints the draft on the fixed input row and emits bare newlines,
+  so by the time the reply was rendered the cursor was routinely outside
+  the chat scroll region. Anything written on or below the fixed frame is
+  erased moments later by `CursorGuard`'s input-row repaint and the next
+  status repaint, so the reply was emitted in full and then wiped, which
+  is exactly what blank lines look like. `ProcessUpdate` now re-parks the
+  cursor at the scroll-region bottom immediately before invoking the
+  history appender; parking it once in the preamble was not enough,
+  because that happens before the turn rather than before the render.
+  A no-op when no status frame is active, so the GUI and piped output are
+  unaffected.
+
+- **A test that can see the difference between emitted and visible.** The
+  bug above survived three source-shaped checks (`T35`–`T37`), which
+  asserted the renderer was constructed, the lock was taken and the call
+  sat inside the cursor guard — all true, all passing, while nothing
+  appeared on screen. `tests/mirror_render_test.sh` now runs the mirror
+  byte sequence on a PTY and replays the capture through a small VT
+  emulator (`tests/vt_screen.py`), asserting the reply is *visible*; it
+  also asserts the un-re-parked variant emits the bytes and shows nothing,
+  so the test is known to detect the regression rather than merely pass.
+
 - **The CLI now shows the reply to your own question while remote
   control is active.** Typing at the terminal with the Telegram bridge
   running put your prompt on both screens but the answer only on the

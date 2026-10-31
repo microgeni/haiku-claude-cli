@@ -1585,7 +1585,19 @@ void RemoteControl::ProcessUpdate(const Update& u_in) {
 	msgs.push_back(assistant_msg);
 
 	// Write-back to the routed session's local history (REPL/GUI).
+	//
+	// Re-park the cursor at the chat scroll-region bottom first. The
+	// preamble above parked it once, but that was BEFORE the turn: the
+	// Esc guard inside api::SendWithTools takes the cursor over
+	// (SetGuardOwnsCursor), paints the draft on the input row and emits
+	// stray newlines, so by now it can sit outside the scroll region.
+	// The CLI appender renders the reply at the cursor, and anything
+	// written on or below the fixed frame is erased moments later by
+	// CursorGuard's RepaintInputRow and the next status repaint — the
+	// reply reached the phone and the local terminal showed blank lines.
+	// A no-op when no status frame is active (GUI, piped output).
 	if (historyAppender) {
+		tui::PositionCursorForChat();
 		const json user_msg = msgs[msgs.size() - 2];
 		historyAppender(user_msg, assistant_msg);
 	}
