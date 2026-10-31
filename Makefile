@@ -248,6 +248,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/commands.cpp    \
     $(SRCDIR)/config.cpp      \
     $(SRCDIR)/diagnostics.cpp \
+    $(SRCDIR)/draft_editor.cpp \
     $(SRCDIR)/editor_integration.cpp \
     $(SRCDIR)/hooks.cpp       \
     $(SRCDIR)/history_util.cpp \
@@ -265,6 +266,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/stats.cpp       \
     $(SRCDIR)/subagent.cpp    \
     $(SRCDIR)/transcript_export.cpp \
+    $(SRCDIR)/turn_queue.cpp  \
     $(SRCDIR)/tools.cpp
 
 # Vendored tab widget (Genio / WebPositive2 lineage — see src/gtab/README.md).
