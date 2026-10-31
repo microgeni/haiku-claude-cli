@@ -718,6 +718,14 @@ $(UNIT_BUILDDIR)/md_text_test: tests/unit/md_text_test.cpp src/md_text.cpp \
         tests/unit/doctest.h | $(UNIT_BUILDDIR)
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ tests/unit/md_text_test.cpp src/md_text.cpp
 
+# Telegram message-splitting rules (UTF-8 boundaries, length budget, code
+# fences). telegram_text.cpp has no dependencies, which is why the logic
+# lives there rather than inside the libcurl-bound telegram.cpp.
+$(UNIT_BUILDDIR)/telegram_text_test: tests/unit/telegram_text_test.cpp \
+        src/telegram_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/telegram_text_test.cpp src/telegram_text.cpp
+
 # sse_parser unit test — links the pure sse_parser.cpp translation unit.
 # nlohmann/json headers come from pkg-config (JSON_CFLAGS).
 $(UNIT_BUILDDIR)/sse_parser_test: tests/unit/sse_parser_test.cpp src/sse_parser.cpp \
@@ -847,7 +855,8 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/team_test \
              $(UNIT_BUILDDIR)/docs_catalog_test \
              $(UNIT_BUILDDIR)/agents_input_test \
-             $(UNIT_BUILDDIR)/tools_context_test
+             $(UNIT_BUILDDIR)/tools_context_test \
+             $(UNIT_BUILDDIR)/telegram_text_test
 
 # GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).
 # Haiku-only: GuiSink uses BMessenger, so this needs libbe. The four

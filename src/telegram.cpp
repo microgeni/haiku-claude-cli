@@ -15,6 +15,7 @@
 #include "commands.h"
 #include "models.h"
 #include "tee_sink.h"
+#include "telegram_text.h"
 #include "tools.h"
 #include "tui.h"
 
@@ -399,6 +400,11 @@ bool interruptible_wait(long secs, std::atomic<bool>* keep_running) {
 	return true;
 }
 
+// ── Message splitting ───────────────────────────────────────────────────
+// The UTF-8 / length / code-fence rules live in telegram_text.{h,cpp} so
+// they can be unit tested without linking the network client. See that
+// header for the reasoning.
+
 } // namespace
 
 Client::Client(std::string bot_token) : fToken(std::move(bot_token)) {}
@@ -652,18 +658,15 @@ bool Client::SendMessage(int64_t chat_id, const std::string& text,
 	}
 
 	const std::string effective = text.empty() ? std::string{"(empty)"} : text;
-	constexpr size_t  kChunk    = 3800;
-	size_t            i         = 0;
-	bool              all_ok    = true;
+	const std::vector<std::string> pieces = telegram_text::SplitForTelegram(effective);
+	bool all_ok = true;
 
-	while (i < effective.size()) {
-		const std::string piece = effective.substr(i, kChunk);
-		i += kChunk;
-		const bool last = (i >= effective.size());
+	for (size_t p = 0; p < pieces.size(); ++p) {
+		const bool last = (p + 1 == pieces.size());
 
 		json body = {
 			{"chat_id", chat_id},
-			{"text",    piece},
+			{"text",    pieces[p]},
 		};
 		if (last && !reply_markup.is_null()) {
 			body["reply_markup"] = reply_markup;
@@ -683,9 +686,9 @@ int64_t Client::SendMessageWithId(int64_t chat_id, const std::string& text,
 	// Only the first chunk's message_id is returned; subsequent
 	// chunks (if any) aren't tracked by callers that want to edit.
 	const std::string effective = text.empty() ? std::string{"(empty)"} : text;
-	const size_t      first_len = std::min<size_t>(effective.size(), 3800);
-	const std::string first     = effective.substr(0, first_len);
-	const bool        only_chunk = (first_len == effective.size());
+	const std::vector<std::string> pieces = telegram_text::SplitForTelegram(effective);
+	const std::string first      = pieces.empty() ? effective : pieces.front();
+	const bool        only_chunk = (pieces.size() <= 1);
 
 	json body = {
 		{"chat_id", chat_id},
@@ -717,9 +720,13 @@ int64_t Client::SendMessageWithId(int64_t chat_id, const std::string& text,
 	} catch (const json::exception&) {}
 
 	// Send any remaining chunks as follow-up messages (no message_id
-	// returned — caller only edits the first chunk).
-	if (!only_chunk) {
-		SendMessage(chat_id, effective.substr(first_len), keyboard);
+	// returned — caller only edits the first chunk). Each piece is already
+	// within budget and fence-balanced, so handing them to SendMessage one
+	// at a time re-splits nothing; the keyboard rides the last one.
+	for (size_t p = 1; p < pieces.size(); ++p) {
+		const bool last = (p + 1 == pieces.size());
+		SendMessage(chat_id, pieces[p],
+			last ? keyboard : std::vector<std::vector<Button>>{});
 	}
 	return message_id;
 }
@@ -728,12 +735,18 @@ bool Client::EditMessageText(int64_t chat_id, int64_t message_id,
 							   const std::string& text,
 							   const std::vector<std::vector<Button>>& keyboard) {
 	if (message_id == 0) return false;
-	// Telegram caps edited text at 4096. Truncate with a marker so
-	// we always stay under the cap.
+	// Telegram caps edited text at 4096. A live-edited message is a single
+	// message by definition — it cannot be chunked — so an over-long one is
+	// truncated with a marker. The cut lands on a UTF-8 boundary so the
+	// final character is not torn into a replacement glyph, and backs off to
+	// the last line break when one is close enough, so the truncation
+	// marker follows a whole line rather than half a word.
 	std::string body_text = text;
-	constexpr size_t kCap = 3800;
-	if (body_text.size() > kCap) {
-		body_text.resize(kCap);
+	if (body_text.size() > telegram_text::kChunkBudget) {
+		size_t cut = telegram_text::Utf8Floor(body_text, telegram_text::kChunkBudget);
+		const size_t nl = body_text.rfind('\n', cut);
+		if (nl != std::string::npos && cut - nl <= 256) cut = nl;
+		body_text.resize(cut);
 		body_text += "\n\n[... truncated]";
 	}
 
