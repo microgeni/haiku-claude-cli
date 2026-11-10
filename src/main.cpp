@@ -22,6 +22,7 @@
 #include "oauth.h"
 #include "paths.h"
 #include "repl.h"
+#include "owner_relay.h"
 #include "session.h"
 #include "tui.h"
 
@@ -423,6 +424,12 @@ int main(int argc, char* argv[]) {
 	}
 
 	api::InterruptGuard interrupt_guard;
+	// One-shot turns run on this thread and there is no session to
+	// register it; without an owner, anything routed through
+	// owner_relay::RunOnOwner (tool permission prompts) would block
+	// forever. See owner_relay.cpp.
+	owner_relay::Reset();
+	owner_relay::SetOwnerThread();
 	// One-shot: bake the attachment preamble into the single user
 	// turn.
 	const std::string one_shot_content =

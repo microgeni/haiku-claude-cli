@@ -54,8 +54,12 @@ bool RunOnOwner(const std::function<void()>& fn)
 		if (g_shutdown) return false;
 
 		// On the owner thread there is nobody to hand off to, and
-		// waiting would deadlock against ourselves.
-		if (g_haveOwner && std::this_thread::get_id() == g_owner) {
+		// waiting would deadlock against ourselves. The same is true
+		// when no owner was ever registered (one-shot mode never
+		// starts a session): queueing would wait on g_finished for a
+		// thread that does not exist, which hung every headless tool
+		// call at AskPermission (2026-11-10).
+		if (!g_haveOwner || std::this_thread::get_id() == g_owner) {
 			lock.unlock();
 			fn();
 			return true;
