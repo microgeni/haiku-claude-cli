@@ -61,7 +61,14 @@ echo "malformed config does not engage ludicrous mode"
 expect "invalid json"                   '{not valid json'                    no
 
 echo "help text advertises the canonical key"
-"$BIN" --help </dev/null 2>&1 | grep -q "allow_destructive_tools" \
+# Match in-process rather than piping into `grep -q`, for exactly the
+# reason documented on cli_output above: grep -q exits on the first match
+# and closes the pipe, the binary dies of SIGPIPE, and under pipefail that
+# status propagates and a present string is reported as missing. Measured
+# at roughly 1 run in 20 before this was changed. HOME is sandboxed too,
+# so the assertion does not depend on the developer's own config.json.
+help_out=$(env -u ANTHROPIC_API_KEY HOME="$tmphome" "$BIN" --help </dev/null 2>&1 || true)
+[[ "$help_out" == *allow_destructive_tools* ]] \
     || fail "--help does not mention allow_destructive_tools"
 echo "  ok: --help mentions allow_destructive_tools"
 
