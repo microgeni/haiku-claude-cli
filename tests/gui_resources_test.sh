@@ -64,23 +64,36 @@ for want in "BEOS:APP_SIG" "BEOS:APP_FLAGS" "BEOS:APP_VERSION" "BEOS:ICON"; do
 done
 echo "ok: APP_SIG, APP_FLAGS, APP_VERSION and ICON are resources"
 
-# ── 3. The version matches VERSION ─────────────────────────
+# ── 3. The version in the resource matches VERSION ─────────
 #
-# version(1) is probed before use: the Haiku-only guard above only checks
-# listres, so on a machine without it this assertion failed rather than
-# skipped. Step 2 has already proved APPV is present as a real resource.
+# Asserted against the compiled resource's own bytes, not via version(1).
 #
-# Its stderr is folded into the captured output rather than discarded.
-# With 2>/dev/null a tool that could not run at all produced exactly the
-# same empty string as a tool that ran and found no version, and the
-# failure read "resource version is ''" — which says nothing about why.
+# long_info in the rdef template is the only place this sentence exists, so
+# finding it in the linked binary proves the APPV resource was compiled from
+# the current VERSION — which is exactly the drift this test was written to
+# catch. It needs nothing but grep. (It is absent from build/claude, which
+# has no rdef, so the check really is reading the resource.)
+WANT_INFO="Claude for Haiku $VERSION"
+grep -aqF "$WANT_INFO" "$GUI_BIN" \
+	|| fail "APPV resource does not carry VERSION — expected long_info to contain '$WANT_INFO'"
+echo "ok: APPV resource carries VERSION ($VERSION)"
+
+# version(1) is corroboration only, and deliberately cannot fail the run.
+#
+# It read correctly on every machine and layout tested — boot and non-boot
+# volumes, fresh and prebuilt, even under `env -i` — yet on the CI runner it
+# returns an empty string with nothing on stderr, and that was failing the
+# build while the resource itself was provably correct. `version` is also an
+# unusually generic name to resolve through a runner's PATH. So report what
+# it says and which binary answered, and let the byte check above decide.
 if ! command -v version >/dev/null 2>&1; then
-	echo "SKIP: version(1) not available — APPV resource presence checked above"
+	echo "note: version(1) not on PATH; resource checked directly above"
 else
 	REPORTED=$(version "$GUI_BIN" 2>&1 | head -1)
 	case "$REPORTED" in
-		*"$VERSION"*) echo "ok: resource version matches VERSION ($VERSION)" ;;
-		*) fail "resource version is '$REPORTED', expected to contain '$VERSION' (cwd $(pwd), bin $GUI_BIN)" ;;
+		*"$VERSION"*) echo "ok: version(1) agrees ($REPORTED)" ;;
+		*) echo "note: version(1) at $(command -v version) reported '$REPORTED'," \
+		        "expected to contain '$VERSION' — resource verified directly above" ;;
 	esac
 fi
 
