@@ -31,10 +31,12 @@ fail() {
 
 echo "=== board BFS query test ==="
 
-if ! command -v lsindex >/dev/null 2>&1 || ! command -v query >/dev/null 2>&1; then
-	echo "SKIP: not on Haiku (no lsindex/query)"
-	exit 0
-fi
+for tool in lsindex query mkindex rmindex addattr stat; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "SKIP: not on Haiku (no $tool)"
+		exit 0
+	fi
+done
 
 # Work on the volume holding the checkout, which is the whole point: it is
 # usually NOT the boot volume.
@@ -53,9 +55,11 @@ addattr -t string "$ATTR" "tester" "$TASK"
 
 addattr -t string claude:teststatus "todo" "$TASK" 2>/dev/null || true
 
-# Which volume is the checkout on, and is it the boot volume?
-DEV=$(python3 -c "import os,sys; print(os.stat('$WORKDIR').st_dev)")
-BOOTDEV=$(python3 -c "import os; print(os.stat('/boot').st_dev)")
+# Which volume is the checkout on, and is it the boot volume? Asked with
+# stat(1) rather than python3: this is a filesystem test and had no business
+# depending on a language runtime that its SKIP guard never checked for.
+DEV=$(stat -c %d "$WORKDIR")
+BOOTDEV=$(stat -c %d /boot)
 echo "  checkout volume device: $DEV (boot is $BOOTDEV)"
 
 # ── 1. No index on this volume → the query finds nothing ───────────────
