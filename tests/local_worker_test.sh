@@ -135,6 +135,9 @@ timeout 10 env -u ANTHROPIC_API_KEY HOME="$home" "$BIN" "hello" </dev/null >/dev
 rc=$?
 set -e
 rm -rf "$home"
+# 127 means timeout(1) itself was not found, and it satisfies all three
+# assertions below, so the hang check would pass without having run.
+[ "$rc" -ne 127 ] || fail "timeout(1) not found — this check cannot bound the run"
 [ "$rc" -ne 124 ] || fail "binary timed out — the synchronous turn may be blocking shutdown"
 [ "$rc" -lt 128 ] || fail "binary exited with signal (rc=$rc) — possible crash"
 [ "$rc" -ne 0   ] || fail "expected non-zero exit without auth credentials"

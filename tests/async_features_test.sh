@@ -385,6 +385,11 @@ timeout 10 env -u ANTHROPIC_API_KEY HOME="$home" "$BIN" "hi" </dev/null >/dev/nu
 rc=$?
 set -e
 rm -rf "$home"
+# A missing timeout(1) exits 127, which satisfies every assertion below —
+# not 124, under 128, non-zero — so this hang check would report a silent
+# pass having never bounded anything. Rule that out first: losing a
+# hang detector quietly is worse than failing loudly about a missing tool.
+[ "$rc" -ne 127 ] || fail "timeout(1) not found — this check cannot bound the run"
 [ "$rc" -ne 124 ] || fail "binary timed out (possible thread hang)"
 [ "$rc" -lt 128 ] || fail "binary crashed (exit $rc — possible signal)"
 [ "$rc" -ne 0   ] || fail "expected non-zero exit without auth"

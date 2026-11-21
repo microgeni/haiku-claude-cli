@@ -31,11 +31,15 @@ fail() {
 
 echo "=== GUI application resources test ==="
 
-# Haiku-only: rc/xres/listres do not exist elsewhere.
-if ! command -v listres >/dev/null 2>&1; then
-	echo "SKIP: not on Haiku (no listres)"
-	exit 0
-fi
+# Haiku-only: rc/xres/listres do not exist elsewhere. The guard names every
+# tool the body actually runs, not just the first one — step 4 uses listattr,
+# and a guard that lags behind the body turns "not on Haiku" into a failure.
+for tool in listres listattr; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "SKIP: not on Haiku (no $tool)"
+		exit 0
+	fi
+done
 
 # ── 1. The template is wired into the build ────────────────
 
