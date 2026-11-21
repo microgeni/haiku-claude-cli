@@ -1090,6 +1090,12 @@ lint:
 	@# currently unrunnable (missing libcli.so), so it is probed by actually
 	@# running it, and we fall back to clang-tidy rather than skipping
 	@# static analysis altogether, which is what used to happen.
+	@#
+	@# src/gtab is vendored third-party code (Genio/WP2 tab widget) and is
+	@# excluded: it is not written to our lint settings, and cppcheck reports
+	@# Haiku's own B_PRIi32 as an [unknownMacro] error there because it has
+	@# not been given the platform headers. Excluding the directory rather
+	@# than suppressing unknownMacro keeps that check live in our own sources.
 	@if command -v cppcheck >/dev/null 2>&1 && cppcheck --version >/dev/null 2>&1; then \
 	    echo "=== cppcheck: static analysis ==="; \
 	    cppcheck --enable=warning,performance,portability \
@@ -1102,6 +1108,7 @@ lint:
 	        --suppress=unmatchedSuppression \
 	        --suppress=normalCheckLevelMaxBranches \
 	        --quiet \
+	        -i $(SRCDIR)/gtab \
 	        $(SRCDIR)/ && echo "cppcheck passed."; \
 	else \
 	    echo "cppcheck unusable (known HaikuPorts packaging bug) — using clang-tidy"; \
