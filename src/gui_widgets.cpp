@@ -6,6 +6,7 @@
 #include <Button.h>
 #include <InterfaceDefs.h>
 #include <LayoutBuilder.h>
+#include <cctype>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
 #include <ScrollView.h>
@@ -433,4 +434,158 @@ glyph::DrawDocs(BView* view, BRect rect)
 	                 BPoint(midX, inner.bottom));
 	view->SetPenSize(1.0f);
 	view->PopState();
+}
+
+
+void
+glyph::DrawUsage(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.26f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// Two meters, one fuller than the other. The differing fills are the
+	// point: a pair of equal bars would read as a list, not a gauge.
+	constexpr float kFills[2] = { 0.72f, 0.38f };
+	const float gap   = inner.Height() * 0.28f;
+	const float barH  = (inner.Height() - gap) / 2.0f;
+	if (barH <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	const float barRadius = barH * 0.5f;
+
+	for (int i = 0; i < 2; ++i) {
+		BRect track = inner;
+		track.top    = inner.top + static_cast<float>(i) * (barH + gap);
+		track.bottom = track.top + barH;
+
+		// The empty remainder, faint: it is what tells the eye the bar
+		// has an end, and so that the filled part is a proportion.
+		view->SetHighColor(255, 255, 255, 90);
+		view->FillRoundRect(track, barRadius, barRadius);
+
+		BRect fill = track;
+		fill.right = track.left + track.Width() * kFills[i];
+		// A rounded rect narrower than its own corner radius degenerates
+		// into a blob, so fall back to a plain rect when it is that thin.
+		view->SetHighColor(255, 255, 255, 235);
+		if (fill.Width() >= barRadius * 2.0f)
+			view->FillRoundRect(fill, barRadius, barRadius);
+		else
+			view->FillRect(fill);
+	}
+
+	view->PopState();
+}
+
+
+// ── TextFindBar ────────────────────────────────────────────────────────
+
+namespace {
+const uint32 kMsgFindLive = 'tfLV';
+const uint32 kMsgFindNext = 'tfNX';
+} // namespace
+
+TextFindBar::TextFindBar(BTextView* target)
+	:
+	BGroupView(B_HORIZONTAL, gui::ScalePx(4)),
+	fTarget(target)
+{
+	fQuery = new BTextControl("findquery", "Find:", "",
+	                          new BMessage(kMsgFindNext));
+	fQuery->SetModificationMessage(new BMessage(kMsgFindLive));
+	BButton* next = new BButton("findnext", "Next",
+	                            new BMessage(kMsgFindNext));
+	BLayoutBuilder::Group<>(this)
+		.Add(fQuery, 1.0f)
+		.Add(next, 0.0f)
+	.End();
+	// Hidden until asked for; the reading pane is the point of the view.
+	Hide();
+}
+
+
+void
+TextFindBar::AttachedToWindow()
+{
+	BGroupView::AttachedToWindow();
+	fQuery->SetTarget(this);
+	if (BButton* next = dynamic_cast<BButton*>(FindView("findnext")))
+		next->SetTarget(this);
+}
+
+
+void
+TextFindBar::Toggle()
+{
+	if (IsHidden()) {
+		Show();
+		fQuery->MakeFocus(true);
+		// A re-opened bar keeps its last query, so Cmd-F Enter repeats
+		// the previous search — the way every editor's bar behaves.
+		fQuery->TextView()->SelectAll();
+	} else {
+		Hide();
+		if (fTarget != nullptr) fTarget->Select(0, 0);
+	}
+}
+
+
+void
+TextFindBar::_Find(int32 from)
+{
+	if (fTarget == nullptr || fQuery == nullptr) return;
+	std::string needle = fQuery->Text();
+	if (needle.empty()) return;
+	std::string hay = fTarget->Text();
+	auto lower = [](std::string& s) {
+		for (char& c : s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	};
+	lower(needle);
+	lower(hay);
+	if (from < 0 || static_cast<size_t>(from) >= hay.size()) from = 0;
+	size_t at = hay.find(needle, static_cast<size_t>(from));
+	if (at == std::string::npos && from > 0)
+		at = hay.find(needle);                      // wrap around
+	if (at == std::string::npos) return;            // no match: stay put
+	fTarget->Select(static_cast<int32>(at),
+	                static_cast<int32>(at + needle.size()));
+	fTarget->ScrollToSelection();
+}
+
+
+void
+TextFindBar::MessageReceived(BMessage* msg)
+{
+	switch (msg->what) {
+		case kMsgFindLive:
+			// Live search restarts from the top: the match for a longer
+			// query is usually not after the match for its prefix.
+			_Find(0);
+			break;
+		case kMsgFindNext: {
+			int32 start = 0, end = 0;
+			if (fTarget != nullptr) fTarget->GetSelection(&start, &end);
+			_Find(end);
+			// Enter moves focus off the control on some paths; keep the
+			// user typing-and-stepping without re-clicking.
+			fQuery->MakeFocus(true);
+			break;
+		}
+		default:
+			BGroupView::MessageReceived(msg);
+			break;
+	}
 }

@@ -1,6 +1,9 @@
 #ifndef HAIKU_CLAUDE_CLI_GUI_WIDGETS_H
 #define HAIKU_CLAUDE_CLI_GUI_WIDGETS_H
 
+#include <GroupView.h>
+#include <TextControl.h>
+#include <TextView.h>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -109,6 +112,31 @@ private:
 // wherever it appears: the sidebar row and the tab that row opens read as
 // one thing. Both are drawn procedurally into whatever square they are
 // given, so nothing ships as an asset and they stay crisp at any size.
+// A one-row find bar for a read-only BTextView — the Docs and Reports
+// reading panes, where a 2000-line roadmap without Cmd-F was the wrong
+// view to be the one lacking search. Typing jumps to the first match
+// (case-insensitive), Enter advances and wraps, the button does what
+// Enter does, and Toggle() shows-and-focuses or hides. Deliberately not
+// the chat's find bar: that one is welded to the transcript's streaming
+// state; this one needs nothing but a target view.
+class TextFindBar : public BGroupView {
+public:
+	explicit TextFindBar(BTextView* target);
+
+	// Show and focus, or hide and drop the highlight. Cmd-F both ways.
+	void Toggle();
+
+	void AttachedToWindow() override;
+	void MessageReceived(BMessage* msg) override;
+
+private:
+	// Find the next match at or after `from`; selects and scrolls.
+	void _Find(int32 from);
+
+	BTextView*    fTarget;
+	BTextControl* fQuery = nullptr;
+};
+
 namespace glyph {
 
 // Three columns of differing depth in a rounded tile — the usual
@@ -136,6 +164,14 @@ void DrawSchedule(BView* view, BRect rect);
 // sit near each other, so the book shape is what tells documentation
 // from a report at tree-row size.
 void DrawDocs(BView* view, BRect rect);
+
+// Two stacked meters, each a track with part of it filled: an allowance
+// partly spent. The bars are HORIZONTAL where the board's columns are
+// vertical, and solid where the feed's lines are dotted, which is what
+// keeps the three apart at tree-row size — and the partly-filled track
+// is the same shape the view itself draws, so the mark and the thing it
+// opens read as one.
+void DrawUsage(BView* view, BRect rect);
 
 } // namespace glyph
 

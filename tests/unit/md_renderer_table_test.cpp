@@ -306,3 +306,24 @@ TEST_CASE("rules and tables fit a ZOOMED view (the chat transcript)")
 		CHECK(tableWidths[i] == tableWidths[0]);
 	}
 }
+
+
+TEST_CASE("separator colons align columns, as the CLI always has")
+{
+	const std::string text = Render(
+		"| L | R | C |\n"
+		"|:---|----:|:---:|\n"
+		"| a | 1 | x |\n"
+		"| bbbb | 1000 | yy |\n"
+		"\n");
+	// The right-aligned column puts its slack BEFORE the short value:
+	// "   1 │" not "1    │". Find the body row holding the lone "1".
+	bool sawRightAligned = false;
+	for (const std::string& line : Lines(text)) {
+		if (line.find("\xE2\x94\x82") == std::string::npos) continue;
+		if (line.find(" a ") == std::string::npos) continue;
+		// Cell 2 of this row is "   1" (right-aligned in a 4-wide col).
+		sawRightAligned = line.find("   1 \xE2\x94\x82") != std::string::npos;
+	}
+	CHECK(sawRightAligned);
+}

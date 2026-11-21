@@ -2,6 +2,7 @@
 #define HAIKU_CLAUDE_CLI_BOARD_H
 
 #include <ctime>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,17 @@ int Archive(const std::string& projectRoot,
 
 // Make the attribute indexes so the tree can query the board in O(1).
 // Idempotent; called by Post.
+// Reconcile cards orphaned by a quit. A card can honestly be Doing only
+// while a live task in THIS process runs it (task ids never survive a
+// restart), so any Doing card whose claude:task_id `isLive` does not
+// recognise is work the app died under. Each such card is closed as
+// failed with an "interrupted" note — without this, a crash mid-run left
+// cards showing Doing forever and their jobs showing "still running".
+// Cards with no task id (Assign's, waiting for the user) are never
+// touched. Returns how many were reconciled.
+int SweepOrphans(const std::string& projectRoot,
+                 const std::function<bool(const std::string& taskId)>& isLive);
+
 // Create the BFS indexes the board's attributes need, on the volume that
 // holds `projectRoot`.
 //

@@ -98,6 +98,7 @@ void MdRenderer::FlushTable()
 	if (fTableRows.empty()) {
 		fInTable = false;
 		fSeparatorRow = -1;
+		fTableAligns.clear();
 		return;
 	}
 
@@ -109,6 +110,7 @@ void MdRenderer::FlushTable()
 		fInTable = false;
 		fSeparatorRow = -1;
 		fTableRows.clear();
+		fTableAligns.clear();
 		return;
 	}
 	for (auto& row : fTableRows)
@@ -237,7 +239,27 @@ void MdRenderer::FlushTable()
 		for (size_t li = 0; li < nLines; ++li) {
 			for (size_t c = 0; c < nCols; ++c) {
 				emit("│ ", monoPlain, kColorTableBorder);
-				size_t written = 0;
+				// Alignment from the separator row (":--" / "--:" /
+				// ":-:"), matching the CLI at last. Headers centre over
+				// their column regardless — a header names the column,
+				// it does not share its data's justification.
+				const md::CellAlign align =
+					c < fTableAligns.size() ? fTableAligns[c]
+					                        : md::CellAlign::Left;
+				size_t content = 0;
+				if (li < wrapped[c].size())
+					for (const md::InlineSpan& span : wrapped[c][li])
+						content += md::DisplayCols(span.text);
+				const size_t slack = colW[c] > content
+				                   ? colW[c] - content : 0;
+				size_t padLeft = 0;
+				if (isHdr || align == md::CellAlign::Center)
+					padLeft = slack / 2;
+				else if (align == md::CellAlign::Right)
+					padLeft = slack;
+				if (padLeft > 0)
+					emit(std::string(padLeft, ' '),
+					     monoPlain, cellColor);
 				if (li < wrapped[c].size()) {
 					for (const md::InlineSpan& span : wrapped[c][li]) {
 						const BFont* font = &monoPlain;
@@ -245,11 +267,10 @@ void MdRenderer::FlushTable()
 						else if (span.italic)   font = &monoItalic;
 						emit(span.text, *font,
 						     span.code ? kColorCode : cellColor);
-						written += md::DisplayCols(span.text);
 					}
 				}
-				if (written < colW[c])
-					emit(std::string(colW[c] - written, ' '),
+				if (slack > padLeft)
+					emit(std::string(slack - padLeft, ' '),
 					     monoPlain, cellColor);
 				emit(" ", monoPlain, kColorTableBorder);
 			}
@@ -278,6 +299,7 @@ void MdRenderer::FlushTable()
 	fInTable = false;
 	fSeparatorRow = -1;
 	fTableRows.clear();
+	fTableAligns.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -359,8 +381,9 @@ void MdRenderer::AppendHRule()
 	if (textW <= 0.0f && fView != nullptr)
 		textW = fView->Bounds().Width() - 16.0f;
 	const int nchars = (glyphW > 0.0f && textW > 0.0f)
-	    ? std::max(4, static_cast<int>(textW / glyphW) - 1)
-	    : 40; // safe fallback
+	    ? std::max(4, static_cast<int>(textW / glyphW) - 2)
+	    : 40; // safe fallback; -2: one glyph for float rounding, one so a
+	          // small later window shrink does not wrap every old rule
 	std::string rule;
 	rule.reserve(static_cast<size_t>(nchars) * 3 + 1);
 	for (int i = 0; i < nchars; ++i) rule += "\xE2\x94\x80"; // U+2500 ─
@@ -495,9 +518,12 @@ void MdRenderer::RenderLine(const std::string& rawLine)
 		fInTable = true;
 		fLastWasBlank = false;
 		if (IsSeparatorRow(line)) {
-			// Record where the header/body split is, but don't store cells.
-			if (fSeparatorRow < 0)
+			// Record where the header/body split is, but don't store
+			// cells — and keep the alignment the colons spell.
+			if (fSeparatorRow < 0) {
 				fSeparatorRow = static_cast<int>(fTableRows.size());
+				fTableAligns  = md::SeparatorAligns(line);
+			}
 		} else {
 			fTableRows.push_back(SplitCells(line));
 		}

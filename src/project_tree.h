@@ -83,6 +83,12 @@ public:
 	void SetWaiting(bool waiting)     { fWaiting = waiting; }
 	bool IsWaiting() const            { return fWaiting; }
 
+	// A turn is running in this row's conversation. Drawn as the same
+	// breathing green dot the tab strip uses, so "breathing = working"
+	// is one vocabulary wherever a colleague appears.
+	void SetBusy(bool busy)           { fBusy = busy; }
+	bool IsBusy() const               { return fBusy; }
+
 	// Unread messages from this person on the board — the count the
 	// activity feed would show in bold. Draws the row bold with a
 	// trailing count, the way a chat client's contact list does.
@@ -93,6 +99,7 @@ public:
 
 private:
 	std::string fPath;
+	bool        fBusy = false;
 	std::string fTitle;    // raw title, without the "  (N)" turn suffix
 	std::string fPerson;   // "" for a conversation that is not a person
 	rgb_color   fColor;
@@ -141,7 +148,7 @@ public:
 	// Which mark to draw at the leading edge. kNoGlyph leaves the row as
 	// text alone, for a view that has no mark of its own yet.
 	enum Glyph { kNoGlyph, kBoardGlyph, kActivityGlyph, kReportsGlyph,
-	             kScheduleGlyph, kDocsGlyph };
+	             kScheduleGlyph, kDocsGlyph, kUsageGlyph };
 
 	ViewTreeItem(const std::string& label, uint32 level, uint32 command,
 	             Glyph glyph = kNoGlyph);
@@ -204,6 +211,13 @@ public:
 	// tab with the selection, and a background tab starting to wait is
 	// precisely when the user must not be yanked somewhere else.
 	void SetWaitingSessions(const std::set<std::string>& waitingPaths);
+
+	// The conversations with a turn in flight. Called on every beat of
+	// the tab strip's pulse (ClaudeTabView::UpdateBusyTabs), which is
+	// what animates the dots: each call advances the shared phase and
+	// repaints the busy rows. An empty set on the final beat clears
+	// them — the tree needs no timer of its own.
+	void SetBusySessions(const std::set<std::string>& busyPaths);
 
 	// Unread messages per person, from the board. Bolds the row and draws
 	// the count, the way a chat client's contact list does. Updates in

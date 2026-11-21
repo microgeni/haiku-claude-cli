@@ -240,6 +240,49 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the transcript must be single-column BMP. `make glyph-probe` measures
   a terminal's real advance per glyph if the set ever needs revisiting.
 
+- **Cmd-Shift-T opens the tech lead's chat.** View ▸ Tech Lead resolves
+  through the team file by ROLE — whoever holds the tech-lead seat
+  answers, so a renamed or replaced lead keeps the key working — and
+  opens (or brings forward) their conversation. Team-gated like the
+  project views; a team without the seat is told how to add one.
+
+- **A running card can be paused.** The card's context menu gains
+  "Pause" — a running turn is cancelled (each board run now carries a
+  reachable cancel flag; previously a started task could not be stopped
+  at all) and the card returns to To do, re-runnable. Nothing is
+  recorded against it and nobody is notified: a pause is not a failure.
+  A Doing card nobody is running (Assign's) parks the same way, and a
+  paused scheduled job notes "paused", not "failed".
+
+- **Reports is a real column list.** Unread mark, Title, From and When
+  are each their own column (BColumnListView), so clicking a header
+  sorts by it — the date column sorts by the actual time, not its
+  spelling — and a future filter row has columns to filter on. Newest
+  first by default, with the feed's "Mark all as read" button alongside.
+
+- **Find in the reading panes.** Cmd-F in Docs and Reports opens a
+  one-row find bar under the document: live jump to the first match,
+  Enter advances and wraps, case-insensitive. The longest documents in
+  the app were the only surfaces without search.
+
+- **Docs/Reports zoom persists** across launches, per window, alongside
+  the chat's.
+
+- **A desktop notification when a scheduled job fails.** The whole point
+  of a schedule is that nobody is watching — which is exactly when a
+  silent failure costs days. Success stays silent, so the signal keeps
+  meaning something.
+
+- **Startup reconciles work orphaned by a quit.** A task id never
+  survives a restart, so a Doing card still carrying one is work the
+  app died under: it is closed as failed with an "interrupted" note,
+  and a job whose last run never wrote an outcome gets "failed" instead
+  of showing "still running" forever. Live tasks in other windows of
+  the same process are left alone.
+
+- **GUI tables honour alignment colons** (`:--`, `--:`, `:-:`) like the
+  CLI always has, and headers centre over their columns.
+
 - **A Docs view.** The project's documentation — README, ROADMAP,
   CHANGELOG, CLAUDE.md and `docs/*.md` — read in place: catalog on the
   left, the document rendered on the right through the same markdown
@@ -293,6 +336,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running here" and breathes while it does; idle tabs show nothing.
   (It used to mean unread, which put a steady circle on every team tab
   all day; unread still bolds the label and counts in the sidebar.)
+  The sidebar's team rows breathe the same dot on the same heartbeat,
+  so a colleague working is visible without their tab being open;
+  the amber "waiting on you" dot still wins its slot on both surfaces.
 
 - **Zebra rows in Reports**, tinted whichever way the theme has room to
   go, and the sidebar unread count reads "(47)" like a messenger —

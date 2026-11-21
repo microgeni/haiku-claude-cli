@@ -2,6 +2,14 @@
 
 #include "project_tree.h"
 
+// The busy dots' shared clock and colour — the tab strip's exactly
+// ({76,175,80}, 12 steps), so a person's row and their tab breathe as
+// one thing. Advanced once per SetBusySessions call, i.e. on the
+// strip's beat.
+static const rgb_color kColorTreeBusy = { 76, 175, 80, 255 };
+static const int32     kTreePulseSteps = 12;
+static int32           sTreePulsePhase = 0;
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -186,6 +194,27 @@ SessionTreeItem::DrawItem(BView* owner, BRect frame, bool complete)
 		trailing -= d + gui::ScalePx(4);
 	}
 
+	// The breathing activity dot, before (to the left of) the waiting
+	// dot and the unread count in the trailing chain. Waiting wins its
+	// slot as it does on the tabs: a stalled question outranks the fact
+	// that something is running.
+	if (fBusy && !fWaiting) {
+		const float phase =
+			static_cast<float>(sTreePulsePhase % kTreePulseSteps)
+			/ kTreePulseSteps;
+		const float swing = 0.5f * (1.0f + sinf(phase * 2.0f * (float)M_PI));
+		const float dMax  = gui::ScalePx(8);
+		const float d     = dMax * (0.60f + 0.40f * swing);
+		const float top   = frame.top + (frame.Height() - d) / 2.0f;
+		const float left  = trailing - dMax + (dMax - d) / 2.0f;
+		owner->PushState();
+		owner->SetDrawingMode(B_OP_ALPHA);
+		owner->SetHighColor(kColorTreeBusy);
+		owner->FillEllipse(BRect(left, top, left + d, top + d));
+		owner->PopState();
+		trailing -= dMax + gui::ScalePx(4);
+	}
+
 	// Unread count, "(47)", the way a classic messenger's contact list
 	// writes it — one number, at the trailing edge. A number rather than
 	// a second dot: "how many" is the question a bold row raises, and the
@@ -313,6 +342,25 @@ ProjectTreeView::SetTeam(const std::vector<RoleInfo>& roles,
 
 // Repaint only the rows whose waiting state actually changed. No selection
 // side effects, deliberately: see the header.
+void
+ProjectTreeView::SetBusySessions(const std::set<std::string>& busyPaths)
+{
+	++sTreePulsePhase;
+	for (int32 i = 0; i < FullListCountItems(); ++i) {
+		SessionTreeItem* item = dynamic_cast<SessionTreeItem*>(FullListItemAt(i));
+		if (item == nullptr) continue;
+		const bool busy = busyPaths.count(item->Path()) > 0;
+		const bool was  = item->IsBusy();
+		if (busy == was && !busy) continue;    // idle before and after
+		item->SetBusy(busy);
+		// A busy row repaints on EVERY beat — that is the breathing —
+		// and once more on the beat it goes idle, to erase the dot.
+		const int32 visible = IndexOf(item);
+		if (visible >= 0) InvalidateItem(visible);
+	}
+}
+
+
 void
 ProjectTreeView::SetWaitingSessions(const std::set<std::string>& waitingPaths)
 {
@@ -582,6 +630,7 @@ ViewTreeItem::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 			case kReportsGlyph:  glyph::DrawReports(owner, icon);  break;
 			case kScheduleGlyph: glyph::DrawSchedule(owner, icon); break;
 			case kDocsGlyph:     glyph::DrawDocs(owner, icon);     break;
+			case kUsageGlyph:    glyph::DrawUsage(owner, icon);    break;
 			case kNoGlyph:                                         break;
 		}
 		owner->SetDrawingMode(B_OP_COPY);
@@ -660,6 +709,10 @@ ProjectTreeView::_Rebuild()
 	// the project does.
 	AddItem(new ViewTreeItem("Docs", kLevelView, gui::MSG_SHOW_DOCS,
 	                         ViewTreeItem::kDocsGlyph));
+	// Usage last, and not a team surface either: the account has an
+	// allowance whether or not anyone else is working on the project.
+	AddItem(new ViewTreeItem("Usage", kLevelView, gui::MSG_SHOW_USAGE,
+	                         ViewTreeItem::kUsageGlyph));
 
 	// Benches: the project's shared test machines, when it lists any
 	// (.claude/benches). After the views — they are about the project's

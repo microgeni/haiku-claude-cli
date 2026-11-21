@@ -27,6 +27,7 @@
 #include "stats.h"
 #include "tools.h"
 #include "tui.h"
+#include "usage.h"
 
 namespace commands {
 
@@ -519,18 +520,15 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 		return SlashAction::Continue;
 	}
 	if (cmd == "/usage") {
-		// A copy, once per command: the cache is written by streaming
-		// threads and this may run while several are live.
-		const std::map<std::string, std::string> rate = api::LastRateHeaders();
-		auto header = [&rate](const std::string& key) -> std::string {
-			const auto it = rate.find(key);
-			return it == rate.end() ? std::string() : it->second;
-		};
+		// Parsing and clamping live in usage.cpp so this command and the
+		// GUI's Usage view cannot disagree about what the account's
+		// limits are.
+		const usage::Snapshot snap = usage::Current();
 
-		auto render_bar = [](double pct) {
+		auto render_bar = [](int pct) {
 			constexpr int kBarWidth = 50;
-			if (pct < 0.0)   pct = 0.0;
-			if (pct > 100.0) pct = 100.0;
+			if (pct < 0)   pct = 0;
+			if (pct > 100) pct = 100;
 			const int filled = static_cast<int>(pct * kBarWidth / 100.0 + 0.5);
 			std::string out;
 			for (int i = 0; i < filled;                ++i) out += "\u2588";
@@ -538,30 +536,20 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			return out;
 		};
 
-		auto format_reset = [](const std::string& ts_str) {
-			if (ts_str.empty()) return std::string();
-			const time_t ts = static_cast<time_t>(std::atoll(ts_str.c_str()));
-			std::tm tm {};
-			localtime_r(&ts, &tm);
-			char out[64];
-			std::strftime(out, sizeof(out), "%a %b %d at %H:%M (%Z)", &tm);
-			return std::string(out);
-		};
-
-		auto print_window = [&](const std::string& label,
-								const std::string& util_key,
-								const std::string& reset_key) {
-			const std::string util_s  = header(util_key);
-			const std::string reset_s = header(reset_key);
-			if (util_s.empty()) return;
-			const double util = std::atof(util_s.c_str());
-			const double pct  = util * 100.0;
+		auto print_window = [&](const usage::Window& w) {
 			char pct_str[16];
-			std::snprintf(pct_str, sizeof(pct_str), "%3.0f%% used", pct);
-			std::cout << "  " << tui::Bold(label) << "\n"
-					  << "  " << render_bar(pct) << " " << pct_str << "\n"
-					  << "  " << tui::Dim("Resets " + format_reset(reset_s)) << "\n"
-					  << "\n";
+			std::snprintf(pct_str, sizeof(pct_str), "%3d%% used", w.Percent());
+			std::cout << "  " << tui::Bold(w.label) << "\n"
+					  << "  " << render_bar(w.Percent()) << " " << pct_str << "\n";
+			const std::string reset = usage::FormatReset(w.resetAt);
+			if (!reset.empty()) {
+				const std::string left = usage::FormatRemaining(w.resetAt);
+				std::cout << "  "
+						  << tui::Dim("Resets " + reset
+								+ (left.empty() ? "" : "  — in " + left))
+						  << "\n";
+			}
+			std::cout << "\n";
 		};
 
 		// Session summary (our own state).
@@ -578,25 +566,24 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			in_cost + out_cost);
 		std::cout << tui::Dim(session_buf) << "\n\n";
 
-		if (header("anthropic-ratelimit-unified-5h-utilization").empty()) {
-			std::cout << tui::Dim("(no rate-limit data yet — make a request first)")
-					  << "\n";
+		if (!snap.hasData) {
+			// Tell the two empty states apart: one fixes itself after a
+			// request, the other is a property of the credential and
+			// never will.
+			std::cout << tui::Dim(snap.hasClassicOnly
+					? "(this account reports per-minute API limits, not "
+					  "subscription windows)"
+					: "(no rate-limit data yet — make a request first)")
+				<< "\n";
 			return SlashAction::Continue;
 		}
 
-		print_window("Current session",
-					 "anthropic-ratelimit-unified-5h-utilization",
-					 "anthropic-ratelimit-unified-5h-reset");
-		print_window("Current week (all models)",
-					 "anthropic-ratelimit-unified-7d-utilization",
-					 "anthropic-ratelimit-unified-7d-reset");
-		print_window("Current week (Sonnet only)",
-					 "anthropic-ratelimit-unified-7d_sonnet-utilization",
-					 "anthropic-ratelimit-unified-7d_sonnet-reset");
+		for (const usage::Window& w : snap.windows)
+			print_window(w);
 
-		const std::string claim = header("anthropic-ratelimit-unified-representative-claim");
-		if (!claim.empty()) {
-			std::cout << tui::Dim("  binding window: " + claim) << "\n";
+		if (!snap.representativeClaim.empty()) {
+			std::cout << tui::Dim("  binding window: "
+				+ snap.representativeClaim) << "\n";
 		}
 		return SlashAction::Continue;
 	}

@@ -482,6 +482,22 @@ int Archive(const std::string& projectRoot,
 	return moved;
 }
 
+int SweepOrphans(const std::string& projectRoot,
+                 const std::function<bool(const std::string&)>& isLive)
+{
+	int swept = 0;
+	for (const Task& t : List(projectRoot)) {
+		if (t.status != Status::Doing) continue;
+		if (t.taskId.empty()) continue;            // Assign's: user-driven
+		if (isLive && isLive(t.taskId)) continue;  // genuinely running
+		if (SetFailed(t.path, "(interrupted â the app quit "
+		                      "while this ran)"))
+			++swept;
+	}
+	return swept;
+}
+
+
 void EnsureIndexes(const std::string& projectRoot)
 {
 #ifdef __HAIKU__

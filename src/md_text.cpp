@@ -36,6 +36,20 @@ bool IsSeparatorRow(const std::string& line)
 	return hasDash;
 }
 
+std::vector<CellAlign> SeparatorAligns(const std::string& line)
+{
+	std::vector<CellAlign> out;
+	for (const std::string& cell : SplitCells(line)) {
+		const bool lead  = !cell.empty() && cell.front() == ':';
+		const bool trail = !cell.empty() && cell.back()  == ':';
+		if (lead && trail)      out.push_back(CellAlign::Center);
+		else if (trail)         out.push_back(CellAlign::Right);
+		else                    out.push_back(CellAlign::Left);
+	}
+	return out;
+}
+
+
 // Split a pipe-delimited row into trimmed cell strings, stripping leading
 // and trailing '|' characters first.
 std::vector<std::string> SplitCells(const std::string& line)

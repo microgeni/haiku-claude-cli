@@ -131,6 +131,7 @@ GUI_ONLY_SRCS := \
     $(SRCDIR)/reports_window.cpp    \
     $(SRCDIR)/docs_catalog.cpp      \
     $(SRCDIR)/docs_view.cpp         \
+    $(SRCDIR)/usage_view.cpp        \
     $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/role_dialog.cpp       \
     $(SRCDIR)/avatar.cpp            \
@@ -269,7 +270,8 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/transcript_export.cpp \
     $(SRCDIR)/turn_queue.cpp  \
     $(SRCDIR)/turn_lock.cpp   \
-    $(SRCDIR)/tools.cpp
+    $(SRCDIR)/tools.cpp       \
+    $(SRCDIR)/usage.cpp
 
 # Vendored tab widget (Genio / WebPositive2 lineage — see src/gtab/README.md).
 # GUI-only, and in a subdirectory so the CLI wildcard ($(SRCDIR)/*.cpp)
@@ -311,6 +313,7 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/reports_window.cpp    \
     $(SRCDIR)/docs_catalog.cpp      \
     $(SRCDIR)/docs_view.cpp         \
+    $(SRCDIR)/usage_view.cpp        \
     $(SRCDIR)/schedule_window.cpp   \
     $(SRCDIR)/chat_session.cpp      \
     $(SRCDIR)/chat_tab_view.cpp     \
@@ -357,7 +360,7 @@ endif
 GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES) \
                 -I$(SRCDIR)/gtab
 GUI_LIBS     := $(CURL_LIBS) $(OPENSSL_LIBS) $(YAMLCPP_LIBS) \
-                -pthread -lbe -lshared -lnetwork -ltracker -ltranslation $(GUI_EXTRA_LIBS)
+                -pthread -lbe -lshared -lcolumnlistview -lnetwork -ltracker -ltranslation $(GUI_EXTRA_LIBS)
 
 # ---------------------------------------------------------------------------
 # Application resources (Haiku)

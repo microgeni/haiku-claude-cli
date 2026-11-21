@@ -10,6 +10,7 @@
 #include <Window.h>
 
 #include "docs_catalog.h"
+#include "gui_widgets.h"   // TextFindBar
 
 // The Docs view: the project's documentation, read in place.
 //
@@ -65,6 +66,10 @@ public:
 	// Cmd +/− while this view is in front, the chat's steps exactly.
 	// Scales the rendered document; the catalog list stays at its size.
 	void Zoom(int delta);
+	// The factor itself, for persisting across launches; SetZoomFactor
+	// clamps and re-renders, so a restored value behaves like a zoomed one.
+	float ZoomFactor() const { return fZoom; }
+	void  SetZoomFactor(float factor);
 
 private:
 	void _ShowDoc(DocItem* item);
@@ -77,6 +82,7 @@ private:
 	BMessenger  fTarget;
 	BListView*  fList   = nullptr;
 	BTextView*  fDetail = nullptr;
+	TextFindBar* fFindBar = nullptr;
 	std::string fProjectName;
 	std::string fSelectedPath;
 	float       fZoom = 1.0f;
@@ -93,6 +99,7 @@ public:
 
 	void SetDocs(const std::vector<docs::Doc>& catalog);
 	void SetProjectName(const std::string& name);
+	void SetZoomFactor(float factor);
 
 	void MessageReceived(BMessage* msg) override;
 	bool QuitRequested() override;

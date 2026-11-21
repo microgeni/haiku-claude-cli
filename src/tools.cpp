@@ -348,7 +348,10 @@ json report_definition()
 				{"title", {
 					{"type", "string"},
 					{"description",
-						"One line naming the report. Optional: the first "
+						"One line naming the report — the SUBJECT, with "
+						"no date or time in it: the reports view shows when "
+						"it was filed in a column of its own, so a dated "
+						"title says everything twice. Optional: the first "
 						"heading of the body is used when this is absent."}}},
 				{"markdown", {
 					{"type", "string"},

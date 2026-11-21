@@ -139,6 +139,15 @@ DocsView::DocsView(const BMessenger& target)
 	detailScroll->SetExplicitMinSize(BSize(gui::ScalePx(320),
 	                                       gui::ScalePx(160)));
 
+	// Cmd-F. A roadmap is the longest document in the app; the reading
+	// pane must not be the one surface without search.
+	fFindBar = new TextFindBar(fDetail);
+	BGroupView* readPane = new BGroupView(B_VERTICAL, gui::ScalePx(4));
+	BLayoutBuilder::Group<>(readPane)
+		.Add(detailScroll, 1.0f)
+		.Add(fFindBar, 0.0f)
+	.End();
+
 	// List LEFT, document RIGHT: the inverse emphasis of the reports
 	// view, because a document is read at length while the catalog is
 	// glanced at once.
@@ -146,7 +155,7 @@ DocsView::DocsView(const BMessenger& target)
 		.SetInsets(gui::ScalePx(6))
 		.AddSplit(B_HORIZONTAL, gui::ScalePx(3))
 			.Add(listScroll, 0.28f)
-			.Add(detailScroll, 1.0f)
+			.Add(readPane, 1.0f)
 		.End()
 	.End();
 
@@ -270,6 +279,17 @@ DocsView::_Selected() const
 
 
 void
+DocsView::SetZoomFactor(float factor)
+{
+	if (factor < 0.6f) factor = 0.6f;
+	if (factor > 2.5f) factor = 2.5f;
+	if (factor == fZoom) return;
+	fZoom = factor;
+	_ShowDoc(_Selected());
+}
+
+
+void
 DocsView::Zoom(int delta)
 {
 	// The chat's stepping exactly, so Cmd-+ means one thing everywhere.
@@ -331,6 +351,10 @@ DocsView::MessageReceived(BMessage* msg)
 				fList->ItemAt(fList->CurrentSelection())));
 			break;
 
+		case gui::MSG_FIND:
+			if (fFindBar != nullptr) fFindBar->Toggle();
+			break;
+
 		case gui::MSG_ZOOM_IN:    Zoom(+1); break;
 		case gui::MSG_ZOOM_OUT:   Zoom(-1); break;
 		case gui::MSG_ZOOM_RESET: Zoom(0);  break;
@@ -370,6 +394,14 @@ DocsWindow::DocsWindow(BRect frame, const BMessenger& target)
 	AddShortcut('=', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_IN));
 	AddShortcut('-', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_OUT));
 	AddShortcut('0', B_COMMAND_KEY, new BMessage(gui::MSG_ZOOM_RESET));
+	AddShortcut('F', B_COMMAND_KEY, new BMessage(gui::MSG_FIND));
+}
+
+
+void
+DocsWindow::SetZoomFactor(float factor)
+{
+	if (fDocs != nullptr) fDocs->SetZoomFactor(factor);
 }
 
 
@@ -380,6 +412,7 @@ DocsWindow::MessageReceived(BMessage* msg)
 		case gui::MSG_ZOOM_IN:
 		case gui::MSG_ZOOM_OUT:
 		case gui::MSG_ZOOM_RESET:
+		case gui::MSG_FIND:
 			if (fDocs != nullptr) {
 				fDocs->MessageReceived(msg);
 				return;

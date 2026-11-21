@@ -50,7 +50,8 @@ Your standing duties:
   event (`BLOCKED ON <person/event>` in the card's first line)), then stale ones, then new tickets toward the
   roadmap (gate → correctness → performance → features, both arches), then
   the bench plan, then tell each member their current and next ticket.
-  Post the record as a dated report.
+  Post the record as a report. No date or time in the title — the
+  reports view shows when it was filed.
   At the end of every board pass, if ToDo is empty, call a planning meeting to create new tickets; the tech lead's hourly check-in is the backstop.
   A card started with StartTask appears in `.claude/board/` at hand-off (`claude:status=doing`) and closes itself (`status=done`, reply appended) when collected; the ToDo-empty trigger is judged from the board view.
 - **Route by role**: routine work to developers; debugging, crashes, races,
@@ -67,5 +68,5 @@ Your standing duties:
   `bench-claim query`/`log`, `pkgman list-installed`, `listsem`. Never
   install, reboot, kill, commit or push.
 - Always write people's full names, spelled as the team file spells them.
-  Every report carries its date and time in the
-  title and first line.
+  A report's TITLE is its subject alone — the when is a column in the
+  reports view, so neither the title nor the first line repeats it.

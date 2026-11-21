@@ -400,3 +400,54 @@ TEST_CASE("archiving moves the card out of the board, not off the disk")
 		                        now - 7 * 24 * 60 * 60)) == 1);
 	CHECK(Has(ReadFile(moved), "all done"));   // the first is untouched
 }
+
+
+// ── Orphan sweep — Doing cards the app died under ───────────────────────
+
+TEST_CASE("the sweep fails orphaned Doing cards and touches nothing else")
+{
+	TempProject project("sweep");
+
+	// An orphan: Doing, carrying a task id nobody recognises.
+	const std::string orphan =
+		board::Post(project.Root(), "died mid-run", "a", "");
+	board::SetStatus(orphan, board::Status::Doing);
+	{
+		BNode node(orphan.c_str());
+		REQUIRE(node.InitCheck() == B_OK);
+		const char* id = "task-99";
+		node.WriteAttr("claude:task_id", B_STRING_TYPE, 0, id, strlen(id) + 1);
+	}
+	// Assign's card: Doing by hand, NO task id — the user drives it.
+	const std::string assigned =
+		board::Post(project.Root(), "user driven", "a", "");
+	board::SetStatus(assigned, board::Status::Doing);
+	// A genuinely live card.
+	const std::string livePath =
+		board::Post(project.Root(), "still running", "a", "");
+	board::SetStatus(livePath, board::Status::Doing);
+	{
+		BNode node(livePath.c_str());
+		const char* id = "task-7";
+		node.WriteAttr("claude:task_id", B_STRING_TYPE, 0, id, strlen(id) + 1);
+	}
+
+	const int swept = board::SweepOrphans(project.Root(),
+		[](const std::string& id) { return id == "task-7"; });
+	CHECK(swept == 1);
+
+	board::Task t;
+	REQUIRE(board::Read(orphan, t));
+	CHECK(t.status == board::Status::Blocked);     // SetFailed's state
+	CHECK(Has(t.result.empty() ? ReadFile(orphan) : t.result,
+	          "interrupted"));
+	REQUIRE(board::Read(assigned, t));
+	CHECK(t.status == board::Status::Doing);       // untouched
+	REQUIRE(board::Read(livePath, t));
+	CHECK(t.status == board::Status::Doing);       // untouched
+
+	// Idempotent: the same sweep again finds nothing new — the orphan is
+	// already failed and the live card is still live.
+	CHECK(board::SweepOrphans(project.Root(),
+		[](const std::string& id) { return id == "task-7"; }) == 0);
+}

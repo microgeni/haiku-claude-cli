@@ -140,6 +140,21 @@ void ChatWindow::_LoadGuiPrefs()
 			&& projectDir != nullptr && projectDir[0])
 		_SetProjectDir(projectDir);
 
+	// Reading-pane zoom for the docs and reports views, clamped like
+	// the chat's. Applied when a view is created (_ShowDocsTab etc.).
+	{
+		float z = 0.0f;
+		if (prefs.FindFloat("docs_zoom", &z) == B_OK
+				&& z >= 0.6f && z <= 2.5f)
+			fDocsZoom = z;
+		if (prefs.FindFloat("reports_zoom", &z) == B_OK
+				&& z >= 0.6f && z <= 2.5f)
+			fReportsZoom = z;
+		if (prefs.FindFloat("usage_zoom", &z) == B_OK
+				&& z >= 0.6f && z <= 2.5f)
+			fUsageZoom = z;
+	}
+
 	// The saved mode is only STASHED here, never applied: a window opened
 	// with -w (or from Genio) has no project directory yet — the
 	// constructor adopts the launch path only after this function
@@ -162,17 +177,26 @@ void ChatWindow::_LoadGuiPrefs()
 	if (prefs.FindString("model", &model) == B_OK && model && model[0])
 		lastUsed = model;
 
-	const std::string resolved = config::ResolveModel(
-		std::string(), fProjectDefaultModel, _Session()->ConfigModel(), lastUsed);
-	if (!resolved.empty() && resolved != _Session()->Model()) {
-		_Session()->SetModel(resolved);
-		_UpdateTitle();
-		if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
-		if (fModelMenu) {
-			// Menu is on this window's own menu bar — no lock needed.
-			for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
-				BMenuItem* it = fModelMenu->ItemAt(i);
-				if (it) it->SetMarked(it->Label() && _Session()->Model() == it->Label());
+	// Guarded: _Session() answers null whenever the front tab is not a
+	// conversation (the crash-skill's standing trap). _RestoreTabs runs
+	// just above and can leave a VIEW tab in front — restored layouts
+	// have done so — and the model restore is meaningless without a
+	// session anyway: a loaded session overrides it later regardless.
+	if (ChatSession* const session = _Session()) {
+		const std::string resolved = config::ResolveModel(
+			std::string(), fProjectDefaultModel, session->ConfigModel(),
+			lastUsed);
+		if (!resolved.empty() && resolved != session->Model()) {
+			session->SetModel(resolved);
+			_UpdateTitle();
+			if (_Tab() != nullptr) _Tab()->UpdateTokenBarPrice();
+			if (fModelMenu) {
+				// Menu is on this window's own menu bar — no lock needed.
+				for (int32 i = 0; i < fModelMenu->CountItems(); ++i) {
+					BMenuItem* it = fModelMenu->ItemAt(i);
+					if (it) it->SetMarked(it->Label()
+						&& session->Model() == it->Label());
+				}
 			}
 		}
 	}
@@ -271,6 +295,18 @@ BMessage ChatWindow::_BuildPrefsRecord()
 			prefs.AddString("front_tab",
 			                front->Session()->SessionPath().c_str());
 	}
+	// Docs/reports zoom: refreshed from the live tab when one is open,
+	// else the last known value rides along.
+	if (docs_ui::DocsView* docs = _DocsTab())
+		fDocsZoom = docs->ZoomFactor();
+	if (reports_ui::ReportsView* reports = _ReportsTab())
+		fReportsZoom = reports->ZoomFactor();
+	if (usage_ui::UsageView* usage = _UsageTab())
+		fUsageZoom = usage->ZoomFactor();
+	prefs.AddFloat("docs_zoom",    fDocsZoom);
+	prefs.AddFloat("reports_zoom", fReportsZoom);
+	prefs.AddFloat("usage_zoom",   fUsageZoom);
+
 	// Splitter weight (relative width of the sidebar). Visibility is not
 	// recorded: at start the sidebar follows the mode (_LoadGuiPrefs), so
 	// a saved flag would only suggest a say it does not have.

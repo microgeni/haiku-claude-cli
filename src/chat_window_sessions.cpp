@@ -39,6 +39,8 @@
 #include "board_window.h"
 #include "gui_scale.h"
 #include "gui_prefs.h"
+#include "notify.h"
+#include "models.h"
 #include "paths.h"
 #include "project_tree.h"
 #include "role_dialog.h"
@@ -606,6 +608,7 @@ void ChatWindow::_ShowReportsTab()
 		reports_ui::ReportsView* view =
 			new reports_ui::ReportsView(BMessenger(this));
 		view->SetProjectName(paths::Leaf(fProjectDir));
+		view->SetZoomFactor(fReportsZoom);
 		fTabView->AddTab(view->TabLabel().c_str(), view);
 		index = fTabView->CountTabs() - 1;
 	}
@@ -631,6 +634,7 @@ void ChatWindow::_ShowReportsInWindow()
 		fReportsWindow = new reports_ui::ReportsWindow(frame,
 			BMessenger(this));
 		fReportsWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fReportsWindow->SetZoomFactor(fReportsZoom);
 		_FeedReports();
 		fReportsWindow->Show();
 		return;
@@ -666,6 +670,11 @@ void ChatWindow::_ZoomFront(int delta)
 		reports->Zoom(delta);
 		return;
 	}
+	if (usage_ui::UsageView* usage =
+			dynamic_cast<usage_ui::UsageView*>(front)) {
+		usage->Zoom(delta);
+		return;
+	}
 	if (_Tab() != nullptr) _Tab()->Zoom(delta);
 }
 
@@ -674,13 +683,17 @@ void ChatWindow::_ToggleDocs()
 {
 	int32 index = -1;
 	docs_ui::DocsView* const view = _DocsTab(&index);
-	if (view != nullptr && index >= 0) {
-		if (fTabView->FrontContent() == view)
-			fTabView->CloseTabAt(index);
-		else
-			fTabView->SelectTabAt(index);
+	if (view != nullptr && index >= 0 && fTabView->FrontContent() == view) {
+		fTabView->CloseTabAt(index);
 		return;
 	}
+
+	// Everything that OPENS the view goes through _ShowDocsTab(), whether
+	// the tab exists yet or not, so that bringing an existing tab forward
+	// rescans the catalog: a document added since the tab was opened would
+	// otherwise stay invisible until the tab was closed and reopened.
+	// Rescanning is a directory scan of a dozen small files, and SetDocs()
+	// keeps the open document open across it.
 	_ShowDocsTab();
 }
 
@@ -694,6 +707,7 @@ void ChatWindow::_ShowDocsTab()
 		docs_ui::DocsView* view =
 			new docs_ui::DocsView(BMessenger(this));
 		view->SetProjectName(paths::Leaf(fProjectDir));
+		view->SetZoomFactor(fDocsZoom);
 		fTabView->AddTab(view->TabLabel().c_str(), view);
 		index = fTabView->CountTabs() - 1;
 	}
@@ -716,6 +730,7 @@ void ChatWindow::_ShowDocsInWindow()
 		frame.bottom = frame.top  + gui::ScalePx(560);
 		fDocsWindow = new docs_ui::DocsWindow(frame, BMessenger(this));
 		fDocsWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fDocsWindow->SetZoomFactor(fDocsZoom);
 		_FeedDocs();
 		fDocsWindow->Show();
 		return;
@@ -758,6 +773,131 @@ void ChatWindow::_FeedDocs()
 		fDocsWindow->SetProjectName(paths::Leaf(fProjectDir));
 		fDocsWindow->SetDocs(catalog);
 		fDocsWindow->Unlock();
+	}
+}
+
+
+// ── Usage — the account's allowance, and what is left of it ─────────────
+// The docs' shape exactly: no gating, no unread, no feed coupling. The
+// data costs nothing to read (it is the headers of replies we already
+// received), so every path that opens the view also refreshes it.
+
+void ChatWindow::_ToggleUsage()
+{
+	int32 index = -1;
+	usage_ui::UsageView* const view = _UsageTab(&index);
+	if (view != nullptr && index >= 0 && fTabView->FrontContent() == view) {
+		fTabView->CloseTabAt(index);
+		return;
+	}
+
+	// Like the docs view, everything that opens this goes through
+	// _ShowUsageTab() so that bringing an existing tab forward re-reads
+	// the headers: turns taken since the tab was last looked at would
+	// otherwise leave it showing a stale percentage, which is the one
+	// thing a gauge must not do.
+	_ShowUsageTab();
+}
+
+
+void ChatWindow::_ShowUsageTab()
+{
+	if (fTabView == nullptr) return;
+
+	int32 index = -1;
+	if (_UsageTab(&index) == nullptr) {
+		usage_ui::UsageView* view =
+			new usage_ui::UsageView(BMessenger(this));
+		view->SetProjectName(paths::Leaf(fProjectDir));
+		view->SetZoomFactor(fUsageZoom);
+		fTabView->AddTab(view->TabLabel().c_str(), view);
+		index = fTabView->CountTabs() - 1;
+	}
+	fTabView->RefreshTabLabels();
+	_FeedUsage();
+	if (index >= 0) {
+		fTabView->SelectTabAt(index);
+		fTabView->EnsureSelectedIsDisplayed();
+	}
+	_SyncChromeToSession();
+}
+
+
+void ChatWindow::_ShowUsageInWindow()
+{
+	if (fUsageWindow == nullptr) {
+		BRect frame = Frame();
+		frame.OffsetBy(gui::ScalePx(100), gui::ScalePx(100));
+		frame.right  = frame.left + gui::ScalePx(420);
+		frame.bottom = frame.top  + gui::ScalePx(420);
+		fUsageWindow = new usage_ui::UsageWindow(frame, BMessenger(this));
+		fUsageWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fUsageWindow->SetZoomFactor(fUsageZoom);
+		_FeedUsage();
+		fUsageWindow->Show();
+		return;
+	}
+
+	_FeedUsage();
+	if (fUsageWindow->Lock()) {
+		if (fUsageWindow->IsHidden()) fUsageWindow->Show();
+		fUsageWindow->Activate(true);
+		fUsageWindow->Unlock();
+	}
+}
+
+
+usage_ui::UsageView* ChatWindow::_UsageTab(int32* indexOut) const
+{
+	if (indexOut != nullptr) *indexOut = -1;
+	if (fTabView == nullptr) return nullptr;
+	for (int32 i = 0; i < fTabView->CountTabs(); ++i) {
+		if (usage_ui::UsageView* view =
+				dynamic_cast<usage_ui::UsageView*>(fTabView->ContentAt(i))) {
+			if (indexOut != nullptr) *indexOut = i;
+			return view;
+		}
+	}
+	return nullptr;
+}
+
+
+void ChatWindow::_FeedUsage()
+{
+	usage_ui::UsageView* const tab = _UsageTab();
+	if (tab == nullptr && fUsageWindow == nullptr) return;
+
+	// The account's limits come from the header cache, which the views
+	// read for themselves in Refresh(). What they cannot know is which
+	// conversation is in front, so the per-session tally is assembled
+	// here and pushed — that way a tab and a window show the same
+	// session rather than each guessing.
+	usage_ui::SessionSummary summary;
+	if (ChatTabView* const chat = _Tab()) {
+		if (ChatSession* const session = chat->Session()) {
+			const models::PriceEntry price =
+				models::GetPrice(session->Model(), nlohmann::json());
+			summary.valid        = true;
+			summary.model        = session->Model();
+			summary.turns        = session->TurnCount();
+			summary.inputTokens  = session->InputTokens();
+			summary.outputTokens = session->OutputTokens();
+			summary.estCost =
+				(session->InputTokens()  / 1'000'000.0) * price.input
+			  + (session->OutputTokens() / 1'000'000.0) * price.output;
+		}
+	}
+
+	if (tab != nullptr) {
+		tab->SetProjectName(paths::Leaf(fProjectDir));
+		tab->SetSessionSummary(summary);
+		tab->Refresh();
+	}
+	if (fUsageWindow != nullptr && fUsageWindow->Lock()) {
+		fUsageWindow->SetProjectName(paths::Leaf(fProjectDir));
+		fUsageWindow->SetSessionSummary(summary);
+		fUsageWindow->Refresh();
+		fUsageWindow->Unlock();
 	}
 }
 
@@ -2203,6 +2343,56 @@ std::vector<std::string> ChatWindow::_TaskPathsFrom(const BMessage* msg) const
 }
 
 
+// Cmd-Shift-T / View ▸ Tech Lead: the lead's conversation, by key.
+//
+// Resolved through the team file by ROLE, not by name: whoever holds the
+// tech-lead seat answers, and a renamed or replaced lead keeps the
+// shortcut working. Matches the role id "tech-lead" first (the same spine
+// the input-by-default rule keys on), then any role whose TITLE reads
+// "tech lead" — a project with a tailored role file should not lose the
+// key over a spelling.
+void ChatWindow::_ShowTechLead()
+{
+	const std::vector<team::Member> members = team::Load(fProjectDir);
+	const agents::RegistryPtr registry = _Agents();
+	auto titled = [&](const std::string& role) {
+		const agents::Agent* a = registry ? registry->Find(role) : nullptr;
+		std::string s = (a != nullptr && !a->title.empty()) ? a->title : role;
+		for (char& c : s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	};
+	const team::Member* lead = nullptr;
+	for (const team::Member& m : members)
+		if (m.role == "tech-lead") { lead = &m; break; }
+	if (lead == nullptr) {
+		for (const team::Member& m : members) {
+			const std::string t = titled(m.role);
+			if (t == "tech lead" || t == "tech-lead") { lead = &m; break; }
+		}
+	}
+	if (lead == nullptr) {
+		BAlert* a = new BAlert("Tech Lead",
+			"This team has no tech lead. Add one in the sidebar — a "
+			"person in the tech-lead role — and Cmd-Shift-T will reach "
+			"them.",
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		a->Go();
+		return;
+	}
+	const std::string path = team::SessionPath(*lead);
+	if (path.empty()) {
+		BAlert* a = new BAlert("Tech Lead",
+			(lead->name + " has no conversation yet — open them once "
+			 "from the sidebar and the shortcut will find them.").c_str(),
+			"OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
+		a->Go();
+		return;
+	}
+	_OpenSessionInTab(path, /*bringToFront=*/true);
+}
+
+
 // Pause the named cards. A running one has its turn cancelled — the
 // thread notices at the next stream chunk and _TaskFinished routes the
 // card back to To do; one that is merely sitting in Doing (Assign's,
@@ -2366,6 +2556,19 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 	// when it was.
 	if (auto it = fScheduledCards.find(path); it != fScheduledCards.end()) {
 		schedule::NoteOutcome(it->second, ok ? "ok" : "failed");
+		// A failed JOB gets a desktop notification, unconditionally: the
+		// whole point of a schedule is that nobody is watching, which is
+		// exactly when a silent failure costs days. Success stays silent
+		// — a nightly job that pings on every good night trains the user
+		// to ignore it.
+		if (!ok) {
+			schedule::Job job;
+			const std::string title = schedule::Read(it->second, job)
+				? job.title : std::string("a scheduled job");
+			notify::Send("Scheduled job failed",
+				"\"" + title + "\" failed its run. The reply is on the "
+				"board; the schedule view shows the job.");
+		}
 		fScheduledCards.erase(it);
 		_FeedSchedule();
 	}

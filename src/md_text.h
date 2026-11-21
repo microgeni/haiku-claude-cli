@@ -22,6 +22,14 @@ bool IsTableRow(const std::string& line);
 // contains only '|', '-', ':', and whitespace, with at least one '-'.
 bool IsSeparatorRow(const std::string& line);
 
+// Column alignment, as a separator row's colons spell it: ":--" left,
+// "--:" right, ":-:" centre, bare dashes left. One entry per cell of
+// `line`. The CLI has honoured these from the start; the GUI renderer
+// consumes them too now, so the same markdown aligns the same way in
+// both front ends.
+enum class CellAlign { Left, Right, Center };
+std::vector<CellAlign> SeparatorAligns(const std::string& line);
+
 // Split a pipe-delimited table row into trimmed cell strings, stripping
 // the outer '|' characters first.
 std::vector<std::string> SplitCells(const std::string& line);

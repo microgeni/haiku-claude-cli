@@ -102,10 +102,16 @@ constexpr uint32_t MSG_SHOW_REPORTS_WIN = 'RPWN'; // View: reports in their own 
 // The Docs view — the project's documentation, read in place. NOT a team
 // view: a README exists whenever the project does, so these work in
 // Simple mode too.
+constexpr uint32_t MSG_SHOW_TECH_LEAD  = 'TLSH'; // View: open the tech lead's chat
 constexpr uint32_t MSG_SHOW_DOCS       = 'DCSH'; // View: toggle the docs tab
 constexpr uint32_t MSG_SHOW_DOCS_WIN   = 'DCWN'; // Windows: docs in their own window
 constexpr uint32_t MSG_DOCS_SELECT     = 'DCSL'; // a docs row was selected
 constexpr uint32_t MSG_DOCS_OPEN       = 'DCOP'; // docs row double-clicked: edit
+// The Usage view — the account's consumption against Anthropic's rate
+// limits. NOT a team view, for the same reason as Docs: an account has an
+// allowance whether or not a team is in play, so these work in Simple mode.
+constexpr uint32_t MSG_SHOW_USAGE      = 'USSH'; // View: toggle the usage tab
+constexpr uint32_t MSG_SHOW_USAGE_WIN  = 'USWN'; // Windows: usage in its own window
 // The project timer, once a minute. Roles whose frontmatter carries a
 // `schedule:` are woken from it; everyone else ignores it.
 constexpr uint32_t MSG_SCHEDULE_TICK   = 'SCTK';
@@ -131,7 +137,7 @@ constexpr uint32_t MSG_SCHEDULE_TOGGLE   = 'SJTG'; // enable / disable
 constexpr uint32_t MSG_SCHEDULE_DELETE   = 'SJDL';
 constexpr uint32_t MSG_SCHEDULE_EDIT     = 'SJED'; // open the editor dialog
 constexpr uint32_t MSG_SCHEDULE_NEW      = 'SJNW'; // create a job from the view
-constexpr uint32_t MSG_REPORTS_SELECT  = 'RPSL'; // a report row was selected
+constexpr uint32_t MSG_REPORTS_READ_ALL = 'RPRA'; // reports: mark every one read
 // A report was filed or removed on disk, so the view must re-read the
 // directory. Posted by the Report tool's handler and by the node monitor.
 constexpr uint32_t MSG_REPORTS_CHANGED = 'RPCH';
@@ -139,6 +145,7 @@ constexpr uint32_t MSG_REPORTS_CHANGED = 'RPCH';
 // not change the board, and a full refresh would rebuild the very feed
 // the user is clicking in. Recounts unread for the tree and tabs only.
 constexpr uint32_t MSG_UNREAD_CHANGED  = 'UNRD';
+constexpr uint32_t MSG_BUSY_SESSIONS  = 'BSYS'; // strip beat: "path" per busy session
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history

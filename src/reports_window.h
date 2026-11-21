@@ -4,12 +4,15 @@
 #include <string>
 #include <vector>
 
-#include <ListView.h>
+#include <ColumnListView.h>
 #include <Messenger.h>
 #include <TextView.h>
 #include <Window.h>
 
+#include "gui_widgets.h"   // TextFindBar
 #include "reports.h"
+
+class BButton;
 
 // The Reports view: what the team has written down, newest first.
 //
@@ -23,30 +26,33 @@
 // its own, for the reason the feed reads the board: the files are already
 // on disk with their attributes, and a second copy could only disagree
 // with the first.
+//
+// The list is a COLUMN list (BColumnListView): unread mark, title,
+// author, date — each its own column, so clicking a header sorts by it
+// (the date column sorts by the real time_t, not its spelling), and a
+// later filter row has columns to filter on. The old single-column list
+// drew all of this into one string, which could be read but not asked
+// anything.
 namespace reports_ui {
 
-// One row: an unread dot, the title, and who wrote it and when.
-//
-// No face, unlike a feed row. A report is a document rather than a
-// message between two people, and the author is a line of provenance on
-// it rather than the point of it. (If reports later come from many roles
-// at once, the avatar is the obvious next thing to add here.)
-class ReportItem : public BListItem {
+// One row of the list, carrying its report. Fields: dot, title, author,
+// date. The class exists so a selection can hand back the whole report
+// rather than re-deriving it from field text.
+class ReportRow : public BRow {
 public:
-	explicit ReportItem(const reports::Report& report);
-
-	void DrawItem(BView* owner, BRect frame, bool complete) override;
-	void Update(BView* owner, const BFont* font) override;
+	explicit ReportRow(const reports::Report& report);
 
 	const reports::Report& Report() const { return fReport; }
 
-	// Mark read in the item itself. The caller writes the attribute; this
-	// is the redraw half, so a click does not need a full rebuild.
-	void MarkRead() { fReport.read = true; }
+	// Mark read in the row itself: clears the dot. The caller writes the
+	// attribute; this is the redraw half.
+	void MarkRead();
 
 private:
 	reports::Report fReport;
 };
+
+class ReportList;   // BColumnListView subclass, in the .cpp
 
 // The content and behaviour, hosted either by ReportsWindow or, by
 // default, as a tab in ChatWindow — the same split as the board and the
@@ -55,66 +61,68 @@ class ReportsView : public BView {
 public:
 	explicit ReportsView(const BMessenger& target);
 
-	// The list's target needs a BMessenger to this view, which is only
+	// The buttons' target needs a BMessenger to this view, which is only
 	// valid once the view belongs to a looper.
 	void AttachedToWindow() override;
 
-	// Replace the contents. The caller has already read the directory.
+	// Replace the list from .claude/reports. Selection survives by path;
+	// otherwise the newest report is shown (but not marked read — the
+	// user has not clicked it).
 	void SetReports(const std::vector<reports::Report>& list);
+
 	void SetProjectName(const std::string& name);
 
-	// "Reports: project  (2)", carrying the unread count the way the feed
-	// does. Used as the window title, or as the tab's label.
 	const std::string& Title() const { return fTitle; }
-	// The label for a TAB, which is narrow and already sits inside the
-	// project's own window: "Reports (2)", never "Reports: project (2)".
-	// Separate from Title() because that is also the standalone window's
-	// title, where naming the project does earn its space.
 	const std::string& TabLabel() const { return fTabLabel; }
 
 	void MessageReceived(BMessage* msg) override;
+
+	// Called by the list on every selection change (the column list's
+	// own virtual, not a message — no messenger guesswork).
+	void SelectionChanged();
 
 	// Cmd +/− while this view is in front, the chat's steps exactly
 	// (5% per step, 60%–250%, 0 = reset). Scales the RENDERED report;
 	// the list deliberately stays at its size — it is navigation, and a
 	// messenger does not zoom its contact list.
 	void Zoom(int delta);
+	// The factor itself, for persisting across launches; SetZoomFactor
+	// clamps and re-renders, so a restored value behaves like a zoomed one.
+	float ZoomFactor() const { return fZoom; }
+	void  SetZoomFactor(float factor);
 
 private:
-	void _ShowDetail(ReportItem* item);
-	// The selected row, or null — re-rendering (zoom) needs it without
-	// re-deriving selection logic at every call site.
-	ReportItem* _Selected() const;
+	void _ShowDetail(ReportRow* row);
+	// The selected row, or null.
+	ReportRow* _Selected() const;
+	// Every unread report marked read in one pass; the window told once.
+	void _MarkAllRead();
 	void _UpdateTitle();
 
 	BMessenger  fTarget;
-	BListView*  fList   = nullptr;
+	ReportList* fList   = nullptr;
 	BTextView*  fDetail = nullptr;
+	TextFindBar* fFindBar = nullptr;
+	BButton*    fReadAllBtn = nullptr;
 	std::string fProjectName;
+	std::string fSelectedPath;
+	float       fZoom = 1.0f;
 	std::string fTitle;
 	std::string fTabLabel;
 	int         fUnread = 0;
-	// Kept so a rebuild can restore the selection: the view is refreshed
-	// whenever the directory changes, and losing the open report each
-	// time an unrelated one is filed would make it unreadable.
-	std::string fSelectedPath;
-	float       fZoom = 1.0f;
 };
 
-// A window with nothing in it but a ReportsView, for keeping the reports
-// open beside a conversation rather than instead of one.
+// A window with nothing in it but a ReportsView, for reading beside a
+// conversation. Hides on close; ChatWindow::QuitRequested quits it.
 class ReportsWindow : public BWindow {
 public:
 	ReportsWindow(BRect frame, const BMessenger& target);
 
 	void SetReports(const std::vector<reports::Report>& list);
 	void SetProjectName(const std::string& name);
+	void SetZoomFactor(float factor);
 
 	void MessageReceived(BMessage* msg) override;
-
-	// Hide rather than quit, like the board and the feed, so the window
-	// toggles back with its state intact. ChatWindow::QuitRequested must
-	// Quit() it.
 	bool QuitRequested() override;
 
 private:

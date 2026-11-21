@@ -12,6 +12,7 @@
 #include "chat_window.h"
 
 #include "board_window.h"
+#include "subagent.h"
 
 // GTab is only used as a parameter type in the OnTab* overrides, for which
 // the forward declaration in GTabView.h suffices. Including GTab.h here would
@@ -38,6 +39,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <set>
 #include <string>
 
 #include <Alert.h>
@@ -276,7 +278,7 @@ public:
 	// view, rather than set once when the tab is made: set-once lost the
 	// mark whenever the strip rebuilt a tab, which reordering does.
 	enum ViewKind { kNotAView, kBoardView, kActivityView, kReportsView,
-	                kScheduleView, kDocsView };
+	                kScheduleView, kDocsView, kUsageView };
 	void SetViewGlyph(ViewKind kind);
 
 	BSize MaxSize() override;
@@ -439,6 +441,7 @@ ClaudeTab::_DrawViewGlyph(BView* owner, BRect rect, ViewKind kind)
 		case kReportsView:  glyph::DrawReports(owner, rect);  break;
 		case kScheduleView: glyph::DrawSchedule(owner, rect); break;
 		case kDocsView:     glyph::DrawDocs(owner, rect);     break;
+		case kUsageView:    glyph::DrawUsage(owner, rect);    break;
 		case kNotAView:                                       break;
 	}
 }
@@ -1032,6 +1035,10 @@ ClaudeTabView::RefreshTabLabels(){
 						dynamic_cast<docs_ui::DocsView*>(content)) {
 					kind  = ClaudeTab::kDocsView;
 					label = d->TabLabel();
+				} else if (usage_ui::UsageView* u =
+						dynamic_cast<usage_ui::UsageView*>(content)) {
+					kind  = ClaudeTab::kUsageView;
+					label = u->TabLabel();
 				}
 				ct->SetViewGlyph(kind);
 				if (!label.empty()
@@ -1093,14 +1100,27 @@ void
 ClaudeTabView::UpdateBusyTabs()
 {
 	bool anyBusy = false;
+	// The tree's breathing dots ride this same beat: every pass tells
+	// the window which conversations are busy, and the window hands the
+	// set to the sidebar. One heartbeat, two surfaces, no second timer.
+	BMessage busyNote(gui::MSG_BUSY_SESSIONS);
 	for (const auto& [tab, view] : fTabViews) {
 		ClaudeTab* const ct = dynamic_cast<ClaudeTab*>(tab);
 		if (ct == nullptr) continue;
 		const bool busy = view != nullptr && view->Session() != nullptr
 		                  && view->Session()->IsBusy();
 		ct->SetBusy(busy);
+		// The breathing is a repaint per beat of the TAB ITSELF: a tab
+		// is a view of its own, and invalidating the container repaints
+		// only the container — children are clipped out of a parent's
+		// invalid region, which left the dot visibly frozen mid-breath.
+		if (busy) ct->Invalidate();
 		anyBusy = anyBusy || busy;
+		if (busy && !view->Session()->SessionPath().empty())
+			busyNote.AddString("path",
+			                   view->Session()->SessionPath().c_str());
 	}
+	if (Window() != nullptr) Window()->PostMessage(&busyNote);
 
 	if (anyBusy && fPulseRunner == nullptr && Window() != nullptr) {
 		BMessage tick(kMsgTabPulse);
@@ -1167,9 +1187,10 @@ ClaudeTabView::MessageReceived(BMessage* msg)
 {
 	if (msg->what == kMsgTabPulse) {
 		++sTabPulsePhase;
-		// Repaint the strip, not the tabs' layout: the dot breathes
-		// inside a fixed slot, so nothing moves.
-		if (Container() != nullptr) Container()->Invalidate();
+		// UpdateBusyTabs invalidates each busy TAB — the drawing views
+		// themselves. (A container-level Invalidate repainted only the
+		// container: children are clipped out of a parent's invalid
+		// region, so the dot sat frozen mid-breath.)
 		UpdateBusyTabs();
 		return;
 	}
@@ -1336,6 +1357,26 @@ ChatWindow::ChatWindow(const config::Auth& auth, const std::string& model,
 		// project folder instead of being pinned to the original one.
 		if (ChatSession* session = _Session())
 			session->SetWorkingDir(std::string());
+	}
+
+	// Reconcile work orphaned by the PREVIOUS run, before any view can
+	// show it: a task id never survives a restart, so a Doing card still
+	// carrying one is work the app died under — closed as failed rather
+	// than left claiming Doing forever. Jobs whose last run never wrote
+	// an outcome get theirs for the same reason: "(running)" in the
+	// schedule view must mean running NOW, not "quit mid-run last
+	// Tuesday". Live ids (another window of this process) are skipped.
+	if (!fProjectDir.empty()) {
+		auto live = [](const std::string& id) {
+			const subagent::Status s = subagent::Get(id);
+			return s.known && s.state == subagent::State::Running;
+		};
+		board::SweepOrphans(fProjectDir, live);
+		for (const schedule::Job& job : schedule::List(fProjectDir)) {
+			if (job.lastRun == 0 || !job.lastStatus.empty()) continue;
+			if (!job.lastTaskId.empty() && live(job.lastTaskId)) continue;
+			schedule::NoteOutcome(job.path, "failed");
+		}
 	}
 
 	// The mode, last: everything it rewrites exists (menus, split,
@@ -1553,12 +1594,23 @@ void ChatWindow::_BuildMenuBar()
 	teamView(viewMenu, new BMenuItem("Scheduled Jobs",
 		new BMessage(gui::MSG_SHOW_SCHEDULE), 'J', B_SHIFT_KEY));
 
+	// The tech lead's conversation, by key. The lead is the team's
+	// doorway — the one member the user talks to — so reaching them is
+	// a navigation act, not a hunt through the sidebar. Team-only, like
+	// the four views above: Simple mode has nobody to open.
+	teamView(viewMenu, new BMenuItem("Tech Lead",
+		new BMessage(gui::MSG_SHOW_TECH_LEAD), 'T', B_SHIFT_KEY));
+
 	// Docs, after the team views and deliberately NOT one of them: the
 	// project's documentation (README, ROADMAP, docs/) exists whenever
 	// the project does, so this row survives Simple mode where the four
 	// above do not.
 	viewMenu->AddItem(new BMenuItem("Docs",
 		new BMessage(gui::MSG_SHOW_DOCS), 'D', B_SHIFT_KEY));
+	// Usage, and not a team view either: the account's allowance is spent
+	// by one person working alone exactly as it is by a team.
+	viewMenu->AddItem(new BMenuItem("Usage",
+		new BMessage(gui::MSG_SHOW_USAGE), 'U', B_SHIFT_KEY));
 
 	fSidebarItem = new BMenuItem("Project Sidebar",
 		new BMessage(gui::MSG_TOGGLE_SESSIONS), 'B');
@@ -1674,6 +1726,8 @@ void ChatWindow::_BuildMenuBar()
 		new BMessage(gui::MSG_SHOW_SCHEDULE_WIN)));
 	windowsMenu->AddItem(new BMenuItem("Docs",
 		new BMessage(gui::MSG_SHOW_DOCS_WIN)));
+	windowsMenu->AddItem(new BMenuItem("Usage",
+		new BMessage(gui::MSG_SHOW_USAGE_WIN)));
 	fMenuBar->AddItem(windowsMenu);
 
 	// ── Help ────────────────────────────────────────────────────────────────
@@ -2225,9 +2279,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		break;
 	}
 
-	case gui::MSG_FIND:
+	case gui::MSG_FIND: {
+		// Like zoom: the front view gets the keystroke. The docs and
+		// reports readers own a find bar of their own.
+		BView* const front = fTabView != nullptr ? fTabView->FrontContent()
+		                                         : nullptr;
+		if (docs_ui::DocsView* docs =
+				dynamic_cast<docs_ui::DocsView*>(front)) {
+			docs->MessageReceived(msg);
+			break;
+		}
+		if (reports_ui::ReportsView* reports =
+				dynamic_cast<reports_ui::ReportsView*>(front)) {
+			reports->MessageReceived(msg);
+			break;
+		}
 		if (_Tab() != nullptr) _Tab()->ToggleFindBar();
 		break;
+	}
 
 	// Zoom goes to whatever is actually IN FRONT. _Tab() answers null for
 	// every non-conversation tab, so Cmd-+ over an open report or
@@ -2243,6 +2312,19 @@ void ChatWindow::MessageReceived(BMessage* msg)
 	case gui::MSG_ZOOM_RESET:
 		_ZoomFront(0);
 		break;
+
+	case gui::MSG_BUSY_SESSIONS: {
+		// One beat of the tab strip's pulse: which conversations have a
+		// turn in flight. Forwarded to the sidebar, whose rows breathe
+		// in step with the tabs.
+		if (fTree == nullptr) break;
+		std::set<std::string> busy;
+		const char* p = nullptr;
+		for (int32 i = 0; msg->FindString("path", i, &p) == B_OK; ++i)
+			if (p != nullptr && p[0] != '\0') busy.insert(p);
+		fTree->SetBusySessions(busy);
+		break;
+	}
 
 	case gui::MSG_TOGGLE_SESSIONS:
 		_ToggleSessionList();
@@ -2460,12 +2542,24 @@ void ChatWindow::MessageReceived(BMessage* msg)
 		_ClearOldActivity();
 		break;
 
+	case gui::MSG_SHOW_TECH_LEAD:
+		_ShowTechLead();
+		break;
+
 	case gui::MSG_SHOW_DOCS:
 		_ToggleDocs();
 		break;
 
 	case gui::MSG_SHOW_DOCS_WIN:
 		_ShowDocsInWindow();
+		break;
+
+	case gui::MSG_SHOW_USAGE:
+		_ToggleUsage();
+		break;
+
+	case gui::MSG_SHOW_USAGE_WIN:
+		_ShowUsageInWindow();
 		break;
 
 	case gui::MSG_SHOW_REPORTS:
@@ -3001,6 +3095,13 @@ bool ChatWindow::QuitRequested()
 	if (fDocsWindow && fDocsWindow->Lock())
 		fDocsWindow->Quit();
 	fDocsWindow = nullptr;
+
+	// And the usage window. Its QuitRequested returns false so that
+	// closing hides it, which means that left alive it would veto the
+	// shutdown we just asked for and the application would never exit.
+	if (fUsageWindow && fUsageWindow->Lock())
+		fUsageWindow->Quit();
+	fUsageWindow = nullptr;
 
 	// Stop the timer before the tabs go: a tick delivered during teardown
 	// would walk sessions that are being destroyed.

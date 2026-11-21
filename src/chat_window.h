@@ -41,6 +41,7 @@
 #include "reports_window.h"
 #include "schedule.h"
 #include "schedule_window.h"
+#include "usage_view.h"
 #include "dir_watch.h"
 #include "bench.h"
 #include "chat_session.h"
@@ -460,6 +461,10 @@ private:
 	// Cmd +/−/0 for whatever the front tab holds: a conversation zooms
 	// itself; the docs and reports views zoom their reading panes.
 	void _ZoomFront(int delta);
+	// Cmd-Shift-T: open (or bring forward) the tech lead's conversation
+	// — the team member the user actually talks to. Alerts when the
+	// team has no tech-lead seat.
+	void _ShowTechLead();
 	void _ToggleDocs();
 	void _ShowDocsTab();
 	void _ShowDocsInWindow();
@@ -467,6 +472,17 @@ private:
 	// Re-scan the project's markdown and push it at whichever docs
 	// surfaces are open.
 	void _FeedDocs();
+
+	// The Usage view: the account's consumption against Anthropic's rate
+	// limits. NOT team-gated either — an account has an allowance whether
+	// or not a team is in play — so _SetTeamMode leaves all of this alone.
+	void _ToggleUsage();
+	void _ShowUsageTab();
+	void _ShowUsageInWindow();
+	usage_ui::UsageView* _UsageTab(int32* indexOut = nullptr) const;
+	// Re-read the rate-limit headers and push them, plus the live
+	// session's own tally, at whichever usage surfaces are open.
+	void _FeedUsage();
 
 	// The project timer. Fires once a minute; wakes any role whose
 	// frontmatter declares a `schedule:` and whose interval has elapsed.
@@ -539,6 +555,14 @@ private:
 	activity_ui::ActivityWindow* fActivityWindow = nullptr;  // View ▸ Activity
 	reports_ui::ReportsWindow* fReportsWindow = nullptr;  // View ▸ Reports
 	docs_ui::DocsWindow* fDocsWindow = nullptr;  // Windows ▸ Docs; not team-gated
+	usage_ui::UsageWindow* fUsageWindow = nullptr;  // Windows ▸ Usage; not team-gated
+	// The docs/reports reading-pane zoom, persisted per window. Seeded
+	// into a view when it is created and refreshed from the live tab at
+	// save time; a factor changed in a closed view keeps its last saved
+	// value rather than being tracked through every close.
+	float fDocsZoom    = 1.0f;
+	float fReportsZoom = 1.0f;
+	float fUsageZoom   = 1.0f;
 	schedule_ui::ScheduleWindow* fScheduleWindow = nullptr;  // View ▸ Scheduled Jobs
 	// Board cards started by a scheduled job, card path → job path, so
 	// _TaskFinished can record the run's outcome against the job it came
