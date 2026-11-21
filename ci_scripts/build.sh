@@ -23,6 +23,25 @@ install_if_missing openssl3_devel      openssl
 install_if_missing nlohmann_json       nlohmann_json
 install_if_missing yaml_cpp0.8_devel   yaml-cpp
 
+# Tools the test step shells out to. Not pkg-config libraries, so they are
+# probed by command name. jq is a hard dependency of
+# tests/session_state_test.sh, which asserts on history.json structure:
+# without it that file died at "jq: command not found" (exit 127) and took
+# the whole suite with it under set -e. This went unnoticed because the
+# Test step never ran in CI until the lint gate was fixed, and because a
+# developer box tends to have jq already.
+install_cmd_if_missing() {
+    local pkg="$1"
+    local cmd="$2"
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "  $cmd missing, installing $pkg..."
+        pkgman install -y "$pkg"
+    else
+        echo "  $cmd already present."
+    fi
+}
+install_cmd_if_missing jq jq
+
 echo "=== make clean ==="
 make clean || true
 

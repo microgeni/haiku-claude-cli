@@ -16,6 +16,16 @@ PASS=0
 FAIL=0
 SKIP=0
 
+# Every structural assertion below reads history.json with jq. Without it
+# the first use died mid-suite with "jq: command not found" — exit 127,
+# which under `set -e` aborts this file and fails the run with a message
+# that names no test. Skip loudly instead; CI installs jq in build.sh so
+# the assertions do run there.
+if ! command -v jq >/dev/null 2>&1; then
+	echo "SKIP: jq not installed — session state assertions need it"
+	exit 0
+fi
+
 step()  { echo; echo "--- $* ---"; }
 pass()  { echo "PASS"; PASS=$((PASS+1)); }
 fail()  { echo "FAIL: $*" >&2; FAIL=$((FAIL+1)); }
