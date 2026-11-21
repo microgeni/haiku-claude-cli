@@ -42,11 +42,14 @@ const Context kDefaultContext {};
 }  // namespace
 
 ScopedContext::ScopedContext(Context ctx)
-{
+	:
 	// The context outlives the guard by living in the guard: callers build
-	// one inline at the top of a turn and let it own the strings.
-	fOwned  = std::move(ctx);
-	fPrev   = tl_context;
+	// one inline at the top of a turn and let it own the strings. fPrev is
+	// initialised from the thread-local before the body repoints it, so
+	// the previous context is still the one captured here.
+	fOwned(std::move(ctx)),
+	fPrev(tl_context)
+{
 	tl_context = &fOwned;
 }
 
@@ -664,6 +667,12 @@ std::string SpillToFile(const std::string& tool, const std::string& output) {
 // under the inline limit pass through untouched. Larger ones are spilled
 // to disk and replaced by a head+tail preview annotated with the full
 // byte count and the path to the complete output.
+//
+// `output` is taken BY VALUE deliberately: every caller hands over a
+// std::move'd buffer, so it is move-constructed rather than copied, and
+// the small-output path returns it by move. A const reference would turn
+// each call into a copy of what can be megabytes of tool output.
+// cppcheck-suppress passedByValue
 std::string CapOutput(const std::string& tool, std::string output) {
 	if (output.size() <= kMaxInlineBytes) return output;
 
@@ -2755,14 +2764,14 @@ std::string Preview(const std::string& name, const json& input) {
 		// user can judge the delegation before a colleague spends tokens
 		// (Ask) or before the board grows (Assign).
 		std::string req = input.value("request", std::string{});
-		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
+		if (req.size() > 400) { req.resize(397); req += "\xE2\x80\xA6"; }
 		return name + " " + input.value("person", std::string{}) + ":\n" + req;
 	}
 	if (name == "Report") {
 		// The whole body, capped: a report is the one tool call whose
 		// content the user may want to read before it is filed.
 		std::string body = input.value("markdown", std::string{});
-		if (body.size() > 600) body = body.substr(0, 597) + "\xE2\x80\xA6";
+		if (body.size() > 600) { body.resize(597); body += "\xE2\x80\xA6"; }
 		const std::string title = input.value("title", std::string{});
 		return "Report" + (title.empty() ? std::string() : " \xE2\x80\x94 " + title)
 		     + ":\n" + body;
@@ -2771,7 +2780,7 @@ std::string Preview(const std::string& name, const json& input) {
 		// The whole procedure, capped. A skill is followed by whoever
 		// comes next, so this is worth reading before it is committed.
 		std::string body = input.value("body", std::string{});
-		if (body.size() > 900) body = body.substr(0, 897) + "\xE2\x80\xA6";
+		if (body.size() > 900) { body.resize(897); body += "\xE2\x80\xA6"; }
 		return "WriteSkill " + input.value("name", std::string{})
 		     + (input.value("shared", false) ? " (shared)" : " (your role)")
 		     + "\n" + input.value("description", std::string{}) + "\n\n" + body;
@@ -2798,7 +2807,7 @@ std::string Preview(const std::string& name, const json& input) {
 		if (!newTitle.empty()) out += "\nRename to: " + newTitle;
 		std::string prompt = input.value("prompt", std::string{});
 		if (!prompt.empty()) {
-			if (prompt.size() > 600) prompt = prompt.substr(0, 597) + "\xE2\x80\xA6";
+			if (prompt.size() > 600) { prompt.resize(597); prompt += "\xE2\x80\xA6"; }
 			out += "\n\n" + prompt;
 		}
 		return out;
@@ -2808,7 +2817,7 @@ std::string Preview(const std::string& name, const json& input) {
 		// front-end that shows a preview in its tool log wants the same
 		// detail Ask/Assign give: who is being asked, and what for.
 		std::string req = input.value("prompt", std::string{});
-		if (req.size() > 400) req = req.substr(0, 397) + "\xE2\x80\xA6";
+		if (req.size() > 400) { req.resize(397); req += "\xE2\x80\xA6"; }
 		const std::string who = input.value("subagent_type", std::string{});
 		return "StartTask (background)"
 		     + (who.empty() ? std::string() : " \xE2\x86\x92 " + who)

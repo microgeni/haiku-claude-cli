@@ -124,7 +124,7 @@ std::string git_branch(const std::string& dir)
 		if (::stat(candidate.c_str(), &st) == 0) { gitPath = candidate; break; }
 		const auto slash = probe.rfind('/');
 		if (slash == std::string::npos || slash == 0) break;
-		probe = probe.substr(0, slash);
+		probe.resize(slash);
 	}
 	if (gitPath.empty()) return {};
 

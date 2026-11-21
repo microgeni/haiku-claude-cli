@@ -121,13 +121,13 @@ std::string ReadAvatarAttr(BNode& node)
 
 struct Features {
 	rgb_color skin, hair, bg;
-	int       hairStyle;   // 0 short, 1 long, 2 bun, 3 bald, 4 curly, 5 fringe,
-	                       // 6 mohawk, 7 ponytail, 8 afro
-	int       extra;       // 0 none, 1 glasses, 2 beard, 3 shades,
-	                       // 4 headphones, 5 beanie, 6 cap, 7 moustache
-	int       eyes;        // 0 dots, 1 wide, 2 happy arcs, 3 wink
-	int       mouth;       // 0 smile, 1 grin, 2 surprised, 3 smirk
-	bool      freckles;
+	int       hairStyle = 0;   // 0 short, 1 long, 2 bun, 3 bald, 4 curly, 5 fringe,
+	                           // 6 mohawk, 7 ponytail, 8 afro
+	int       extra     = 0;   // 0 none, 1 glasses, 2 beard, 3 shades,
+	                           // 4 headphones, 5 beanie, 6 cap, 7 moustache
+	int       eyes      = 0;   // 0 dots, 1 wide, 2 happy arcs, 3 wink
+	int       mouth     = 0;   // 0 smile, 1 grin, 2 surprised, 3 smirk
+	bool      freckles  = false;
 };
 
 Features FeaturesFor(int index)

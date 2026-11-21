@@ -1207,7 +1207,7 @@ ChatSession::InstallTeamHooks()
 		tools::ToolResult error;
 	};
 	auto claimColleague = [=](const std::string& who) -> Claimed {
-		auto fail = [](tools::ToolResult r) { Claimed c; c.error = r; return c; };
+		auto fail = [](tools::ToolResult r) { Claimed c; c.error = std::move(r); return c; };
 		ChatSession* asker = tl_current;
 		if (asker == nullptr)
 			return fail({"error: Ask needs a conversation to ask from", true});

@@ -2604,7 +2604,7 @@ void ChatWindow::_TaskFinished(const BMessage* msg)
 			std::string note = (task.assignee.empty() ? "Someone" : task.assignee)
 				+ (ok ? " finished \"" : " could not do \"") + task.title + "\": "
 				+ (result ? result : "");
-			if (note.size() > 1200) note = note.substr(0, 1197) + "\xE2\x80\xA6";
+			if (note.size() > 1200) { note.resize(1197); note += "\xE2\x80\xA6"; }
 			poster->AddNote(note);
 		}
 	}

@@ -344,10 +344,13 @@ std::string SubAgentSystem(const agents::Agent* agent,
 }
 
 ScopedSpawnParams::ScopedSpawnParams(SpawnParams params)
+	:
+	// fPrev is initialised from the thread-local before the body repoints
+	// it, so the previous params are still the ones captured here.
+	fOwned(std::move(params)),
+	fPrev(tl_params)
 {
-	fOwned     = std::move(params);
-	fPrev      = tl_params;
-	tl_params  = &fOwned;
+	tl_params = &fOwned;
 }
 
 ScopedSpawnParams::~ScopedSpawnParams()

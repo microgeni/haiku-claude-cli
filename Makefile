@@ -1107,6 +1107,7 @@ lint:
 	        --suppress=useStlAlgorithm \
 	        --suppress=unmatchedSuppression \
 	        --suppress=normalCheckLevelMaxBranches \
+	        --inline-suppr \
 	        --quiet \
 	        -i $(SRCDIR)/gtab \
 	        $(SRCDIR)/ && echo "cppcheck passed."; \

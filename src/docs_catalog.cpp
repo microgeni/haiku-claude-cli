@@ -20,7 +20,7 @@ std::string UpperStem(const std::string& leaf)
 	const size_t slash = stem.rfind('/');
 	if (slash != std::string::npos) stem = stem.substr(slash + 1);
 	const size_t dot = stem.rfind('.');
-	if (dot != std::string::npos) stem = stem.substr(0, dot);
+	if (dot != std::string::npos) stem.resize(dot);
 	for (char& c : stem)
 		c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
 	return stem;

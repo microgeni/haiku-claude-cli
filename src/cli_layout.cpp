@@ -207,7 +207,7 @@ std::string ShortModel(const std::string& model)
 		const std::string tail = out.substr(out.size() - 9);
 		if (tail[0] == '-'
 		    && tail.find_first_not_of("0123456789", 1) == std::string::npos)
-			out = out.substr(0, out.size() - 9);
+			out.resize(out.size() - 9);
 	}
 	return out;
 }
