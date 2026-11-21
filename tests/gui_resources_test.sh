@@ -65,12 +65,24 @@ done
 echo "ok: APP_SIG, APP_FLAGS, APP_VERSION and ICON are resources"
 
 # ── 3. The version matches VERSION ─────────────────────────
-
-REPORTED=$(version "$GUI_BIN" 2>/dev/null | head -1)
-case "$REPORTED" in
-	*"$VERSION"*) echo "ok: resource version matches VERSION ($VERSION)" ;;
-	*) fail "resource version is '$REPORTED', expected to contain '$VERSION'" ;;
-esac
+#
+# version(1) is probed before use: the Haiku-only guard above only checks
+# listres, so on a machine without it this assertion failed rather than
+# skipped. Step 2 has already proved APPV is present as a real resource.
+#
+# Its stderr is folded into the captured output rather than discarded.
+# With 2>/dev/null a tool that could not run at all produced exactly the
+# same empty string as a tool that ran and found no version, and the
+# failure read "resource version is ''" — which says nothing about why.
+if ! command -v version >/dev/null 2>&1; then
+	echo "SKIP: version(1) not available — APPV resource presence checked above"
+else
+	REPORTED=$(version "$GUI_BIN" 2>&1 | head -1)
+	case "$REPORTED" in
+		*"$VERSION"*) echo "ok: resource version matches VERSION ($VERSION)" ;;
+		*) fail "resource version is '$REPORTED', expected to contain '$VERSION' (cwd $(pwd), bin $GUI_BIN)" ;;
+	esac
+fi
 
 # ── 4. Resources survive an attribute-stripping copy ───────
 #
