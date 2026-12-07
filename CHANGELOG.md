@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.1] - 2026-12-07
+
+### Fixed
+
+- **Packages build again.** Two commands in the Makefile's package rule
+  had been fused onto one line since 2026-10-09, so `make package` failed
+  copying the changelog into the package. Nothing exercised it until the
+  v1.17.0 tag, whose release job therefore produced no packages; 1.17.1
+  is 1.17.0 with this fix, and is the release to install.
+
 ## [1.17.0] - 2026-12-07
 
 ### Added
