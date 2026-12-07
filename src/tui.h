@@ -99,14 +99,23 @@ public:
 
 // Install a callback that recomposes the status row's text and calls
 // SetStatusBar() with it. Lets live state that changes mid-turn (the
-// queued-draft indicator) reach the screen without a second thread
-// writing to the terminal: RecomposeStatusThrottled() is called from
-// the streaming path, which is the main thread.
+// queued-draft indicator, the queued-message count) reach the screen.
+//
+// The hook runs on the main thread from the streaming path
+// (RecomposeStatusThrottled) and on the Esc guard's thread when a
+// message is queued (RecomposeStatusNow). Whatever it reads must
+// therefore not be written while a turn is in flight.
 void SetStatusRecomposeHook(std::function<void()> hook);
 
 // Run the recompose hook, at most a few times a second. Cheap to call
 // per streamed chunk; a no-op when no hook is installed.
 void RecomposeStatusThrottled();
+
+// Run the recompose hook immediately. For a change the user has just
+// caused and is looking for — a message queued with Enter — which may
+// happen during a tool call, when nothing is streaming and the
+// throttled path would not run until the tool returned.
+void RecomposeStatusNow();
 
 // Non-zero if the SIGWINCH handler has fired since the last
 // call. Resets to zero on read. Used by the REPL loop to

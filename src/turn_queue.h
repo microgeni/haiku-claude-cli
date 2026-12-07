@@ -7,17 +7,17 @@
 // turn_queue — what the user typed while a turn was still running.
 //
 // The REPL is synchronous: run_turn() blocks until the model and its
-// tools are finished, so anything typed during that window would
-// normally be discarded by repl::DrainStaleInput() on the way back to
-// the prompt. That is the right default for stray keystrokes, but it
-// also throws away a deliberate "here is the next thing to do" typed
-// while watching a long turn.
+// tools are finished, and libedit does not run during that window. So
+// that the prompt stays usable anyway, this module holds a draft that
+// is edited while the turn runs (see draft_editor.h) and a FIFO of the
+// messages completed with Enter or Tab.
 //
 // EscInterruptGuard already runs a background thread reading the real
 // tty in raw mode during a turn, to catch Esc and Ctrl+X. This module
 // is the small amount of shared state that lets the same thread also
 // collect a draft: the guard feeds bytes in, and the REPL loop takes
-// the finished draft out once the turn returns.
+// queued messages, and whatever draft is left, out once the turn
+// returns.
 //
 // Thread-safe by construction — the guard thread writes and the main
 // thread reads, with no other synchronisation between them.
@@ -27,24 +27,32 @@ namespace turn_queue {
 enum class Action {
 	kIgnored,   // not interesting (control byte, nothing buffered to erase)
 	kBuffered,  // appended to, or erased from, the draft
-	kQueued,    // Tab: the draft is complete and ready to collect
+	kQueued,    // Enter or Tab: the draft is complete and ready to collect
 };
 
-// Open the collector for a turn, discarding any previous draft.
-// Called when a turn starts.
+// Open the collector. Called when a turn starts.
+//
+// A draft left over from the previous turn is kept, not cleared: when
+// a queued message starts the next turn straight away the prompt never
+// goes back to libedit, and what the user was in the middle of typing
+// has to still be on the row.
 void Begin();
 
-// Close the collector. Bytes fed after this are ignored. Any draft
-// that was never completed with Tab is dropped: a half-typed line is
-// not a message the user asked to send.
+// Close the collector. Bytes fed after this are ignored.
+//
+// An unfinished draft is never *sent* — the user did not press Enter —
+// but it is not discarded either. It stays here until the next turn
+// opens the collector again or the REPL takes it with TakeDraft() to
+// seed the prompt. Dropping it lost whatever was being typed at the
+// moment a turn happened to finish.
 void End();
 
 // Feed one byte read from the tty during a turn.
 //
-// Printable bytes extend the draft; Backspace and DEL erase; Tab
-// completes it. Everything else — including Esc and Ctrl+X, which the
-// guard handles itself — is ignored, so this can be called for every
-// byte the guard sees.
+// Printable bytes extend the draft, the editing keys draft_editor
+// understands edit it, and Enter or Tab completes it. Everything else
+// — including Esc and Ctrl+X, which the guard handles itself — is
+// ignored, so this can be called for every byte the guard sees.
 Action Feed(char byte);
 
 // Whether a turn is open for collecting, i.e. whether the live draft
@@ -57,6 +65,12 @@ std::string Draft();
 // Byte offset of the cursor within Draft(), for drawing it when the
 // live prompt is repainted.
 std::size_t DraftCursor();
+
+// Move the unfinished draft out, leaving none behind. Returns false,
+// and leaves `out` alone, when there is nothing typed. The REPL calls
+// this when the prompt goes back to libedit, so the text carries over
+// into the line being edited there.
+bool TakeDraft(std::string& out);
 
 // Queue `text` directly, without going through Feed(). Used once the
 // prompt is live during a turn and a whole line arrives at once.

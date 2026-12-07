@@ -36,6 +36,12 @@ void Draft::Clear()
 	fCsi.clear();
 }
 
+void Draft::ResetEscape()
+{
+	fEsc = EscState::kNone;
+	fCsi.clear();
+}
+
 void Draft::MoveLeft()
 {
 	if (fCursor == 0) return;

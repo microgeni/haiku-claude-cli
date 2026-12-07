@@ -20,6 +20,7 @@
 #include "api.h"
 #include "agents.h"
 #include "cli_layout.h"
+#include "input_sanitize.h"
 #include "commands.h"
 #include "compaction_pass.h"
 #include "hooks.h"
@@ -525,6 +526,17 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		}
 
 		if (!cli_layout::IsModern()) {
+			// The classic row has no segments, so the queued-message
+			// count rides at the front of the right-hand label. Without
+			// it the input row simply emptied on Enter and nothing said
+			// the message had been kept.
+			const std::size_t queued = turn_queue::QueuedCount();
+			if (queued > 0) {
+				const std::string label =
+					tui::Bold(std::to_string(queued) + " queued");
+				right = right.empty()
+					? label : label + tui::Dim("  \xC2\xB7  ") + right;
+			}
 			return models::FormatStatusRow(model, turn_count, session_input,
 									 session_output, max_tokens, right);
 		}
@@ -574,7 +586,12 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		return true;
 	});
 
-	// Let the streaming path refresh the row mid-turn (queued draft).
+	// Let the streaming path refresh the row mid-turn (queued draft),
+	// and the Esc guard's thread refresh it the moment a message is
+	// queued. That second caller is why nothing compose_status() reads
+	// may be written while a turn is in flight: run_turn sets the busy
+	// fields before RunTurn() and the counters after it, when no guard
+	// thread exists.
 	tui::SetStatusRecomposeHook([&]() { tui::SetStatusBar(compose_status()); });
 
 	// Install the fixed-bottom status frame first. This clears the
@@ -706,23 +723,52 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		turn_activity = "working";
 		turn_started  = std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
+		// Collect anything typed while the turn runs; Enter or Tab queues
+		// it as the next message (see turn_queue.h). Opened before the
+		// status repaint below so that a draft carried over from the
+		// previous turn is drawn on the input row straight away.
+		turn_queue::Begin();
+
+		// The collector stays open until this lambda returns, not just
+		// until the turn itself does, and closes the same way on every
+		// exit.
+		//
+		// What is typed while the bookkeeping below runs (history save,
+		// hooks, a synchronous compaction) is still the user's next
+		// message. Nothing reads the tty during that stretch, so the
+		// keys are taken from it at the end and fed to the draft, where
+		// this used to flush them. Terminal reports are stripped first:
+		// discarding those was the flush's real job.
+		//
+		// The draft itself is then left in turn_queue for the loop to
+		// put back into the prompt. Clearing it here is what lost a
+		// sentence being typed when a turn happened to finish.
+		struct LivePromptScope {
+			bool dropDraft = false;
+			~LivePromptScope() {
+				const std::string late = input_sanitize::StripTerminalReports(
+					repl::TakePendingInput());
+				for (const char byte : late) turn_queue::Feed(byte);
+				turn_queue::End();
+				if (dropDraft) {
+					std::string discard;
+					turn_queue::TakeDraft(discard);
+				}
+				// The live prompt's row belongs to libedit again.
+				tui::RepaintInputRow("");
+			}
+		} live_prompt;
+
 		tui::SetStatusBar(compose_status());
 
 		// Reset the per-turn tool counters the footer summarises.
 		cli_layout::BeginTurn();
-		// Collect anything typed while the turn runs; Tab queues it as
-		// the next message (see turn_queue.h).
-		turn_queue::Begin();
 
 		TurnResult result = RunTurn(auth, model, max_tokens,
 		                            std::move(system_for_turn),
 		                            line, std::move(api_content),
 		                            snapshot, messages, session_urls,
 		                            remote.get());
-
-		turn_queue::End();
-		// The live prompt's row belongs to libedit again.
-		tui::RepaintInputRow("");
 
 		// Restore normal status bar.
 		turn_busy     = false;
@@ -733,6 +779,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 
 		if (!result.ok) {
 			if (!result.cancelledInput.empty()) {
+				// Ctrl+X asks for the cancelled prompt back to amend.
+				// It takes the row; a follow-up drafted meanwhile was
+				// written for a turn that is now not happening.
+				live_prompt.dropDraft = true;
 				repl::RemoveLastRecord();
 				repl::RestoreInput(result.cancelledInput);
 			}
@@ -822,9 +872,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 
 		config::SaveHistory(messages, model, resume_name);
 		hooks::Fire(hooks::Event::Stop, json{{"assistant_text", result.assistantText}});
-		// Discard any keystrokes typed during the turn (e.g. menu
-		// approval digits) so they don't contaminate the next prompt.
-		repl::DrainStaleInput();
+		// Keystrokes still waiting on the tty are collected, not
+		// discarded, as live_prompt goes out of scope.
 		return true;
 	};
 
@@ -847,9 +896,21 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			if (turn_queue::TakeQueued(queued) && !queued.empty()) {
 				pending = std::move(queued);
 				const std::size_t left = turn_queue::QueuedCount();
+				// The count in the status row has just changed. A turn
+				// repaints it on its way in, but a queued slash command
+				// runs no turn and would leave "1 queued" standing over
+				// an empty queue.
+				tui::SetStatusBar(compose_status());
+				// Park in the scroll region first. The cursor is on the
+				// fixed input row at this point, and a notice written
+				// there is erased by the next repaint: it was emitted
+				// and never seen. Flushed, because the row is cleared
+				// below with a direct write that would otherwise
+				// overtake it.
+				tui::PositionCursorForChat();
 				std::cout << tui::Meta(left > 0
 					? "[queued while busy; " + std::to_string(left) + " more]"
-					: "[queued while busy]") << "\n";
+					: "[queued while busy]") << "\n" << std::flush;
 			}
 		}
 
@@ -867,6 +928,16 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 			// (outside the scroll region). On Enter libedit moves the
 			// cursor down but does NOT trigger a DECSTBM scroll (N-2
 			// is outside the scroll region). "> hi" stays at N-2.
+			//
+			// Whatever was being typed into the live prompt when the
+			// last turn ended carries on here. (When a queued message
+			// starts the next turn instead, the draft stays where it
+			// is and that turn's live prompt shows it.)
+			{
+				std::string carried;
+				if (turn_queue::TakeDraft(carried))
+					repl::RestoreInput(carried);
+			}
 			if (!repl::ReadMessage(tui::UserPrompt(),
 									tui::ContinuationPrompt(),
 									line)) {

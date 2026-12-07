@@ -140,6 +140,8 @@ public:
 			return;
 		}
 
+		TakeEarlyInput();
+
 		// Self-pipe used by pause() to kick the background thread out of
 		// its poll() call immediately rather than waiting up to 100 ms
 		// for the poll timeout to expire.  Without this, pause() could
@@ -257,6 +259,12 @@ public:
 						                  turn_queue::DraftCursor());
 					} else if (action == turn_queue::Action::kQueued) {
 						tui::DrawDraftRow(tui::UserPrompt(), "", 0);
+						// The row has just emptied; the count in the
+						// status row is the only sign the message was
+						// kept. Refresh it now rather than at the next
+						// streamed chunk, which during a tool call may
+						// be a long way off.
+						tui::RecomposeStatusNow();
 					}
 				}
 			}
@@ -321,6 +329,47 @@ public:
 	EscInterruptGuard& operator=(const EscInterruptGuard&) = delete;
 
 private:
+	// Deal with whatever was already waiting on the tty when the guard
+	// took it over: keys pressed between Enter and now. Runs on the
+	// constructing thread, before the poll thread exists.
+	//
+	// These used to be thrown away by a tcflush() in SendWithTools, so
+	// anything typed or pasted in the first tenth of a second of a turn
+	// vanished. The flush was there for one case, which is kept: a lone
+	// Esc or Ctrl+X left in the buffer would be read by the new thread
+	// and cancel the turn that is only now starting. Bytes read here
+	// are never treated as a cancel, and a buffer that is nothing but
+	// one of those two keys is dropped.
+	//
+	// Everything else is offered to the draft, which ignores it unless
+	// a turn's collector is open (one-shot mode, a remote turn).
+	void TakeEarlyInput() {
+		std::string early;
+		char buf[64];
+		while (early.size() < 4096) {
+			struct pollfd pfd {};
+			pfd.fd     = fTtyFd;
+			pfd.events = POLLIN;
+			if (::poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) break;
+			const ssize_t n = ::read(fTtyFd, buf, sizeof(buf));
+			if (n <= 0) break;
+			early.append(buf, static_cast<size_t>(n));
+		}
+		if (early.empty()) return;
+		if (early.size() == 1 && (early[0] == '\x1b' || early[0] == '\x18'))
+			return;
+
+		bool changed = false;
+		for (const char byte : early) {
+			if (turn_queue::Feed(byte) != turn_queue::Action::kIgnored)
+				changed = true;
+		}
+		if (changed) {
+			tui::DrawDraftRow(tui::UserPrompt(), turn_queue::Draft(),
+			                  turn_queue::DraftCursor());
+		}
+	}
+
 	std::atomic<bool> fRunning   { false };
 	std::atomic<bool> fPaused    { false };
 	std::atomic<bool> fPausedAck { false };
@@ -981,13 +1030,14 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	SendResult aggregate;
 	aggregate.exit_code = 0;
 
-	// Clear any stale interrupt and flush the tty input queue BEFORE
-	// starting the EscInterruptGuard thread. This eliminates the
-	// race where a stale ESC byte left in the kernel tty buffer is
-	// read by the new guard thread and sets g_interrupted=1 AFTER
-	// the main thread's g_interrupted=0 clear.
+	// Clear any stale interrupt BEFORE starting the EscInterruptGuard
+	// thread. A stale ESC byte left in the kernel tty buffer must not
+	// be read by the new guard thread and set g_interrupted=1 AFTER
+	// this clear. The guard sees to that itself now, as it takes the
+	// tty over (TakeEarlyInput): it reads what is waiting without
+	// treating it as a cancel, and keeps it as type-ahead, where a
+	// tcflush() here discarded everything typed since Enter.
 	ClearInterrupt();
-	if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
 
 	// Keep stdin in cbreak mode for the entire multi-turn tool loop
 	// so Esc is detected not just during HTTP streaming but also
@@ -998,6 +1048,9 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	if (!g_suppress_esc_guard.load()) {
 		esc_guard = std::make_unique<EscInterruptGuard>();
 		g_active_esc_guard = esc_guard.get();
+	} else if (isatty(STDIN_FILENO)) {
+		// No guard to take the pending input, so discard it as before.
+		tcflush(STDIN_FILENO, TCIFLUSH);
 	}
 	struct EscGuardScope {
 		~EscGuardScope() { g_active_esc_guard = nullptr; }

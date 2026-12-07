@@ -57,6 +57,12 @@ public:
 	// Drop the text and reset the cursor and any partial escape state.
 	void Clear();
 
+	// Forget a half-received escape sequence but keep the text. For a
+	// draft that outlives the reader feeding it: the rest of the
+	// sequence is never coming, and without this the next byte fed
+	// would be swallowed as its continuation.
+	void ResetEscape();
+
 	// The byte that was not ours, valid after kPassThrough.
 	char PassedThrough() const { return fPassThrough; }
 

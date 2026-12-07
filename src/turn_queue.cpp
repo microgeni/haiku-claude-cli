@@ -31,20 +31,20 @@ constexpr std::size_t kMaxQueued = 16;
 void Begin()
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
-	g_editor.Clear();
 	g_open = true;
-	// A draft completed during the previous turn but never collected is
-	// kept: the REPL collects between turns, so the only way to see one
-	// here is an auto-compact or similar running a turn of its own.
+	// Neither the queue nor an unfinished draft is cleared. A draft is
+	// only still here when a queued message started this turn without
+	// the prompt going back to libedit in between (see turn_queue.h).
 }
 
 void End()
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
 	g_open = false;
-	// An unfinished draft is deliberately dropped - the user never
-	// pressed Enter, so they never asked for it to be sent.
-	g_editor.Clear();
+	// The text stays for TakeDraft() or the next Begin(). Only a
+	// half-received escape sequence is dropped: nothing will feed its
+	// remaining bytes now.
+	g_editor.ResetEscape();
 }
 
 Action Feed(char byte)
@@ -81,6 +81,15 @@ std::size_t DraftCursor()
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
 	return g_editor.CursorByte();
+}
+
+bool TakeDraft(std::string& out)
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	if (g_editor.Empty()) return false;
+	out = g_editor.Text();
+	g_editor.Clear();
+	return true;
 }
 
 bool Active()

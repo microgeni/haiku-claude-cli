@@ -313,15 +313,27 @@ void SetDraftProvider(
 OutputLock::OutputLock()  { g_outputMutex.lock(); }
 OutputLock::~OutputLock() { g_outputMutex.unlock(); }
 
+// All three take the output lock: the hook and the throttle timestamp
+// are now reached from the Esc guard's thread as well as the main one.
+// The lock is recursive, so the SetStatusBar() the hook ends in is fine.
 void SetStatusRecomposeHook(std::function<void()> hook) {
+	const OutputLock lock;
 	g_recomposeHook = std::move(hook);
 }
 
 void RecomposeStatusThrottled() {
+	const OutputLock lock;
 	if (!g_recomposeHook) return;
 	const auto now = std::chrono::steady_clock::now();
 	if (now - g_lastRecompose < std::chrono::milliseconds(200)) return;
 	g_lastRecompose = now;
+	g_recomposeHook();
+}
+
+void RecomposeStatusNow() {
+	const OutputLock lock;
+	if (!g_recomposeHook) return;
+	g_lastRecompose = std::chrono::steady_clock::now();
 	g_recomposeHook();
 }
 
