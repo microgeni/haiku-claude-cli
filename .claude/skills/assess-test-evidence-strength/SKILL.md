@@ -16,6 +16,7 @@ because the output looks identical.
 - Before claiming a change is verified, in a commit message, a release
   check, or a reply to the user.
 - Any time you are about to write the words "all tests pass".
+- After writing a new behavioural test, before citing it as evidence.
 
 ## The two kinds, and how to tell them apart
 
@@ -23,11 +24,18 @@ because the output looks identical.
 `src/*.cpp` and `awk` comparisons on the returned line numbers. They prove
 the code is *wired as written* — that a call exists, and sometimes that it
 precedes another call. They keep passing if the behaviour is broken, because
-no binary runs. Much of `tests/telegram_console_test.sh` is this shape.
+no binary runs. Much of `tests/telegram_console_test.sh` and
+`tests/async_features_test.sh` is this shape.
+
+A grep test can encode the bug itself: one asserted that `RestoreInput()`
+called `rl_stuff_char()` in reverse order, which is exactly why the feature
+never worked (libedit discards stuffed text before the next prompt). It
+passed for as long as the bug existed.
 
 **Behavioural assertions.** A doctest unit binary under `build/unit/` that
 constructs the real type and exercises it, or a shell test that runs a built
-binary and checks its output.
+binary (or real objects in a probe, e.g. `tests/repl_input_test.sh`,
+`tests/mirror_render_test.sh`) and checks its output.
 
 ## Procedure
 
@@ -60,11 +68,34 @@ binary and checks its output.
    nothing about whether the call sites hold it across the right span —
    if that span is only grep-checked, the invariant is unverified.
 
-5. **For concurrency and I/O changes, say what remains undemonstrated.**
-   Interleaving bugs, rollback windows and display corruption are not
-   reachable by either test kind here. The honest report is "wired as
-   intended; the live round-trip has not been exercised", plus the
-   scenario that would exercise it.
+5. **Prove a new behavioural test discriminates.** Run it against the
+   code from before the fix; it must fail there. Build the old version of
+   the file from git into a scratch object, stub anything the new
+   interface added, and point the test at it. `HEAD` is the pre-fix code
+   only while the fix is uncommitted; once it is committed, use the
+   commit before it (`<fix>~1`), or you are testing the fix against
+   itself:
+
+   ```sh
+   OLD=HEAD    # or <fix-commit>~1 once the fix is committed
+   mkdir -p /tmp/old && git show $OLD:src/repl.cpp > /tmp/old/repl.cpp
+   g++ -std=c++17 -I src $(pkg-config --cflags libedit) -c -o /tmp/old/repl.o /tmp/old/repl.cpp
+   # stub new symbols the probe links against, e.g.
+   printf '#include <string>\nnamespace repl { std::string TakePendingInput() { return {}; } }\n' > /tmp/old/shim.cpp
+   g++ -std=c++17 -c -o /tmp/old/shim.o /tmp/old/shim.cpp
+   sed 's|build/repl.o|/tmp/old/repl.o /tmp/old/shim.o|' tests/repl_input_test.sh > tests/.old_test.sh
+   sh tests/.old_test.sh; rm -f tests/.old_test.sh
+   ```
+
+   Every assertion about the fixed behaviour should FAIL on the old object.
+   One that passes on both is not testing the fix. Report the old/new
+   counts — "fails 6 of 8 on HEAD, passes 8 of 8 after" is evidence.
+
+6. **For concurrency, terminal and I/O changes, say what remains
+   undemonstrated.** Interleaving bugs, rollback windows and display
+   corruption are not reachable by either test kind here. Exercise them
+   end to end (`soak-test-cli-tui-in-tmux`) and say which scenarios were
+   only covered that way, or not at all.
 
 ## Failure mode this prevents
 
@@ -79,3 +110,6 @@ commits on that basis and the bug ships with a green suite behind it.
 - Compiler-flag constants (e.g. `-DCCH_VERSION`) do not invalidate objects;
   an incremental build can relink stale objects. Only a clean rebuild
   settles questions about values baked in at compile time.
+- When you change behaviour a structural test asserts, rewrite that test to
+  guard the new contract (or forbid the old implementation) and point it at
+  the behavioural test — do not just delete it.
