@@ -607,7 +607,8 @@ endif
 	@# give a project a team (paths::TemplateDir).
 	mkdir -p "$(PKG_STAGE)/data/claude-cli/templates/team/agents"
 	cp templates/team/roster "$(PKG_STAGE)/data/claude-cli/templates/team/roster"
-	cp templates/team/agents/*.md "$(PKG_STAGE)/data/claude-cli/templates/team/agents/"	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
+	cp templates/team/agents/*.md "$(PKG_STAGE)/data/claude-cli/templates/team/agents/"
+	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
 	cp README.md      "$(PKG_STAGE)/documentation/packages/claude-cli/ReadMe.md"
 	@# GUI syntax-highlight data (styles + languages).
 	@if [ -d assets/data/styles ]; then \
