@@ -138,3 +138,47 @@ adds what that list leaves out. Follow both, in the checklist's order.
    A failed tag job is fixed forward: fix on `dev`, verify with step 4, and
    cut a patch release. Do not move or re-push a published tag without the
    user's say-so.
+
+10. **Publish to the package repos.** A tag puts packages on Gitea/GitHub
+    only. Two repos are published by hand from Taurus with
+    `/Data/Code/Repos/haiku/.gitea/scripts/publish-hpkg.sh`, which must
+    print `== PUBLISH OK`. It takes over a minute: run it in tmux.
+
+    **x86_64 → `microgeni`** (vendor `Microgeni AB`, LAN only). Publish the
+    CI-built package itself, checked against the release's checksum:
+
+    ```sh
+    U=https://github.com/microgeni/haiku-claude-cli/releases/download/vX.Y.Z
+    curl -fsSLO $U/claude_cli-X.Y.Z-<run>-x86_64.hpkg; curl -fsSLO $U/SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS
+    ./publish-hpkg.sh microgeni claude_cli-X.Y.Z-<run>-x86_64.hpkg
+    pkgman refresh && pkgman search -a -D claude_cli   # Microgeni row, new version
+    ```
+
+    **arm64 → `haikuportspi`** (vendor `Haiku Pi Project`, public). No CI
+    builds arm64; cross-build on Taurus. The revision must be above any
+    `claude_cli-X.Y.Z-*` file already on the server (not just the index):
+
+    ```sh
+    ssh pi@rpi5-server.microgeni.synology.me \
+      'ls /srv/haiku-repo/haikuportspi/arm64/current/packages/ | grep ^claude_cli-'
+    tmux new-session -d -s arm64 "make ARCH=arm64 -j4 && make ARCH=arm64 package \
+      PKG_VERSION=X.Y.Z PKG_BUILD=<rev> PKG_VENDOR='Haiku Pi Project' > /tmp/arm64.log 2>&1"
+    ```
+
+    Check before publishing — linking is not evidence it runs:
+
+    ```sh
+    R=/Data/Code/Repos/haiku/generated.arm64/cross-tools-arm64/bin/aarch64-unknown-haiku-readelf
+    $R -d build-arm64/Claude | grep libstdc++      # must be NEEDED (dynamic runtime)
+    package list -i build-arm64/claude_cli-*-arm64.hpkg | grep -E 'vendor|requires'
+    # run it on real arm64 without installing (rpi500p; the Pi has no tar):
+    cat build-arm64/claude_cli-*-arm64.hpkg | ssh rpi500p 'mkdir -p /boot/home/t/x && cd /boot/home/t \
+      && cat > c.hpkg && package extract -C x c.hpkg && x/bin/claude --version; rm -rf /boot/home/t'
+    ./publish-hpkg.sh haikuportspi build-arm64/claude_cli-X.Y.Z-<rev>-arm64.hpkg
+    curl -fsS https://ports.haikupi.org/arm64/current/packages/<file> | sha256sum   # = local
+    ```
+
+    A device that got claude_cli by hand-dropping an hpkg (vendor
+    `Microgeni AB`) is not updated by the repo: it needs
+    `pkgman uninstall claude_cli && pkgman install claude_cli`.
