@@ -1,8 +1,15 @@
 # Live prompt during a turn (async turn refactor)
 
-Status: **foundation landed, flip not done.**
+Status: **option A shipped (2026-10-31); the flip was not built.**
 
-The goal is the hermes CLI's behaviour: the prompt stays fully live
+What runs today is the fallback named at the end of this document: a
+hand-rolled draft editor on the input row during a turn, with no libedit
+involvement and no worker thread. See "What shipped: option A" below.
+The rest of this document describes the larger design that was *not*
+built. It is kept because the reasons in it still apply to anyone who
+wants history and tab completion during a turn.
+
+The original goal was the hermes CLI's behaviour: the prompt stays fully live
 while a turn runs — real line editing, history, tab completion — and
 submitted lines queue up as follow-ups instead of being discarded.
 
@@ -79,8 +86,128 @@ service point. `repl::WakeReadMessage()` kicks it from another thread.
 | Service point + line parking | `raw_getc_or_wake()` | done |
 | Status row: draft + `N queued` | `cli_layout::StatusRow` | done |
 
-All of it is inert: turns still run synchronously, so `RunOnOwner()`
-runs inline and behaviour is unchanged.
+When this table was written all of it was inert. Since option A landed,
+`tui::OutputLock`, `turn_queue` and the status-row work are live. The
+relay, and everything that depends on a worker posting to it, is still
+inert: turns run synchronously, so `RunOnOwner()` runs inline.
+
+## What shipped: option A
+
+Commits `1543eb1` (the feature), `0e94679` and `a6fb860` (fixes), all
+2026-10-31.
+
+- `EscInterruptGuard`'s existing thread feeds every byte that is not a
+  lone Esc or Ctrl+X to `turn_queue::Feed`, which drives `draft_editor`.
+  No second tty reader, no change of tty ownership.
+- `tui::DrawDraftRow` paints the input row under `OutputLock` inside a
+  balanced DECSC/DECRC pair. The caret is a reverse-video cell; the
+  hardware cursor stays hidden for the whole turn
+  (`tui::SetGuardOwnsCursor`).
+- Enter or Tab queues the draft (at most 16 messages of 4096 bytes). The
+  REPL loop takes one queued message per iteration, so order is kept.
+- No history recall and no tab completion until the turn ends.
+
+### Soak, 2026-12-06
+
+Driven through tmux on Taurus (120x40, `cli_layout = classic`, a build of
+`0b75d97`), asserting on the emulated screen and on the saved history
+rather than on emitted bytes.
+
+Held up:
+
+- Left, Backspace, Home, End, Ctrl+E, Ctrl+W and Ctrl+U edit the draft
+  correctly, including across `✓`, accented letters and double-width
+  CJK.
+- A 200-character draft shows a 118-column window that follows the
+  cursor. It never wrapped, and the frame rules stayed intact.
+- Text typed while 800 lines streamed and scrolled, and across a tool
+  call, arrived in history exactly as typed. Nothing but the streamed
+  output ever appeared in the scroll region, and the stream itself was
+  complete and in order.
+- Enter and Tab both queue; two queued messages ran in the order typed.
+- Esc with a draft on the row stops the turn at once, rolls history back
+  and returns a clean prompt. `/exit` restores the cursor and the full
+  scroll region.
+
+Found, and fixed the same day (see "Fixes" below):
+
+1. A draft in progress when the turn ended was lost. Typing one sentence
+   steadily across the end of a turn lost its first 60 characters.
+2. The `[queued while busy]` notice was never visible: printed onto the
+   fixed input row and overwritten.
+3. The classic layout showed no queue count, so after Enter the row
+   emptied with no sign that anything was queued.
+4. Input arriving within about 0.1 s of Enter was dropped.
+5. Ctrl+X did not restore the cancelled prompt.
+6. Non-ASCII typed at the idle prompt was dropped.
+
+### Fixes, 2026-12-06
+
+- **1, the draft.** `turn_queue::End()` keeps an unfinished draft
+  instead of clearing it, and `Begin()` no longer clears one either. The
+  REPL loop takes it with `TakeDraft()` and hands it to
+  `repl::RestoreInput()` when the row goes back to libedit; when a queued
+  message starts the next turn instead, it simply stays for that turn's
+  live prompt. The collector also stays open for the whole of `run_turn`
+  rather than only `RunTurn()`, and on the way out
+  `repl::TakePendingInput()` collects the keys typed while the
+  bookkeeping ran and feeds them to the draft. That replaced a
+  `DrainStaleInput()`; terminal reports are stripped first, which was the
+  drain's real purpose. Ctrl+X is the one exit that drops the draft: the
+  cancelled prompt takes the row. Esc, which in the soak above returned a
+  clean prompt, now returns one with the draft in it.
+- **2 and 3, the signs.** The notice is preceded by
+  `tui::PositionCursorForChat()` and flushed. The classic row carries the
+  count in its right-hand label. `tui::RecomposeStatusNow()` lets the Esc
+  guard's thread refresh the row when a message is queued — before, in
+  both layouts, the count waited for the next streamed chunk. That makes
+  the guard's thread a second caller of the recompose hook, which is safe
+  only because nothing `compose_status()` reads is written while a turn
+  is in flight; the comment at the hook's installation says so.
+- **4, early input.** The `tcflush()` in `SendWithTools` is gone on the
+  guarded path. `EscInterruptGuard::TakeEarlyInput()` reads what is
+  waiting as the guard takes the tty and offers it to the draft. It is
+  never treated as a cancel, and a buffer that is only Esc or Ctrl+X is
+  dropped, which is the case the flush was there for.
+- **5, restore.** `rl_stuff_char()` is not a queue in libedit: it inserts
+  into the current line, and `readline()` empties that line as it starts.
+  `RestoreInput()` now queues the text in the getc layer's replay buffer.
+  It also cancels a pending `RequestClearEditBuffer()`, which a
+  permission menu leaves behind and which — going by
+  `raw_getc_or_wake()`; it was not tried without — would wipe the
+  restored text on the first poll.
+- **6, non-ASCII.** Not tmux, and worse than dropped: with no
+  `setlocale()` anywhere, libedit ran each byte above 0x7F as a Meta
+  command. `repl::Init()` sets a UTF-8 `LC_CTYPE` before libedit
+  initialises, and `bracketed_getc()` returns whole code points
+  (`utf8_input::Assembler`).
+
+Verified by re-running the soak on the fixed build: every finding above,
+plus a multi-line prompt restored by Ctrl+X, a draft held across two
+queued turns, and — new — a permission prompt arriving mid-draft. That
+last one turned out to be reachable: `tmux send-keys` does drive
+`tui::SelectOption`, between turns and during one, contrary to the note
+in `tui.cpp` and `tests/MENU_SMOKE.md`. The draft stayed on the row
+beside the menu, typing resumed on it afterwards, and both Ctrl+X and the
+menu's "Tab: amend" restored the prompt after a turn that had a menu.
+
+`tests/repl_input_test.sh` covers 5, 6 and `TakePendingInput()` on a PTY
+against the real `repl.o`, and fails on the previous `repl.cpp`. The
+draft carry-over and `utf8_input` have unit tests. The screen-level
+behaviour — the notice, the count, early input — is covered by the soak
+only.
+
+Still open:
+
+- Between a turn and a queued one the carried draft blinks off the row
+  for about 0.1 s. It is not lost; the row is simply unowned until the
+  next turn opens.
+- Keys typed in the hand-back gap may also be echoed by the tty, which is
+  in its ordinary mode there. None showed in the captured transcripts,
+  but it was not provoked; a slow Stop hook would be the way to see it.
+- Not covered: the modern layout (the soak machine is configured for
+  classic), a terminal resize during a turn, and Haiku's own Terminal —
+  tmux was the emulator throughout.
 
 ## What is left: the flip
 
@@ -182,3 +309,7 @@ the original discussion is the right design for this front-end: a
 hand-rolled editable draft at the input row, painted only from the
 locked path, with no libedit involvement during a turn. It reuses the
 FIFO, the relay and the status-row work already landed.
+
+Option A is what shipped. Nothing here records step 1 having been tried,
+so treat the feasibility of the flip as still open rather than as ruled
+out.

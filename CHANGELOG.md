@@ -139,8 +139,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   watch for Esc and Ctrl+X, so no second reader touches the tty. The
   draft is only ever *painted* from the main thread's streaming path, so
   nothing new writes to the terminal concurrently with streamed output.
-  A draft never completed with Tab is dropped when the turn ends: the
-  user never asked for it to be sent.
+  A draft never completed with Enter or Tab is not sent: the user never
+  asked for it to be. It is not lost either — when the turn ends it
+  carries over into the prompt, to finish or delete.
 
 - **Ctrl+G edits the current line in `$EDITOR`.** Whatever has been
   typed so far is carried into `$VISUAL`/`$EDITOR` (or `nano`) and the
@@ -152,6 +153,58 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `system()`, so no quoting bug can turn a prompt into a command.
 
 ### Fixed
+
+- **Whatever you were typing when a turn finished is no longer thrown
+  away.** The live prompt dropped an unfinished draft the moment the turn
+  ended, so a sentence typed steadily across that moment arrived with its
+  first sixty characters missing. The draft now carries over: into the
+  prompt when libedit takes the row back, or into the next turn's live
+  prompt when a queued message starts straight away. Keys pressed in the
+  gap between the two — while history is saved and hooks run, and nothing
+  is reading the terminal — used to be flushed; they are collected and
+  join the draft, with terminal reports stripped out first. Esc keeps the
+  draft too. Ctrl+X does not: it asks for the cancelled prompt back, and
+  that takes the row.
+
+- **Ctrl+X gives the cancelled prompt back.** It cancelled the turn and
+  left an empty prompt. `repl::RestoreInput()` pushed the text through
+  `rl_stuff_char()` on the assumption that it is an input queue; in
+  libedit it inserts into the current line, which `readline()` empties as
+  it starts, so everything "restored" between two prompts was discarded.
+  The text is now replayed through the same getc layer that handles
+  paste, which also restores a multi-line prompt as continuation lines.
+  "Tab: amend" on the permission menu goes through the same call and
+  restores the prompt too. The tests for this asserted that the function
+  called `rl_stuff_char()` in reverse order, and passed throughout.
+
+- **Accented letters, symbols, CJK and emoji can be typed at the prompt.**
+  They were silently dropped, and worse: nothing in the process called
+  `setlocale()`, so libedit ran in the POSIX locale and executed each
+  byte above 0x7F as a Meta command — typing "é" capitalised the previous
+  word. `LC_CTYPE` is now set to a UTF-8 locale before libedit
+  initialises (only `LC_CTYPE`; number formatting is untouched), and the
+  getc layer assembles each UTF-8 sequence into the single code point
+  libedit expects (`utf8_input`, unit-tested). The live prompt was never
+  affected; this was the idle prompt only.
+
+- **Typing or pasting straight after Enter is kept.** `SendWithTools`
+  flushed the terminal's input queue just before starting the thread
+  that watches for Esc, so anything arriving in the first tenth of a
+  second of a turn vanished. The watcher now reads what is already
+  waiting as it takes the terminal over and hands it to the live prompt.
+  The flush existed so that a stale Esc could not cancel the turn that
+  was just starting, and that still holds: bytes read at that moment are
+  never treated as a cancel.
+
+- **A queued message says so.** `[queued while busy]` was printed onto
+  the fixed input row and overwritten at once, so it had never been
+  visible; it is now written into the transcript. The classic layout's
+  status row gained the `N queued` count the modern one already had. And
+  in both layouts the count now appears the moment Enter is pressed —
+  it used to wait for the next streamed text, so a message queued during
+  a tool call showed nothing until the tool returned — and is cleared
+  when a queued slash command runs, which left `1 queued` standing over
+  an empty queue.
 
 - **A reply typed on the phone now actually appears in the terminal,
   instead of leaving blank lines behind.** The mirror was wired up and
