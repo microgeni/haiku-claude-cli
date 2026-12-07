@@ -1,6 +1,7 @@
 #ifndef HAIKU_CLAUDE_CLI_OUTPUT_SINK_H
 #define HAIKU_CLAUDE_CLI_OUTPUT_SINK_H
 
+#include <cstddef>
 #include <string>
 #include <nlohmann/json.hpp>
 
@@ -8,6 +9,10 @@
 // pulling in api.h (which would create a circular dependency since api.h
 // forward-declares OutputSink).
 namespace api { enum class Permission { Allow, Deny }; }
+
+// Forward-declared for AsTerminalSink() below. output_sink.h must not
+// include terminal_sink.h, which includes this header.
+class TerminalSink;
 
 // OutputSink — the UI seam between the API/tool-use core and any
 // front-end (terminal, GUI, Telegram). The core emits semantic events
@@ -56,11 +61,63 @@ struct OutputSink {
 	// A tool is starting or finishing. Empty `phase` = done.
 	virtual void OnToolStatus(const std::string& phase) = 0;
 
+	// A tool is about to run. `detail` is the one-line argument summary.
+	//
+	// Like OnToolRow below, the default reproduces the legacy meta line
+	// exactly. TerminalSink suppresses it under the modern layout,
+	// where the completed row supersedes the announcement.
+	virtual void OnToolBegin(const std::string& name,
+	                         const std::string& detail) {
+		OnMeta("[tool: " + name + " " + detail + "]");
+	}
+
+	// One completed tool call, as structured data rather than a
+	// pre-formatted notice. `detail` is the one-line argument summary,
+	// `seconds` the wall-clock duration, `note` an optional trailing
+	// annotation ("exit 1").
+	//
+	// The default implementation reproduces the legacy
+	// "[tool: X -> N bytes]" meta line byte for byte, so front-ends
+	// that render tool activity structurally (GUI, Telegram) or just
+	// echo meta (Telegram's log) are unaffected. Only TerminalSink
+	// overrides it, to draw the glyph row.
+	struct ToolRow {
+		std::string name;
+		std::string detail;
+		double      seconds = 0.0;
+		bool        ok      = true;
+		std::size_t bytes   = 0;
+		std::string note;
+	};
+
+	virtual void OnToolRow(const ToolRow& row) {
+		OnMeta(row.ok
+			? "[tool: " + row.name + " -> " + std::to_string(row.bytes) + " bytes]"
+			: "[tool: " + row.name + " -> error]");
+	}
+
 	// Request permission to run a destructive tool. Blocks until the
 	// user responds. Returns Allow or Deny. `denial_reason` may be null.
 	virtual api::Permission AskPermission(const std::string& tool_name,
 	                                      const nlohmann::json& input,
 	                                      std::string* denial_reason) = 0;
+
+	// The TerminalSink this sink ultimately writes to, or null if it
+	// does not reach a terminal at all.
+	//
+	// api.cpp needs the concrete TerminalSink for two things the
+	// OutputSink interface deliberately does not express: wiring the
+	// live input-token counter into the spinner, and Flush()ing a
+	// trailing partial line when the transfer ends. It used to find it
+	// with dynamic_cast<TerminalSink*>(&sink), which a wrapper defeats —
+	// a TeeSink holding a TerminalSink is not itself one, so teeing a
+	// local turn to the phone silently lost the spinner teardown and the
+	// last line of the reply.
+	//
+	// Asking the sink to identify its terminal lets a wrapper answer for
+	// what it wraps. Only override this to return a TerminalSink that
+	// really is downstream of this sink.
+	virtual TerminalSink* AsTerminalSink() { return nullptr; }
 };
 
 #endif // HAIKU_CLAUDE_CLI_OUTPUT_SINK_H

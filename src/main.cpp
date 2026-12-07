@@ -22,6 +22,7 @@
 #include "oauth.h"
 #include "paths.h"
 #include "repl.h"
+#include "owner_relay.h"
 #include "session.h"
 #include "tui.h"
 
@@ -48,6 +49,9 @@ void PrintUsage(const char* prog, const std::string& default_model, int default_
 			  << "                       Change to PATH before doing anything else.\n"
 			  << "                       GUI launchers can also set CLAUDE_WORKING_DIR\n"
 			  << "                       in the environment for the same effect.\n"
+			  << "                       In the GUI this PATH becomes the window's\n"
+			  << "                       project directory when it has none, and\n"
+			  << "                       --project-dir is an alias for it.\n"
 			  << "  -u, --usage          After the response, print input/output token\n"
 			  << "                       usage to stderr.\n"
 			  << "  -r, --resume [NAME]  Start the REPL pre-loaded with the last saved\n"
@@ -420,6 +424,12 @@ int main(int argc, char* argv[]) {
 	}
 
 	api::InterruptGuard interrupt_guard;
+	// One-shot turns run on this thread and there is no session to
+	// register it; without an owner, anything routed through
+	// owner_relay::RunOnOwner (tool permission prompts) would block
+	// forever. See owner_relay.cpp.
+	owner_relay::Reset();
+	owner_relay::SetOwnerThread();
 	// One-shot: bake the attachment preamble into the single user
 	// turn.
 	const std::string one_shot_content =

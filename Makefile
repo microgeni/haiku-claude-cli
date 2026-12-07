@@ -112,20 +112,42 @@ BIN      := $(BUILDDIR)/claude
 GUI_ONLY_SRCS := \
     $(SRCDIR)/gui_sink.cpp          \
     $(SRCDIR)/gui_stubs.cpp         \
+    $(SRCDIR)/chat_session.cpp      \
+    $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/code_styler.cpp       \
     $(SRCDIR)/md_renderer.cpp       \
     $(SRCDIR)/syntax_highlight.cpp  \
     $(SRCDIR)/tool_bar.cpp          \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
+    $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/build_watch.cpp       \
+    $(SRCDIR)/app_identity.cpp      \
+    $(SRCDIR)/bench.cpp             \
+    $(SRCDIR)/gui_prefs.cpp         \
+    $(SRCDIR)/board_window.cpp      \
+    $(SRCDIR)/activity_window.cpp   \
+    $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/docs_catalog.cpp      \
+    $(SRCDIR)/docs_view.cpp         \
+    $(SRCDIR)/usage_view.cpp        \
+    $(SRCDIR)/schedule_window.cpp   \
+    $(SRCDIR)/role_dialog.cpp       \
+    $(SRCDIR)/avatar.cpp            \
+    $(SRCDIR)/avatar_picker.cpp     \
+    $(SRCDIR)/name_gen.cpp          \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/chat_window.cpp       \
-    $(SRCDIR)/chat_window_find.cpp  \
+    $(SRCDIR)/chat_tab_find.cpp  \
     $(SRCDIR)/chat_window_sessions.cpp \
     $(SRCDIR)/chat_window_prefs.cpp \
     $(SRCDIR)/app_main_gui.cpp
 
+# NOTE: reports.cpp is deliberately NOT here. Like board.cpp it is pure
+# model code behind #ifdef __HAIKU__, so the CLI links it too and the
+# Report tool works in the terminal build.
 _ALL_SRCS := $(wildcard $(SRCDIR)/*.cpp)
 SRCS := $(filter-out $(GUI_ONLY_SRCS), $(_ALL_SRCS))
 OBJS := $(patsubst $(SRCDIR)/%.cpp,$(BUILDDIR)/%.o,$(SRCS))
@@ -206,6 +228,19 @@ all: $(BIN)
 # identifier and is intentionally left stable across the rename.
 GUI_BIN     := $(BUILDDIR)/Claude
 GUI_APP_SIG ?= application/x-vnd.Microgeni-claude-gui
+# The identity a BUILT binary carries. The dev build (build/) is a separate
+# application so it can run beside the installed one without being
+# mistaken for it (docs/DEV_RELOAD_PLAN.md item 10); a release build is the
+# product. Whatever is installed or packaged is re-stamped with
+# GUI_APP_SIG regardless — see install-gui and package.
+GUI_DEV_APP_SIG ?= $(GUI_APP_SIG)-dev
+ifeq ($(MODE),release)
+GUI_BUILD_SIG  := $(GUI_APP_SIG)
+GUI_BUILD_NAME := Claude
+else
+GUI_BUILD_SIG  := $(GUI_DEV_APP_SIG)
+GUI_BUILD_NAME := Claude (dev)
+endif
 
 # Modules shared between CLI and GUI (core logic, no terminal UI).
 GUI_CORE_SRCS := \
@@ -214,6 +249,7 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/commands.cpp    \
     $(SRCDIR)/config.cpp      \
     $(SRCDIR)/diagnostics.cpp \
+    $(SRCDIR)/draft_editor.cpp \
     $(SRCDIR)/editor_integration.cpp \
     $(SRCDIR)/hooks.cpp       \
     $(SRCDIR)/history_util.cpp \
@@ -225,11 +261,25 @@ GUI_CORE_SRCS := \
     $(SRCDIR)/notify.cpp      \
     $(SRCDIR)/oauth.cpp       \
     $(SRCDIR)/paths.cpp       \
+    $(SRCDIR)/skill_review.cpp \
     $(SRCDIR)/skills.cpp      \
     $(SRCDIR)/sse_parser.cpp  \
     $(SRCDIR)/stats.cpp       \
+    $(SRCDIR)/subagent.cpp    \
+    $(SRCDIR)/telegram_text.cpp \
     $(SRCDIR)/transcript_export.cpp \
-    $(SRCDIR)/tools.cpp
+    $(SRCDIR)/turn_queue.cpp  \
+    $(SRCDIR)/turn_lock.cpp   \
+    $(SRCDIR)/tools.cpp       \
+    $(SRCDIR)/usage.cpp
+
+# Vendored tab widget (Genio / WebPositive2 lineage — see src/gtab/README.md).
+# GUI-only, and in a subdirectory so the CLI wildcard ($(SRCDIR)/*.cpp)
+# cannot pick it up.
+GTAB_SRCS := \
+    $(SRCDIR)/gtab/GTab.cpp         \
+    $(SRCDIR)/gtab/GTabView.cpp     \
+    $(SRCDIR)/gtab/TabsContainer.cpp
 
 # GUI-specific front-end files.
 GUI_FRONT_SRCS := \
@@ -241,18 +291,41 @@ GUI_FRONT_SRCS := \
     $(SRCDIR)/gui_sink.cpp          \
     $(SRCDIR)/gui_scale.cpp         \
     $(SRCDIR)/gui_widgets.cpp       \
+    $(SRCDIR)/project_tree.cpp      \
+    $(SRCDIR)/dir_watch.cpp         \
+    $(SRCDIR)/build_watch.cpp       \
+    $(SRCDIR)/app_identity.cpp      \
+    $(SRCDIR)/bench.cpp             \
+    $(SRCDIR)/gui_prefs.cpp         \
+    $(SRCDIR)/board_window.cpp      \
+    $(SRCDIR)/activity_window.cpp   \
+    $(SRCDIR)/role_dialog.cpp       \
+    $(SRCDIR)/avatar.cpp            \
+    $(SRCDIR)/avatar_picker.cpp     \
+    $(SRCDIR)/name_gen.cpp          \
     $(SRCDIR)/gui_views.cpp         \
     $(SRCDIR)/settings_dialog.cpp   \
     $(SRCDIR)/session_store.cpp     \
+    $(SRCDIR)/team.cpp              \
+    $(SRCDIR)/board.cpp             \
+    $(SRCDIR)/schedule.cpp          \
+    $(SRCDIR)/reports.cpp           \
+    $(SRCDIR)/reports_window.cpp    \
+    $(SRCDIR)/docs_catalog.cpp      \
+    $(SRCDIR)/docs_view.cpp         \
+    $(SRCDIR)/usage_view.cpp        \
+    $(SRCDIR)/schedule_window.cpp   \
+    $(SRCDIR)/chat_session.cpp      \
+    $(SRCDIR)/chat_tab_view.cpp     \
     $(SRCDIR)/telegram.cpp          \
     $(SRCDIR)/tool_bar.cpp          \
     $(SRCDIR)/chat_window.cpp       \
-    $(SRCDIR)/chat_window_find.cpp  \
+    $(SRCDIR)/chat_tab_find.cpp  \
     $(SRCDIR)/chat_window_sessions.cpp \
     $(SRCDIR)/chat_window_prefs.cpp \
     $(SRCDIR)/app_main_gui.cpp
 
-GUI_SRCS := $(GUI_CORE_SRCS) $(GUI_FRONT_SRCS)
+GUI_SRCS := $(GUI_CORE_SRCS) $(GUI_FRONT_SRCS) $(GTAB_SRCS)
 GUI_OBJS := $(patsubst $(SRCDIR)/%.cpp,$(BUILDDIR)/gui_%.o,$(GUI_SRCS))
 GUI_DEPS := $(GUI_OBJS:.o=.d)
 
@@ -284,24 +357,93 @@ endif
 # Same compile flags as the CLI + libbe headers + yaml-cpp.
 # Private Haiku headers (BPrivate::BToolBar lives in private/shared) are
 # added so the Genio-style ToolBar compiles; libshared provides the symbol.
-GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES)
+GUI_CXXFLAGS := $(CXXFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES) \
+                -I$(SRCDIR)/gtab
 GUI_LIBS     := $(CURL_LIBS) $(OPENSSL_LIBS) $(YAMLCPP_LIBS) \
-                -pthread -lbe -lshared -lnetwork -ltracker $(GUI_EXTRA_LIBS)
+                -pthread -lbe -lshared -lcolumnlistview -lnetwork -ltracker -ltranslation $(GUI_EXTRA_LIBS)
+
+# ---------------------------------------------------------------------------
+# Application resources (Haiku)
+# ---------------------------------------------------------------------------
+# The signature, flags, version and icon must live in the binary as real
+# resources, not only as BFS attributes: BAppFileInfo reads resources, and
+# attributes are lost the moment the file is copied by anything that does
+# not preserve them (install(1), zip, git, an HTTP download). We therefore
+# do both — xres for resources, addattr for the attributes Tracker uses to
+# render the file in place.
+GUI_RDEF_IN := assets/claude-gui.rdef.in
+GUI_RDEF    := $(BUILDDIR)/claude-gui.rdef
+GUI_RSRC    := $(BUILDDIR)/claude-gui.rsrc
+
+# VERSION ("1.16.0") split for the rdef's app_version block. Missing
+# components default to 0, so a two-part "1.17" still compiles.
+VER_MAJOR  := $(or $(word 1,$(subst ., ,$(PKG_VERSION))),0)
+VER_MIDDLE := $(or $(word 2,$(subst ., ,$(PKG_VERSION))),0)
+VER_MINOR  := $(or $(word 3,$(subst ., ,$(PKG_VERSION))),0)
+
+# $(call stamp-gui-resources,<binary>,<signature>,<name>) — compile the rdef
+# (with that app_signature and short_info name) and merge it, plus
+# the HVIF icon, into <binary>. Silently skipped where rc/xres do not exist
+# (i.e. the macOS prototype build), since the GUI is Haiku-only anyway.
+#
+# NOTE: `xres -o` *replaces* the output file's entire resource section with
+# whatever that single invocation accumulates — it does not read what is
+# already there. The rdef resources and the icon therefore have to be added
+# in one command; two calls would leave only the second one's resources.
+define stamp-gui-resources
+	@if command -v rc >/dev/null 2>&1 && command -v xres >/dev/null 2>&1; then \
+	    echo "  generating $(GUI_RDEF) (version $(PKG_VERSION))"; \
+	    sed -e 's/@MAJOR@/$(VER_MAJOR)/g'   \
+	        -e 's/@MIDDLE@/$(VER_MIDDLE)/g' \
+	        -e 's/@MINOR@/$(VER_MINOR)/g'   \
+	        -e 's/@VERSION@/$(PKG_VERSION)/g' \
+	        -e 's|@APP_SIG@|$(2)|g' \
+	        -e 's|@APP_NAME@|$(3)|g' \
+	        $(GUI_RDEF_IN) > $(GUI_RDEF); \
+	    rc -o $(GUI_RSRC) $(GUI_RDEF); \
+	    echo "  merging resources into $(1)"; \
+	    if [ -f "$(ICON_HVIF)" ]; then \
+	        xres -o "$(1)" $(GUI_RSRC) -a 'VICN:101:BEOS:ICON' "$(ICON_HVIF)"; \
+	    else \
+	        xres -o "$(1)" $(GUI_RSRC); \
+	    fi; \
+	    command -v mimeset >/dev/null 2>&1 && mimeset -f "$(1)" || true; \
+	else \
+	    echo "  (skipping resource merge — no rc/xres)"; \
+	fi
+endef
+
+# $(call stamp-gui-attributes,<binary>,<signature>) — the BFS attributes Tracker reads
+# to draw the file. Resources cover the copied-binary case; these cover the
+# in-place case and cost nothing.
+define stamp-gui-attributes
+	@if command -v addattr >/dev/null 2>&1; then \
+	    if [ -f "$(ICON_HVIF)" ]; then \
+	        echo "  stamping BEOS:ICON on $(1)"; \
+	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$(1)"; \
+	    fi; \
+	    echo "  stamping BEOS:APP_SIG = $(2)"; \
+	    addattr -t mime BEOS:APP_SIG "$(2)" "$(1)"; \
+	fi
+endef
 
 $(BUILDDIR)/gui_%.o: $(SRCDIR)/%.cpp | $(BUILDDIR)
 	@mkdir -p $(@D)
 	$(CXX) $(GUI_CXXFLAGS) -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
 
-$(GUI_BIN): $(GUI_OBJS) | $(BUILDDIR)
-	$(CXX) $(LDFLAGS) -o $@ $^ $(GUI_LIBS)
-	@if command -v addattr >/dev/null 2>&1; then \
-	    if [ -f "$(ICON_HVIF)" ]; then \
-	        echo "  stamping BEOS:ICON on $(GUI_BIN)"; \
-	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$@"; \
-	    fi; \
-	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
-	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$@"; \
-	fi
+# Vendored tab widget: compiled with -Wunused-parameter suppressed.
+# Upstream (Genio/WP2) does not build with -Wextra, and its 41 unused-parameter
+# warnings would otherwise drown out warnings from our own code. This rule wins
+# over the generic gui_%.o rule above because GNU make prefers the pattern with
+# the shorter stem ("GTab" beats "gtab/GTab").
+$(BUILDDIR)/gui_gtab/%.o: $(SRCDIR)/gtab/%.cpp | $(BUILDDIR)
+	@mkdir -p $(@D)
+	$(CXX) $(GUI_CXXFLAGS) -Wno-unused-parameter -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
+
+$(GUI_BIN): $(GUI_OBJS) $(GUI_RDEF_IN) | $(BUILDDIR)
+	$(CXX) $(LDFLAGS) -o $@ $(GUI_OBJS) $(GUI_LIBS)
+	$(call stamp-gui-resources,$@,$(GUI_BUILD_SIG),$(GUI_BUILD_NAME))
+	$(call stamp-gui-attributes,$@,$(GUI_BUILD_SIG))
 
 -include $(GUI_DEPS)
 
@@ -315,7 +457,22 @@ gui: $(GUI_BIN)
 # builds there. Run `make gui` first (or it builds via the dependency).
 install-gui: $(GUI_BIN)
 	install -d "$(DESTDIR)$(APPSDIR)"
-	install -m 755 "$(GUI_BIN)" "$(DESTDIR)$(APPSDIR)/Claude"
+	@# Install beside the target under a temporary name, finish it there,
+	@# then rename it into place. rename() swaps the directory entry in one
+	@# step, so the path is never missing or half-written, and the new file
+	@# already carries its icon, signature and MIME type when Deskbar or
+	@# Tracker first sees it. A running Claude keeps its own (old) file.
+	@# Measured on Haiku (docs/DEV_RELOAD_PLAN.md §5): writing a running
+	@# executable in place is NOT refused, so never `cp` over it.
+	install -m 755 "$(GUI_BIN)" "$(DESTDIR)$(APPSDIR)/.Claude.new"
+	@# The installed app is the product whatever build it came from: give
+	@# the copy the real signature and name (resources AND attributes).
+	$(call stamp-gui-resources,$(DESTDIR)$(APPSDIR)/.Claude.new,$(GUI_APP_SIG),Claude)
+	$(call stamp-gui-attributes,$(DESTDIR)$(APPSDIR)/.Claude.new,$(GUI_APP_SIG))
+	@if command -v mimeset >/dev/null 2>&1; then \
+	    mimeset -f "$(DESTDIR)$(APPSDIR)/.Claude.new"; \
+	fi
+	mv -f "$(DESTDIR)$(APPSDIR)/.Claude.new" "$(DESTDIR)$(APPSDIR)/Claude"
 	@echo "  installing GUI style data to $(GUI_DATADIR)"
 	install -d "$(DESTDIR)$(GUI_DATADIR)/styles"
 	install -d "$(DESTDIR)$(GUI_DATADIR)/languages"
@@ -325,17 +482,44 @@ install-gui: $(GUI_BIN)
 	@if [ -d assets/data/languages ]; then \
 	    install -m 644 assets/data/languages/* "$(DESTDIR)$(GUI_DATADIR)/languages/" 2>/dev/null || true; \
 	fi
-	@if command -v addattr >/dev/null 2>&1; then \
-	    if [ -f "$(ICON_HVIF)" ]; then \
-	        echo "  stamping BEOS:ICON on $(APPSDIR)/Claude"; \
-	        addattr -t "'VICN'" -f "$(ICON_HVIF)" BEOS:ICON "$(DESTDIR)$(APPSDIR)/Claude"; \
-	    fi; \
-	    echo "  stamping BEOS:APP_SIG = $(GUI_APP_SIG)"; \
-	    addattr -t mime BEOS:APP_SIG "$(GUI_APP_SIG)" "$(DESTDIR)$(APPSDIR)/Claude"; \
-	else \
-	    echo "  (skipping icon/sig stamp — no addattr)"; \
-	fi
+	@# The team template, from which a project with no team gets one when
+	@# the user switches it to Team mode. Under DATADIR (claude-cli), not
+	@# GUI_DATADIR: paths::TemplateDir resolves it for whichever front end
+	@# asks, and the user's own copy in the config directory wins over it.
+	@echo "  installing team template to $(DATADIR)/templates/team"
+	install -d "$(DESTDIR)$(DATADIR)/templates/team/agents"
+	install -m 644 templates/team/roster "$(DESTDIR)$(DATADIR)/templates/team/roster"
+	install -m 644 templates/team/agents/*.md "$(DESTDIR)$(DATADIR)/templates/team/agents/"
 	@echo "  installed: $(APPSDIR)/Claude"
+
+# Run the dev GUI in a profile of its own, so it cannot rewrite the
+# installed app's window layout (gui_prefs.msg), sessions or credentials.
+# paths::ConfigDir() honours CLAUDE_CONFIG_DIR, and so does everything
+# built on it. Both apps may run at once: B_SINGLE_LAUNCH is per file.
+#
+# The profile starts empty and logs in on its own. Copying
+# credentials.json across would leave two apps holding one refresh token,
+# and the first to refresh would sign the other out.
+DEV_CONFIG_DIR ?= $(HOME)/config/settings/claude-cli-dev
+
+.PHONY: run-dev
+run-dev: $(GUI_BIN) $(BIN)
+	@# B_SINGLE_LAUNCH is per executable file: launching build/Claude while
+	@# one is already running hands our argv to THAT instance and exits —
+	@# and it may be running on the real profile. Refuse rather than
+	@# silently not isolating anything (measured 2026-09-29).
+	@if ps | grep -q "^[^ ]*$(GUI_BIN) \|^[^ ]*$(GUI_BIN)$$"; then \
+	    echo "run-dev: $(GUI_BIN) is already running; a second launch would"; \
+	    echo "         join it, ignoring the dev profile. Quit it first."; \
+	    exit 1; \
+	fi
+	@mkdir -p "$(DEV_CONFIG_DIR)"
+	@if [ ! -f "$(DEV_CONFIG_DIR)/credentials.json" ] && [ -z "$$ANTHROPIC_API_KEY" ]; then \
+	    echo "run-dev: the dev profile has no credentials yet. Once:"; \
+	    echo "    CLAUDE_CONFIG_DIR=$(DEV_CONFIG_DIR) $(BIN) login"; \
+	fi
+	@echo "run-dev: profile $(DEV_CONFIG_DIR)"
+	CLAUDE_CONFIG_DIR="$(DEV_CONFIG_DIR)" "$(GUI_BIN)"
 
 # Optimized build in a separate directory so it doesn't invalidate
 # incremental dev builds. Reinvokes make with MODE=release.
@@ -413,8 +597,17 @@ $(PKG_FILE): $(PKG_BIN_DEPS) .PackageInfo.in docs/claude.1 | $(BUILDDIR)
 	cp "$(BIN)"      "$(PKG_STAGE)/bin/claude"
 	@if [ -f "$(GUI_BIN)" ]; then cp "$(GUI_BIN)" "$(PKG_STAGE)/apps/Claude"; \
 	 else echo "  (GUI not built for $(ARCH) — packaging CLI only)"; fi
+ifneq ($(BUILD_GUI),no)
+	@# A dev-mode build carries the dev identity; the package ships the
+	@# product, so its copy is re-stamped (item 10, DEV_RELOAD_PLAN.md).
+	$(call stamp-gui-resources,$(PKG_STAGE)/apps/Claude,$(GUI_APP_SIG),Claude)
+endif
 	cp docs/claude.1  "$(PKG_STAGE)/documentation/man/man1/claude.1"
-	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
+	@# The team template ships with the package, so a fresh install can
+	@# give a project a team (paths::TemplateDir).
+	mkdir -p "$(PKG_STAGE)/data/claude-cli/templates/team/agents"
+	cp templates/team/roster "$(PKG_STAGE)/data/claude-cli/templates/team/roster"
+	cp templates/team/agents/*.md "$(PKG_STAGE)/data/claude-cli/templates/team/agents/"	cp CHANGELOG.md   "$(PKG_STAGE)/documentation/packages/claude-cli/CHANGELOG.md"
 	cp README.md      "$(PKG_STAGE)/documentation/packages/claude-cli/ReadMe.md"
 	@# GUI syntax-highlight data (styles + languages).
 	@if [ -d assets/data/styles ]; then \
@@ -483,10 +676,80 @@ UNIT_CXXFLAGS := $(CXXSTD) $(WARN) -O1 -Itests/unit
 $(UNIT_BUILDDIR):
 	mkdir -p $(UNIT_BUILDDIR)
 
+# Visual harness for the terminal transcript grammar. Not part of
+# `make test` — it has no assertions; it exists so the glyph rows,
+# rules and emoji widths can be eyeballed in a real terminal without
+# spending an API call. Links src/cli_layout.cpp alone, which is only
+# possible because that module has no dependency on the TUI layer.
+.PHONY: layout-demo
+layout-demo: $(BUILDDIR)/layout-demo
+	@echo "built $(BUILDDIR)/layout-demo — run it in a real Terminal"
+
+$(BUILDDIR)/layout-demo: tests/visual/cli_layout_demo.cpp src/cli_layout.cpp \
+        src/cli_layout.h src/md_text.cpp | $(BUILDDIR)
+	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
+	    tests/visual/cli_layout_demo.cpp src/cli_layout.cpp src/md_text.cpp
+
+# Does streamed output from a worker thread disturb a line being edited
+# by libedit? This is the question that decides whether the async-turn
+# refactor is viable - it already defeated one implementation (e502699).
+# Links the real CLI objects minus main.o so it exercises the actual
+# frame, ReadMessage() and OutputLock rather than a mock-up.
+.PHONY: race-probe
+race-probe: $(BUILDDIR)/race-probe
+	@echo "built $(BUILDDIR)/race-probe - run it in a real Terminal"
+	@echo "  ./build/race-probe            # with OutputLock"
+	@echo "  ./build/race-probe --no-lock  # control"
+	@echo "  ./build/race-probe --quiet    # baseline, no streaming"
+
+$(BUILDDIR)/race-probe: tests/visual/libedit_race_probe.cpp \
+        $(filter-out $(BUILDDIR)/main.o,$(OBJS)) | $(BUILDDIR)
+	$(CXX) $(CXXFLAGS) -o $@ tests/visual/libedit_race_probe.cpp \
+	    $(filter-out $(BUILDDIR)/main.o,$(OBJS)) $(LIBS)
+
+# Measures each tool glyph's real column advance by querying the cursor# position, and diffs that against md::DisplayCols(). Needs a real
+# terminal; see the file header. Links the pure md_text.cpp only.
+.PHONY: glyph-probe
+glyph-probe: $(BUILDDIR)/glyph-probe
+	@echo "built $(BUILDDIR)/glyph-probe — run it in a real Terminal"
+
+$(BUILDDIR)/glyph-probe: tests/visual/glyph_width_probe.cpp src/md_text.cpp \
+        src/md_text.h | $(BUILDDIR)
+	$(CXX) $(CXXSTD) $(WARN) -O1 -o $@ \
+	    tests/visual/glyph_width_probe.cpp src/md_text.cpp
+
 # md_text unit test — links only the pure md_text.cpp translation unit.
 $(UNIT_BUILDDIR)/md_text_test: tests/unit/md_text_test.cpp src/md_text.cpp \
         tests/unit/doctest.h | $(UNIT_BUILDDIR)
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ tests/unit/md_text_test.cpp src/md_text.cpp
+
+# Telegram message-splitting rules (UTF-8 boundaries, length budget, code
+# fences). telegram_text.cpp has no dependencies, which is why the logic
+# lives there rather than inside the libcurl-bound telegram.cpp.
+$(UNIT_BUILDDIR)/telegram_text_test: tests/unit/telegram_text_test.cpp \
+        src/telegram_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/telegram_text_test.cpp src/telegram_text.cpp
+
+# Prepared-compaction band policy and splice boundary. Pure json/string
+# logic, deliberately kept out of session.cpp so it can be tested without
+# a network client or a background thread.
+$(UNIT_BUILDDIR)/prepared_compaction_test: \
+        tests/unit/prepared_compaction_test.cpp \
+        src/prepared_compaction.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -o $@ \
+	    tests/unit/prepared_compaction_test.cpp src/prepared_compaction.cpp
+
+# The prepared-compaction state machine: pass gating, stale-result
+# handling, failure recovery and abandonment. api::SendConversation is
+# stubbed inside the test, which keeps the API client and libcurl out of
+# the link while still exercising the real thread and mutex.
+$(UNIT_BUILDDIR)/compaction_pass_test: tests/unit/compaction_pass_test.cpp \
+        src/compaction_pass.cpp src/prepared_compaction.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/compaction_pass_test.cpp src/compaction_pass.cpp \
+	    src/prepared_compaction.cpp
 
 # sse_parser unit test — links the pure sse_parser.cpp translation unit.
 # nlohmann/json headers come from pkg-config (JSON_CFLAGS).
@@ -513,10 +776,240 @@ $(UNIT_BUILDDIR)/image_util_test: tests/unit/image_util_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -o $@ \
 	    tests/unit/image_util_test.cpp src/image_util.cpp
 
+# paths::SameProject — links the pure paths.cpp TU.
+$(UNIT_BUILDDIR)/paths_project_test: tests/unit/paths_project_test.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/paths_project_test.cpp src/paths.cpp
+
+# The tech lead's default input (the doorway role speaks unless told
+# not to). Pure TU + paths.cpp.
+$(UNIT_BUILDDIR)/agents_input_test: tests/unit/agents_input_test.cpp \
+        src/agents.cpp src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/agents_input_test.cpp src/agents.cpp src/paths.cpp
+
+# The docs catalog — the Docs view's reading order. Pure TU, no BeAPI.
+$(UNIT_BUILDDIR)/docs_catalog_test: tests/unit/docs_catalog_test.cpp \
+        src/docs_catalog.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/docs_catalog_test.cpp src/docs_catalog.cpp
+
+# team:: — <project>/.claude/team parsing and editing; pure TU + paths.cpp.
+$(UNIT_BUILDDIR)/team_test: tests/unit/team_test.cpp src/team.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/team_test.cpp src/team.cpp src/paths.cpp
+
+# tools context / sandbox test — tools.cpp is not a pure TU (curl, mcp,
+# skills, tui), so this links against the CLI object set minus main.o.
+TOOLS_TEST_OBJS := $(filter-out $(BUILDDIR)/main.o,$(OBJS))
+$(UNIT_BUILDDIR)/tools_context_test: tests/unit/tools_context_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/tools_context_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+$(UNIT_BUILDDIR)/bench_test: tests/unit/bench_test.cpp src/bench.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -I$(SRCDIR) -o $@ \
+	    tests/unit/bench_test.cpp src/bench.cpp
+
+# Links the real subagent.cpp the same way (it reaches api:: and tools::).
+$(UNIT_BUILDDIR)/subagent_system_test: tests/unit/subagent_system_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/subagent_system_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+# cli_layout unit test — links src/cli_layout.cpp (dependency-free by
+# design: no tui.h, no BeAPI) plus the pure md_text.cpp, whose
+# DisplayCols() is the oracle the glyph-width invariant is checked
+# against.
+$(UNIT_BUILDDIR)/cli_layout_test: tests/unit/cli_layout_test.cpp src/cli_layout.cpp src/md_text.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/cli_layout_test.cpp src/cli_layout.cpp src/md_text.cpp
+
+# path_drop unit test — the file-existence predicate is injected, so
+# these assert the splitting logic against a fake filesystem.
+$(UNIT_BUILDDIR)/path_drop_test: tests/unit/path_drop_test.cpp \
+        src/path_drop.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/path_drop_test.cpp src/path_drop.cpp
+
+# draft_editor unit test - pure state, so the escape-sequence handling
+# is testable rather than only exercisable by hand.
+$(UNIT_BUILDDIR)/draft_editor_test: tests/unit/draft_editor_test.cpp \
+        src/draft_editor.cpp src/md_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/draft_editor_test.cpp src/draft_editor.cpp src/md_text.cpp
+
+# owner_relay unit test — exercises the cross-thread hand-off, so it
+# needs pthreads.
+$(UNIT_BUILDDIR)/owner_relay_test: tests/unit/owner_relay_test.cpp \
+        src/owner_relay.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -o $@ \
+	    tests/unit/owner_relay_test.cpp src/owner_relay.cpp
+
+# turn_queue unit test — pure state module, no tty.
+$(UNIT_BUILDDIR)/turn_queue_test: tests/unit/turn_queue_test.cpp \
+        src/turn_queue.cpp src/draft_editor.cpp src/md_text.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/turn_queue_test.cpp src/turn_queue.cpp \
+	    src/draft_editor.cpp src/md_text.cpp
+
+# input_sanitize unit test — pure string module, no libedit.
+$(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
+        src/input_sanitize.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/input_sanitize_test.cpp src/input_sanitize.cpp
+
+# utf8_input unit test — pure state, no libedit. Decides where one typed
+# character ends, which is the off-by-one-prone half of the getc layer.
+$(UNIT_BUILDDIR)/utf8_input_test: tests/unit/utf8_input_test.cpp \
+        src/utf8_input.cpp src/utf8_input.h tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/utf8_input_test.cpp src/utf8_input.cpp
+
+# TeeSink event fan-out and AsTerminalSink() forwarding. Header-only:
+# TerminalSink is referenced but never constructed, so neither
+# terminal_sink.cpp nor tui.cpp is needed in the link.
+$(UNIT_BUILDDIR)/tee_sink_test: tests/unit/tee_sink_test.cpp \
+        src/tee_sink.h src/terminal_sink.h src/output_sink.h \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/tee_sink_test.cpp
+
+# TurnLock owns the session's history critical section. It depends on
+# nothing but <mutex>/<condition_variable>, so the test links just the one
+# translation unit — but it does spawn threads, hence -pthread.
+$(UNIT_BUILDDIR)/turn_lock_test: tests/unit/turn_lock_test.cpp \
+        src/turn_lock.cpp src/turn_lock.h tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -pthread -I$(SRCDIR) -o $@ \
+	    tests/unit/turn_lock_test.cpp src/turn_lock.cpp
+
 UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
+             $(UNIT_BUILDDIR)/subagent_system_test \
+             $(UNIT_BUILDDIR)/bench_test \
+             $(UNIT_BUILDDIR)/cli_layout_test \
+             $(UNIT_BUILDDIR)/input_sanitize_test \
+             $(UNIT_BUILDDIR)/utf8_input_test \
+             $(UNIT_BUILDDIR)/path_drop_test \
+             $(UNIT_BUILDDIR)/turn_queue_test \
+             $(UNIT_BUILDDIR)/owner_relay_test \
+             $(UNIT_BUILDDIR)/draft_editor_test \
              $(UNIT_BUILDDIR)/history_util_test \
              $(UNIT_BUILDDIR)/transcript_export_test \
-             $(UNIT_BUILDDIR)/image_util_test
+             $(UNIT_BUILDDIR)/image_util_test \
+             $(UNIT_BUILDDIR)/paths_project_test \
+             $(UNIT_BUILDDIR)/team_test \
+             $(UNIT_BUILDDIR)/docs_catalog_test \
+             $(UNIT_BUILDDIR)/agents_input_test \
+             $(UNIT_BUILDDIR)/tools_context_test \
+             $(UNIT_BUILDDIR)/telegram_text_test \
+             $(UNIT_BUILDDIR)/tee_sink_test \
+             $(UNIT_BUILDDIR)/turn_lock_test \
+             $(UNIT_BUILDDIR)/prepared_compaction_test \
+             $(UNIT_BUILDDIR)/compaction_pass_test
+
+# GuiSink prompt/reply semaphore discipline (docs/TABS_PLAN.md §13.4a).
+# Haiku-only: GuiSink uses BMessenger, so this needs libbe. The four
+# api::/tools:: symbols it references are stubbed inside the test, which
+# keeps the API client and tool registry out of the link.
+ON_HAIKU := $(shell uname -s 2>/dev/null | grep -q Haiku && echo yes)
+ifeq ($(ON_HAIKU),yes)
+$(UNIT_BUILDDIR)/gui_sink_test: tests/unit/gui_sink_test.cpp src/gui_sink.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/gui_sink_test.cpp src/gui_sink.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/gui_sink_test
+
+# Node monitoring. Exercises the real kernel node monitor against real
+# files in /tmp — a mock would not prove the watch flags are right, which
+# is the only part that is easy to get wrong.
+$(UNIT_BUILDDIR)/dir_watch_test: tests/unit/dir_watch_test.cpp src/dir_watch.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -pthread -o $@ \
+	    tests/unit/dir_watch_test.cpp src/dir_watch.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/dir_watch_test
+
+# Clipboard contract. Asserts the round trip under the field name and type
+# other Haiku applications read, since getting those wrong still commits
+# successfully and simply cannot be pasted anywhere.
+$(UNIT_BUILDDIR)/clipboard_test: tests/unit/clipboard_test.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/clipboard_test.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/clipboard_test
+
+# GUI preferences file format, including reading the pre-§12.5 flat layout.
+$(UNIT_BUILDDIR)/gui_prefs_test: tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp \
+        src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/gui_prefs_test.cpp src/gui_prefs.cpp src/paths.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/gui_prefs_test
+
+# The scheduled-job clock: schedule::NextDue with a time of day, and the
+# interval vocabulary it shares with agents::ParseSchedule. Every case
+# builds a Job in memory and nothing touches disk, so the logic under
+# test is portable — but schedule.cpp's attribute helpers need libbe to
+# link, which is why it is gated here with the other Haiku-only ones.
+$(UNIT_BUILDDIR)/schedule_at_test: tests/unit/schedule_at_test.cpp \
+        src/schedule.cpp src/agents.cpp src/paths.cpp \
+        tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/schedule_at_test.cpp src/schedule.cpp src/agents.cpp \
+	    src/paths.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/schedule_at_test
+
+# The rendered geometry of a markdown table with non-ASCII cells, through
+# the REAL MdRenderer into a REAL BTextView. Haiku-only: BTextView needs
+# app_server, as tab_move_test's premise did.
+$(UNIT_BUILDDIR)/md_renderer_table_test: tests/unit/md_renderer_table_test.cpp \
+        src/md_renderer.cpp src/md_text.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/md_renderer_table_test.cpp src/md_renderer.cpp \
+	    src/md_text.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/md_renderer_table_test
+
+# Role-scoped skills and the garbage lifecycle. Uses real files and real
+# BFS attributes: the lifecycle IS the attributes, so a mock would test
+# nothing that matters.
+$(UNIT_BUILDDIR)/skills_role_test: tests/unit/skills_role_test.cpp \
+        src/skills.cpp src/paths.cpp tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(JSON_CFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/skills_role_test.cpp src/skills.cpp src/paths.cpp -lbe
+
+UNIT_BINS += $(UNIT_BUILDDIR)/skills_role_test
+
+# The board card behind a handed-over task (StartTask with `person`).
+# Links the real board.cpp and subagent.cpp through the CLI object set:
+# the card lifecycle is files plus BFS attributes, so there is nothing
+# worth testing against a mock. Haiku-only — board.cpp is a no-op stub
+# everywhere else, so every assertion here would be vacuous.
+$(UNIT_BUILDDIR)/board_handover_test: tests/unit/board_handover_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/board_handover_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+UNIT_BINS += $(UNIT_BUILDDIR)/board_handover_test
+
+# The task id on a handed-over task's card, and its uniqueness across
+# processes. Has its own main(): one test re-runs the binary as a child to
+# get a genuine restart. Haiku-only for the same reason as the test above.
+$(UNIT_BUILDDIR)/board_task_id_test: tests/unit/board_task_id_test.cpp \
+        $(TOOLS_TEST_OBJS) tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) $(CXXFLAGS) -I$(SRCDIR) -o $@ \
+	    tests/unit/board_task_id_test.cpp $(TOOLS_TEST_OBJS) $(LIBS)
+
+UNIT_BINS += $(UNIT_BUILDDIR)/board_task_id_test
+endif
 
 test-unit: $(UNIT_BINS)
 	@echo "=== unit tests ==="
@@ -532,22 +1025,104 @@ test: test-unit $(BIN)
 	bash ci_scripts/test.sh
 	@echo "=== all tests passed ==="
 
+# clang-tidy — the fallback analyser.
+#
+# The Haiku cppcheck package is broken at source (its bin/cppcheck links
+# against libcli.so / libcppcheck-core.so, which no package ships), so
+# `make lint` has been silently skipping on every machine that has it.
+# clang-tidy is packaged, works, and covers the same ground — notably
+# clang-analyzer-*, the path-sensitive checks that find null dereferences
+# and use-after-free, which is the part worth gating on.
+#
+# The check list is deliberately narrow: defect-shaped checks only, the
+# same philosophy as the cppcheck invocation's "fast, low-noise". The
+# broad bugprone-*/performance-* categories were measured against this
+# tree and produced 181 findings, of which 116 were
+# bugprone-reserved-identifier firing on the project's own _MethodName
+# convention (Haiku style, not changing) and most of the rest were style
+# debt — enum base types, by-value parameters. A gate nobody can pass is
+# a gate nobody runs.
+#
+# What is kept is what finds bugs: clang-analyzer-* is the
+# path-sensitive engine (null dereference, use-after-free, leaks) and it
+# has already earned its place here by catching a real inconsistency in
+# chat_tab_view.cpp. optin.performance.Padding is excluded as layout
+# advice rather than a defect.
+TIDY_CHECKS := -*,clang-analyzer-*,-clang-analyzer-optin.*,\
+bugprone-use-after-move,\
+bugprone-dangling-handle,\
+bugprone-unhandled-self-assignment,\
+bugprone-infinite-loop,\
+bugprone-integer-division,\
+bugprone-suspicious-memory-comparison,\
+bugprone-string-constructor,\
+bugprone-macro-parentheses,\
+bugprone-signed-char-misuse,\
+bugprone-multiple-statement-macro
+
+# Everything a TU might need to parse: the union of the CLI and GUI
+# include sets, so one invocation covers both without per-file rules.
+TIDY_CFLAGS := -std=c++17 -I$(SRCDIR) -I$(SRCDIR)/gtab \
+               $(CURL_CFLAGS) $(JSON_CFLAGS) $(OPENSSL_CFLAGS) \
+               $(LIBEDIT_CFLAGS) $(YAMLCPP_CFLAGS) $(GUI_PRIVATE_INCLUDES)
+
+.PHONY: lint-tidy
+lint-tidy:
+	@echo "=== clang-tidy: static analysis ==="
+	@command -v clang-tidy >/dev/null 2>&1 || { \
+	    echo "clang-tidy not found — install llvm to run lint"; exit 1; }
+	@rm -f $(BUILDDIR)/tidy.log
+	@mkdir -p $(BUILDDIR)
+	@ls $(SRCDIR)/*.cpp | xargs -P $$(nproc) -I{} \
+	    clang-tidy --quiet --checks='$(TIDY_CHECKS)' \
+	        --header-filter='$(SRCDIR)/.*' {} -- $(TIDY_CFLAGS) \
+	        >> $(BUILDDIR)/tidy.log 2>/dev/null || true
+	@# Report only findings in our own sources. Haiku's own headers
+	@# (LayoutBuilder.h in particular) produce analyser noise we can
+	@# neither fix nor suppress from here.
+	@grep "warning:" $(BUILDDIR)/tidy.log \
+	    | grep "$(SRCDIR)/" | sort -u > $(BUILDDIR)/tidy.warnings || true
+	@if [ -s $(BUILDDIR)/tidy.warnings ]; then \
+	    echo; cat $(BUILDDIR)/tidy.warnings; echo; \
+	    echo "clang-tidy: $$(wc -l < $(BUILDDIR)/tidy.warnings) finding(s)."; \
+	    exit 1; \
+	fi
+	@echo "clang-tidy passed."
+
 lint:
-	@echo "=== cppcheck: static analysis ==="
-	@command -v cppcheck >/dev/null 2>&1 || { \
-	    echo "cppcheck not found — install cppcheck to run lint"; exit 1; }
-	cppcheck --enable=warning,performance,portability \
-	    --error-exitcode=1 \
-	    --suppress=missingIncludeSystem \
-	    --suppress=unusedFunction \
-	    --suppress=knownConditionTrueFalse \
-	    --suppress=variableScope \
-	    --suppress=useStlAlgorithm \
-	    --suppress=unmatchedSuppression \
-	    --suppress=normalCheckLevelMaxBranches \
-	    --quiet \
-	    $(SRCDIR)/
-	@echo "cppcheck passed."
+	@# One shell for the whole decision: each recipe line is its own
+	@# shell, so an `exit` in a guard line does NOT stop the lines after
+	@# it — the first version of this fell straight through into cppcheck.
+	@#
+	@# cppcheck being installed is not enough either: the Haiku package is
+	@# currently unrunnable (missing libcli.so), so it is probed by actually
+	@# running it, and we fall back to clang-tidy rather than skipping
+	@# static analysis altogether, which is what used to happen.
+	@#
+	@# src/gtab is vendored third-party code (Genio/WP2 tab widget) and is
+	@# excluded: it is not written to our lint settings, and cppcheck reports
+	@# Haiku's own B_PRIi32 as an [unknownMacro] error there because it has
+	@# not been given the platform headers. Excluding the directory rather
+	@# than suppressing unknownMacro keeps that check live in our own sources.
+	@if command -v cppcheck >/dev/null 2>&1 && cppcheck --version >/dev/null 2>&1; then \
+	    echo "=== cppcheck: static analysis ==="; \
+	    cppcheck --enable=warning,performance,portability \
+	        --error-exitcode=1 \
+	        --suppress=missingIncludeSystem \
+	        --suppress=unusedFunction \
+	        --suppress=knownConditionTrueFalse \
+	        --suppress=variableScope \
+	        --suppress=useStlAlgorithm \
+	        --suppress=unmatchedSuppression \
+	        --suppress=normalCheckLevelMaxBranches \
+	        --inline-suppr \
+	        --quiet \
+	        -i $(SRCDIR)/gtab \
+	        $(SRCDIR)/ && echo "cppcheck passed."; \
+	else \
+	    echo "cppcheck unusable (known HaikuPorts packaging bug) — using clang-tidy"; \
+	    $(MAKE) --no-print-directory lint-tidy; \
+	fi
 
 # flawfinder — security audit for dangerous function patterns (CWE).
 # Minimum level 3 surfaces real concerns only:

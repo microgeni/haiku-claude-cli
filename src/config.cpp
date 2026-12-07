@@ -12,9 +12,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __HAIKU__
+#include <cerrno>
+#include <fs_attr.h>       // fs_read_attr / fs_write_attr / fs_remove_attr
+#include <Errors.h>        // B_ENTRY_NOT_FOUND
+#include <TypeConstants.h> // B_STRING_TYPE
+#endif
+
 #include "oauth.h"
 #include "paths.h"
 #include "skills.h"
+#include "skill_review.h"
 #include "agents.h"
 #include "api.h"       // api::g_plan_mode (plan-mode directive)
 #include "history_util.h"
@@ -313,6 +321,10 @@ Config Load() {
 			cfg.history_max_messages = j["history_max_messages"].get<int>();
 		if (j.contains("thinking_budget") && j["thinking_budget"].is_number_integer())
 			cfg.thinking_budget = j["thinking_budget"].get<int>();
+		if (j.contains("cli_layout") && j["cli_layout"].is_string())
+			cfg.cli_layout = j["cli_layout"].get<std::string>();
+		if (j.contains("editor") && j["editor"].is_string())
+			cfg.editor = j["editor"].get<std::string>();
 		if (j.contains("system"))     cfg.system     = j["system"].get<std::string>();
 		if (j.contains("show_usage")) cfg.show_usage = j["show_usage"].get<bool>();
 		if (j.contains("prices"))       cfg.prices      = j["prices"];
@@ -363,6 +375,7 @@ Config Load() {
 			cfg.compact_auto_threshold = j["compact"].value("auto_threshold", 0.8);
 			cfg.compact_context_window = j["compact"].value("context_window", 0);
 		}
+		cfg.skill_review_interval = j.value("skill_review_interval", 10);
 	} catch (const json::exception& e) {
 		std::cerr << "warning: failed to parse " << paths::ConfigPath() << ": " << e.what() << "\n";
 	}
@@ -370,6 +383,12 @@ Config Load() {
 }
 
 bool ApplyToolPolicy(const Config& cfg) {
+	// Not a tool permission, but this is the one function both front-ends
+	// call with a parsed Config, which is exactly why it exists. Setting
+	// it here means the post-turn skill review is configurable in the CLI
+	// and the GUI without either front-end knowing about it.
+	skill_review::SetInterval(cfg.skill_review_interval);
+
 	if (!cfg.allow_destructive_tools) return false;
 
 	// Both globals are set. g_ludicrous_mode is what the permission gates
@@ -467,7 +486,10 @@ SystemTiers ComposeSystemTiers(const std::string& flag_system,
 	// being user-editable: they change rarely, and when they do the
 	// cache simply misses once and re-warms on the following turn.
 	append(tiers.stable, LoadOptionalFile(paths::UserMemoryPath()));
-	append(tiers.stable, LoadOptionalFile(paths::ProjectMemoryPath()));
+	// The project's own CLAUDE.md, from the directory THIS session works in
+	// — not the process cwd, which in the GUI is merely where the app was
+	// launched and is shared by every tab.
+	append(tiers.stable, LoadOptionalFile(paths::ProjectMemoryPath(working_dir)));
 	append(tiers.stable, BfsSystemBlock());
 	append(tiers.stable, BehaviorSystemBlock());
 	append(tiers.stable, skills::SystemBlock());
@@ -486,7 +508,7 @@ SystemTiers ComposeSystemTiers(const std::string& flag_system,
 	// mid-session (/plan, /execute), and anything that can change between
 	// turns must sit after the stable cache breakpoint or every toggle
 	// would invalidate the whole cached prefix.
-	if (api::g_plan_mode.load(std::memory_order_relaxed)) {
+	if (api::PlanModeActive()) {
 		append(tiers.volatileTier,
 			"PLAN MODE IS ACTIVE. Do not modify anything. You have only "
 			"read-only tools (no Bash, Write, Edit, or other state-changing "
@@ -510,6 +532,101 @@ SystemTiers ComposeSystemTiers(const std::string& flag_system,
 	}
 
 	return tiers;
+}
+
+// See config.h for the precedence and why it lives in exactly one place.
+std::string ResolveWorkingDir(const std::string& session_dir,
+                              const std::string& project_dir) {
+	auto trimmed = [](const std::string& in) {
+		const size_t first = in.find_first_not_of(" \t\n\r");
+		if (first == std::string::npos) return std::string();
+		const size_t last = in.find_last_not_of(" \t\n\r");
+		return in.substr(first, last - first + 1);
+	};
+
+	const std::string session = trimmed(session_dir);
+	if (!session.empty()) return session;
+	return trimmed(project_dir);
+}
+
+// See config.h for the precedence and why it lives in exactly one place.
+std::string ResolveModel(const std::string& role_model,
+                         const std::string& project_default,
+                         const std::string& config_model,
+                         const std::string& last_used) {
+	auto trimmed = [](const std::string& in) {
+		const size_t first = in.find_first_not_of(" \t\n\r");
+		if (first == std::string::npos) return std::string();
+		const size_t last = in.find_last_not_of(" \t\n\r");
+		return in.substr(first, last - first + 1);
+	};
+
+	const std::string role = trimmed(role_model);
+	if (!role.empty()) return role;
+
+	const std::string project = trimmed(project_default);
+	if (!project.empty()) return project;
+
+	// Only a config model that differs from the built-in default counts as
+	// a deliberate pin; the default itself means "no opinion" and must not
+	// outrank a remembered choice.
+	const std::string cfg = trimmed(config_model);
+	if (!cfg.empty() && cfg != kDefaultModel) return cfg;
+
+	const std::string last = trimmed(last_used);
+	if (!last.empty()) return last;
+
+	return kDefaultModel;
+}
+
+const char* const kProjectDefaultModelAttr = "claude:default_model";
+
+std::string ReadProjectDefaultModel(const std::string& projectDir) {
+#ifdef __HAIKU__
+	if (projectDir.empty()) return {};
+	const int fd = open(projectDir.c_str(), O_RDONLY);
+	if (fd < 0) return {};
+	// Sized for a model id; anything longer is not one and is ignored.
+	char buf[256];
+	const ssize_t n = fs_read_attr(fd, kProjectDefaultModelAttr,
+	                               B_STRING_TYPE, 0, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) return {};
+	buf[n] = '\0';
+	// Stored NUL-terminated (as addattr does), so the string ends at the
+	// first NUL regardless of how many bytes the attribute holds.
+	return std::string(buf);
+#else
+	(void)projectDir;
+	return {};
+#endif
+}
+
+bool WriteProjectDefaultModel(const std::string& projectDir,
+                              const std::string& model) {
+#ifdef __HAIKU__
+	if (projectDir.empty()) return false;
+	const int fd = open(projectDir.c_str(), O_RDONLY);
+	if (fd < 0) return false;
+	bool ok;
+	if (model.empty()) {
+		// Removing a missing attribute is not a failure: the end state is
+		// what was asked for.
+		ok = fs_remove_attr(fd, kProjectDefaultModelAttr) == 0
+		     || errno == B_ENTRY_NOT_FOUND;
+	} else {
+		const ssize_t n = fs_write_attr(fd, kProjectDefaultModelAttr,
+		                                B_STRING_TYPE, 0,
+		                                model.c_str(), model.size() + 1);
+		ok = n == static_cast<ssize_t>(model.size() + 1);
+	}
+	close(fd);
+	return ok;
+#else
+	(void)projectDir;
+	(void)model;
+	return false;
+#endif
 }
 
 std::string ComposeSystem(const std::string& flag_system,
@@ -553,6 +670,16 @@ std::string SanitizeUtf8(const std::string& s) {
 			if ((p[k] & 0xC0) != 0x80) { ok = false; break; }
 		}
 		if (!ok) { out += "\xEF\xBF\xBD"; ++p; continue; }
+
+		// Reject what nlohmann rejects: overlong forms (C0/C1, E0 80..9F,
+		// F0 80..8F), UTF-16 surrogates (ED A0..BF) and > U+10FFFF.
+		if (c == 0xC0 || c == 0xC1 || c > 0xF4 ||
+		    (c == 0xE0 && p[1] < 0xA0) ||
+		    (c == 0xED && p[1] > 0x9F) ||
+		    (c == 0xF0 && p[1] < 0x90) ||
+		    (c == 0xF4 && p[1] > 0x8F)) {
+			out += "\xEF\xBF\xBD"; ++p; continue;
+		}
 
 		for (int k = 0; k <= need; ++k) out += static_cast<char>(p[k]);
 		p += need + 1;

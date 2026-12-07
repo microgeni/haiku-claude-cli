@@ -81,12 +81,28 @@ public:
 
 	// Called by ChatWindow::MessageReceived(MSG_ASK_PERM) on the main
 	// thread after BAlert::Go() returns. Unblocks the worker thread.
+	// Idempotent: only the first call for a given prompt posts the
+	// semaphore, so a reply racing with ReleasePending() cannot leave the
+	// count at 2 and let the *next* prompt through unanswered.
 	void DeliverPermissionReply(bool granted);
 
 	// Called by ChatWindow on the main thread after the choice modal
 	// closes. `index` is the 0-based chosen option, or -1 if cancelled.
-	// Unblocks the worker thread parked in AskChoice().
+	// Unblocks the worker thread parked in AskChoice(). Idempotent, as
+	// DeliverPermissionReply.
 	void DeliverChoiceReply(int index);
+
+	// Release a worker parked on an unanswered prompt, as a denial.
+	//
+	// Needed because a prompt can outlive the user's interest in it: Stop
+	// sets the cancel flag but the worker is in sem_wait, not in the API
+	// call, so it never observes it; and closing the tab (or quitting)
+	// joins a thread that is parked forever. Both used to hang. Safe to
+	// call when nothing is pending — it does nothing.
+	void ReleasePending();
+
+	// True while the worker is blocked waiting for an answer.
+	bool IsPromptPending() const { return fPending.load(); }
 
 private:
 	BMessenger         fWindow;
@@ -96,6 +112,10 @@ private:
 	// cancelled). Shares fPermSem because permission and choice prompts
 	// never overlap — both block the single worker thread.
 	std::atomic<int>   fChoiceResult { -1 };
+	// True between posting a prompt to the main thread and the reply that
+	// releases the worker. Guards the sem_post so exactly one of
+	// Deliver*Reply / ReleasePending can wake the worker per prompt.
+	std::atomic<bool>  fPending { false };
 	// Set to true when fPermSem has been initialised.
 	bool               fPermSemReady { false };
 };

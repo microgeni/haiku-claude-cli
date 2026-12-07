@@ -28,9 +28,12 @@
 #include "repl.h"
 #include "sse_parser.h"
 #include "stats.h"
+#include "skill_review.h"
+#include "subagent.h"
 #include "terminal_sink.h"
 #include "tools.h"
 #include "tui.h"
+#include "turn_queue.h"
 
 // Shared cancellation flag used across tools.cpp and api.cpp. Lives
 // at global scope so the SIGINT handler (C callback) can write it.
@@ -53,7 +56,29 @@ bool g_allow_destructive_tools           = false;
 std::atomic<bool> g_ludicrous_mode       { false };
 std::atomic<int>  g_thinking_budget      { 0 };
 std::atomic<bool> g_plan_mode            { false };
+// Rate-limit headers from the LAST response, for /status. Guarded: the
+// header callback runs on whichever thread is streaming, and the GUI
+// streams several turns at once (the front tab, delegated turns, scheduled
+// jobs). Two unlocked writers corrupted the map's heap and debug_server
+// killed the team — seen as the app "quitting itself" mid-session
+// (syslog 2026-10, free() abort under HeaderCallback). Everything goes
+// through these two functions; the map itself is file-local.
+namespace {
+std::mutex g_rate_headers_mutex;
 std::map<std::string, std::string> g_last_rate_headers;
+} // namespace
+
+void NoteRateHeader(const std::string& name, const std::string& value)
+{
+	std::lock_guard<std::mutex> lock(g_rate_headers_mutex);
+	g_last_rate_headers[name] = value;
+}
+
+std::map<std::string, std::string> LastRateHeaders()
+{
+	std::lock_guard<std::mutex> lock(g_rate_headers_mutex);
+	return g_last_rate_headers;
+}
 
 std::unordered_set<std::string>& AlwaysAllowed() {
 	static std::unordered_set<std::string> s;
@@ -62,17 +87,28 @@ std::unordered_set<std::string>& AlwaysAllowed() {
 
 namespace {
 
+// Per-turn cancel flag for the calling thread; null means "use the
+// process-global g_interrupted". See api.h.
+thread_local std::atomic<bool>* tl_cancel = nullptr;
+
+// Per-session plan mode for the calling thread; null means "use the
+// process-global g_plan_mode". See api.h.
+thread_local const bool* tl_plan_mode = nullptr;
+
 constexpr const char* kApiUrl      = "https://api.anthropic.com/v1/messages";
 constexpr const char* kOAuthSystem = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 extern "C" void handle_sigint(int) {
+	// Async-signal-safe: writes the sig_atomic_t global directly. A GUI
+	// session's own flag is not reachable (or safe) from here, and the CLI
+	// is the only context that receives SIGINT anyway.
 	g_interrupted = 1;
 }
 
 int xfer_callback(void* /*clientp*/,
 				  curl_off_t /*dltotal*/, curl_off_t /*dlnow*/,
 				  curl_off_t /*ultotal*/, curl_off_t /*ulnow*/) {
-	return g_interrupted ? 1 : 0;
+	return Interrupted() ? 1 : 0;
 }
 
 // RAII helper that puts stdin into cbreak mode during an in-flight
@@ -104,6 +140,8 @@ public:
 			return;
 		}
 
+		TakeEarlyInput();
+
 		// Self-pipe used by pause() to kick the background thread out of
 		// its poll() call immediately rather than waiting up to 100 ms
 		// for the poll timeout to expire.  Without this, pause() could
@@ -119,6 +157,16 @@ public:
 		}
 
 		fRunning.store(true);
+		// From here on, this guard is the sole owner of hardware cursor
+		// visibility until it is torn down: Spinner and ClaudePrompt()
+		// stop restoring it themselves (tui::SetGuardOwnsCursor), so the
+		// only cursor on screen for the rest of the turn is the draft
+		// row's reverse-video block. Set only after every earlier
+		// early-return above, so a guard that never actually starts
+		// (no tty, raw-mode setup failed) leaves cursor ownership with
+		// whoever already had it.
+		tui::SetGuardOwnsCursor(true);
+		tui::HideCursor();
 		fThread = std::thread([this]() {
 			while (fRunning.load()) {
 				// When paused, spin on a short sleep without touching
@@ -129,6 +177,24 @@ public:
 					continue;
 				}
 				fPausedAck.store(false);
+
+				// Re-assert the hidden hardware cursor on every live
+				// iteration (~10x/sec while idle). The live draft row
+				// drawn below is the only cursor the user should see
+				// during a turn, but several things can turn the real
+				// one back on mid-turn without knowing a turn is still
+				// in progress: the "thinking" Spinner shows it again
+				// the moment it stops (as soon as the first text/
+				// thinking chunk arrives, often long before the turn
+				// ends), and AskPermission's SelectOption menu always
+				// restores it on teardown so it behaves correctly when
+				// used *outside* a turn (e.g. /model). Rather than
+				// teach every such caller about the live-prompt feature,
+				// this thread — alive for exactly the turn's duration —
+				// just insists the cursor stay off, so any reveal is
+				// undone within one poll tick. A no-op when it is
+				// already hidden.
+				tui::HideCursor();
 
 				struct pollfd pfds[2] {};
 				pfds[0].fd     = fTtyFd;      // real tty — ESC/Ctrl+X detection
@@ -161,15 +227,45 @@ public:
 				// lone-byte case as cancel so a twitchy arrow-key
 				// press during streaming doesn't kill the turn.
 				if (n == 1 && buf[0] == '\x1b') {
-					g_interrupted = 1;
+					RequestInterrupt();
 					return;
 				}
 				// Ctrl+X (0x18) — cancel and restore input to the
 				// edit buffer ("amend" rather than discard).
 				if (n == 1 && buf[0] == '\x18') {
 					g_cancel_retype = 1;
-					g_interrupted   = 1;
+					RequestInterrupt();
 					return;
+				}
+
+				// Anything else typed during the turn is offered to the
+				// draft collector, so a "do this next" typed while
+				// watching a long turn can be queued with Tab instead
+				// of being drained away at the prompt. Esc and Ctrl+X
+				// are handled above and never reach here; turn_queue
+				// ignores the remaining control bytes itself.
+				//
+				// Multi-byte reads are fed byte by byte so a pasted
+				// fragment or a UTF-8 character arrives intact.
+				for (ssize_t i = 0; i < n; ++i) {
+					const auto action = turn_queue::Feed(buf[i]);
+					if (action == turn_queue::Action::kBuffered) {
+						// Repaint the live prompt. Safe from this
+						// thread: DrawDraftRow takes tui::OutputLock,
+						// and the input row sits outside the scroll
+						// region the streamed output writes into.
+						tui::DrawDraftRow(tui::UserPrompt(),
+						                  turn_queue::Draft(),
+						                  turn_queue::DraftCursor());
+					} else if (action == turn_queue::Action::kQueued) {
+						tui::DrawDraftRow(tui::UserPrompt(), "", 0);
+						// The row has just emptied; the count in the
+						// status row is the only sign the message was
+						// kept. Refresh it now rather than at the next
+						// streamed chunk, which during a tool call may
+						// be a long way off.
+						tui::RecomposeStatusNow();
+					}
 				}
 			}
 		});
@@ -187,6 +283,17 @@ public:
 		if (fWakePipe[1] >= 0) { ::close(fWakePipe[1]); fWakePipe[1] = -1; }
 		if (fSavedValid) {
 			tcsetattr(fTtyFd, TCSANOW, &fSaved);
+			// Hand cursor-visibility ownership back and show it:
+			// the thread that could still re-hide it has already been
+			// joined, so this is the end state, not a step some other
+			// re-hide will undo. Callers that loop back to an
+			// interactive prompt (session.cpp) redundantly show it
+			// again themselves, which is harmless; callers that don't
+			// (one-shot `-p`, a single Task-tool round) still need it
+			// restored here or the terminal is left with a hidden
+			// cursor after the process exits.
+			tui::SetGuardOwnsCursor(false);
+			tui::ShowCursor();
 		}
 	}
 
@@ -211,12 +318,58 @@ public:
 	void resume() {
 		fPausedAck.store(false);
 		fPaused.store(false);
+		// Close the gap between SelectOption's teardown (which always
+		// shows the cursor, correct for its callers outside a turn)
+		// and the poll thread's next iteration, which would otherwise
+		// re-hide it up to ~100 ms later — long enough to see it blink.
+		tui::HideCursor();
 	}
 
 	EscInterruptGuard(const EscInterruptGuard&) = delete;
 	EscInterruptGuard& operator=(const EscInterruptGuard&) = delete;
 
 private:
+	// Deal with whatever was already waiting on the tty when the guard
+	// took it over: keys pressed between Enter and now. Runs on the
+	// constructing thread, before the poll thread exists.
+	//
+	// These used to be thrown away by a tcflush() in SendWithTools, so
+	// anything typed or pasted in the first tenth of a second of a turn
+	// vanished. The flush was there for one case, which is kept: a lone
+	// Esc or Ctrl+X left in the buffer would be read by the new thread
+	// and cancel the turn that is only now starting. Bytes read here
+	// are never treated as a cancel, and a buffer that is nothing but
+	// one of those two keys is dropped.
+	//
+	// Everything else is offered to the draft, which ignores it unless
+	// a turn's collector is open (one-shot mode, a remote turn).
+	void TakeEarlyInput() {
+		std::string early;
+		char buf[64];
+		while (early.size() < 4096) {
+			struct pollfd pfd {};
+			pfd.fd     = fTtyFd;
+			pfd.events = POLLIN;
+			if (::poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) break;
+			const ssize_t n = ::read(fTtyFd, buf, sizeof(buf));
+			if (n <= 0) break;
+			early.append(buf, static_cast<size_t>(n));
+		}
+		if (early.empty()) return;
+		if (early.size() == 1 && (early[0] == '\x1b' || early[0] == '\x18'))
+			return;
+
+		bool changed = false;
+		for (const char byte : early) {
+			if (turn_queue::Feed(byte) != turn_queue::Action::kIgnored)
+				changed = true;
+		}
+		if (changed) {
+			tui::DrawDraftRow(tui::UserPrompt(), turn_queue::Draft(),
+			                  turn_queue::DraftCursor());
+		}
+	}
+
 	std::atomic<bool> fRunning   { false };
 	std::atomic<bool> fPaused    { false };
 	std::atomic<bool> fPausedAck { false };
@@ -231,6 +384,7 @@ private:
 
 // Definition of the global declared extern in api.h.
 EscInterruptGuardHandle* g_active_esc_guard = nullptr;
+std::atomic<bool>        g_suppress_esc_guard{false};
 
 // StreamState and ProcessSseEvent moved to sse_parser.{h,cpp} so the SSE
 // state machine can be unit-tested without a live connection. Included via
@@ -254,7 +408,7 @@ size_t HeaderCallback(char* buffer, size_t size, size_t nitems, void* /*userp*/)
 	while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
 		value.erase(0, 1);
 	}
-	g_last_rate_headers[name] = value;
+	NoteRateHeader(name, value);
 	return total;
 }
 
@@ -325,7 +479,7 @@ std::string ShortInputSummary(const json& input) {
 }
 
 InterruptGuard::InterruptGuard() {
-	g_interrupted = 0;
+	ClearInterrupt();
 	struct sigaction sa {};
 	sa.sa_handler = handle_sigint;
 	sigemptyset(&sa.sa_mask);
@@ -469,6 +623,55 @@ void ApplyMessageCacheMarkers(json& messages, int budget) {
 
 } // namespace
 
+
+ScopedCancelFlag::ScopedCancelFlag(std::atomic<bool>* flag)
+	: fPrev(tl_cancel)
+{
+	tl_cancel = flag;
+}
+
+ScopedCancelFlag::~ScopedCancelFlag()
+{
+	tl_cancel = fPrev;
+}
+
+bool Interrupted()
+{
+	if (tl_cancel != nullptr) return tl_cancel->load(std::memory_order_relaxed);
+	return g_interrupted != 0;
+}
+
+void RequestInterrupt()
+{
+	if (tl_cancel != nullptr) tl_cancel->store(true, std::memory_order_relaxed);
+	else                      g_interrupted = 1;
+}
+
+void ClearInterrupt()
+{
+	if (tl_cancel != nullptr) tl_cancel->store(false, std::memory_order_relaxed);
+	else                      g_interrupted = 0;
+}
+
+
+ScopedPlanMode::ScopedPlanMode(bool on)
+	: fPrev(tl_plan_mode)
+	, fOwned(on)
+{
+	tl_plan_mode = &fOwned;
+}
+
+ScopedPlanMode::~ScopedPlanMode()
+{
+	tl_plan_mode = fPrev;
+}
+
+bool PlanModeActive()
+{
+	if (tl_plan_mode != nullptr) return *tl_plan_mode;
+	return g_plan_mode.load(std::memory_order_relaxed);
+}
+
 SendResult SendConversation(config::Auth auth, const std::string& model,
                             int max_tokens, const json& messages,
                             const std::string& custom_system, bool include_tools,
@@ -564,7 +767,10 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 	std::string body_str;
 	try {
-		body_str = body.dump();
+		// Messages (tool results, resumed history) are not pre-sanitized,
+		// so replace any invalid byte with U+FFFD instead of throwing
+		// type_error.316 and aborting the whole turn.
+		body_str = body.dump(-1, ' ', false, json::error_handler_t::replace);
 	} catch (const json::exception& e) {
 		std::cerr << "\nerror: failed to serialize request body: " << e.what() << "\n"
 				  << "  (hint: a system prompt or message may contain invalid UTF-8)\n";
@@ -584,8 +790,10 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 	StreamState state;
 	state.sink = &sink;
-	// Wire the live token counter to the sink's spinner.
-	if (auto* ts = dynamic_cast<TerminalSink*>(&sink))
+	// Wire the live token counter to the sink's spinner. Asks the sink
+	// for its terminal rather than casting, so a TeeSink can answer for
+	// the TerminalSink it wraps.
+	if (auto* ts = sink.AsTerminalSink())
 		ts->SetLiveInputTokens(&state.input_tokens);
 
 	curl_easy_setopt(curl, CURLOPT_URL, kApiUrl);
@@ -605,7 +813,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 60L);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 30L);
 
-	g_interrupted = 0;
+	ClearInterrupt();
 	// ESC guard covers just the curl transfer. When called from
 	// SendWithTools, g_active_esc_guard is already set and the outer
 	// guard's thread is handling ESC detection for the whole turn —
@@ -622,13 +830,13 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		res = curl_easy_perform(curl);
 		// Stop the spinner (lives in TerminalSink) now that the HTTP
 		// transfer is done.
-		if (auto* ts = dynamic_cast<TerminalSink*>(&sink)) ts->Flush();
+		if (auto* ts = sink.AsTerminalSink()) ts->Flush();
 	}
 	long http_status = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
 	curl_slist_free_all(headers);
 
-	if (g_interrupted) {
+	if (Interrupted()) {
 		std::cout << "\n";
 		sink.OnMeta("[interrupted]");
 		return {1, state.text, state.input_tokens.load(), state.output_tokens.load(),
@@ -645,7 +853,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			res == CURLE_GOT_NOTHING ||
 			res == CURLE_RECV_ERROR ||
 			res == CURLE_SEND_ERROR;
-		if (curl_retryable && !g_interrupted && attempt < kMaxRetries) {
+		if (curl_retryable && !Interrupted() && attempt < kMaxRetries) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
 			            + "/" + std::to_string(kMaxRetries)
@@ -653,7 +861,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + curl_easy_strerror(res) + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " curl=" + std::to_string(res));
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -675,7 +883,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 
 		if (http_status == 401
 			&& auth.kind == config::AuthKind::OAuth
-			&& !g_interrupted
+			&& !Interrupted()
 			&& attempt < kMaxRetries) {
 			sink.OnDiag("[HTTP 401 — refreshing OAuth token and retrying]");
 			config::LogLine("HTTP 401 — attempting token refresh (attempt="
@@ -690,7 +898,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		}
 
 		const bool http_retryable =
-			(http_status == 429 || http_status >= 500) && !g_interrupted;
+			(http_status == 429 || http_status >= 500) && !Interrupted();
 		if (http_retryable && attempt < kMaxRetries) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
@@ -699,7 +907,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + std::to_string(http_status) + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " http=" + std::to_string(http_status));
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -740,7 +948,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		const bool stream_retryable =
 			(state.stream_error_type == "overloaded_error"
 			 || state.stream_error_type == "api_error")
-			&& !g_interrupted && attempt < kMaxRetries;
+			&& !Interrupted() && attempt < kMaxRetries;
 		if (stream_retryable) {
 			const int delay = kBaseDelay << (attempt - 1);
 			sink.OnDiag("[retry " + std::to_string(attempt)
@@ -749,7 +957,7 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 			            + state.stream_error_type + "]");
 			config::LogLine("retry attempt=" + std::to_string(attempt)
 					 + " stream_error=" + state.stream_error_type);
-			for (int slept = 0; slept < delay && !g_interrupted; slept += 100)
+			for (int slept = 0; slept < delay && !Interrupted(); slept += 100)
 				std::this_thread::sleep_for(std::chrono::milliseconds(
 					std::min(100, delay - slept)));
 			continue;
@@ -810,22 +1018,40 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	}
 	OutputSink& sink = *sink_in;
 
+	// Make this turn's credentials, model and system prompt available to
+	// StartTask, which spawns a sub-turn from a worker thread and so
+	// cannot reach them the way the inline `Task` case below does.
+	// Installed here, in the one function both the CLI and the GUI drive
+	// turns through, so neither front-end needs to know about it. Scoped,
+	// thread-local and restoring — a nested turn (GUI Ask) nests.
+	subagent::ScopedSpawnParams spawn_params(subagent::SpawnParams{
+		auth, model, max_tokens, custom_system});
+
 	SendResult aggregate;
 	aggregate.exit_code = 0;
 
-	// Clear any stale interrupt and flush the tty input queue BEFORE
-	// starting the EscInterruptGuard thread. This eliminates the
-	// race where a stale ESC byte left in the kernel tty buffer is
-	// read by the new guard thread and sets g_interrupted=1 AFTER
-	// the main thread's g_interrupted=0 clear.
-	g_interrupted = 0;
-	if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
+	// Clear any stale interrupt BEFORE starting the EscInterruptGuard
+	// thread. A stale ESC byte left in the kernel tty buffer must not
+	// be read by the new guard thread and set g_interrupted=1 AFTER
+	// this clear. The guard sees to that itself now, as it takes the
+	// tty over (TakeEarlyInput): it reads what is waiting without
+	// treating it as a cancel, and keeps it as type-ahead, where a
+	// tcflush() here discarded everything typed since Enter.
+	ClearInterrupt();
 
 	// Keep stdin in cbreak mode for the entire multi-turn tool loop
 	// so Esc is detected not just during HTTP streaming but also
 	// while tools are executing (Bash, WebFetch, etc.).
-	EscInterruptGuard esc_guard;
-	g_active_esc_guard = &esc_guard;
+	// Suppressed on the live-prompt path, where libedit owns the tty
+	// for the duration of the turn (see api.h).
+	std::unique_ptr<EscInterruptGuard> esc_guard;
+	if (!g_suppress_esc_guard.load()) {
+		esc_guard = std::make_unique<EscInterruptGuard>();
+		g_active_esc_guard = esc_guard.get();
+	} else if (isatty(STDIN_FILENO)) {
+		// No guard to take the pending input, so discard it as before.
+		tcflush(STDIN_FILENO, TCIFLUSH);
+	}
 	struct EscGuardScope {
 		~EscGuardScope() { g_active_esc_guard = nullptr; }
 	} esc_guard_scope;
@@ -833,9 +1059,15 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 	// Iterations consumed by this turn. Only non-read-only tool rounds
 	// count; see kMaxToolIterations.
 	int iterations_used = 0;
+	// ALL tool rounds this turn, read-only included. This is the signal
+	// the post-turn skill review triggers on, and it deliberately differs
+	// from iterations_used: a turn that spent fifteen rounds reading its
+	// way to an understanding changed nothing, so it is refunded against
+	// the budget, but its route is exactly what is worth recording.
+	int tool_rounds = 0;
 
 	while (true) {
-		if (g_interrupted) {
+		if (Interrupted()) {
 			sink.OnMeta("[interrupted]");
 			aggregate.exit_code = 1;
 			return aggregate;
@@ -890,6 +1122,31 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 				sink.OnError("unexpected stop_reason=" + result.stop_reason);
 				config::LogLine("stop_reason=" + result.stop_reason);
 			}
+			// ── The post-turn skill review ───────────────────────────
+			// Fired HERE and nowhere else: this is the one exit where the
+			// turn ran to completion and produced a real answer. The
+			// interrupt, transport-error and iteration-cap exits above
+			// all return early and deliberately skip it — a turn the user
+			// killed, or one that was cut off mid-investigation, has no
+			// finished procedure in it to record, and reviewing it would
+			// invite exactly the "wrote up a sequence of failures as a
+			// workflow" outcome the review prompt warns against.
+			//
+			// Spawned after the final text has already reached the sink,
+			// on a detached thread, so it adds nothing to the latency the
+			// user feels. Failure to spawn is logged and ignored: losing a
+			// review costs a skill, and must never cost the turn.
+			if (skill_review::ShouldReview(tool_rounds)) {
+				std::string review_err;
+				const std::string id =
+					subagent::StartSkillReview(messages, &review_err);
+				if (id.empty()) {
+					config::LogLine("skill review not started: " + review_err);
+				} else {
+					config::LogLine("skill review " + id + " started after "
+						+ std::to_string(tool_rounds) + " tool rounds");
+				}
+			}
 			return aggregate;
 		}
 
@@ -905,23 +1162,42 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 
 			if (!tools::IsReadOnly(tname)) round_was_mutating = true;
 
-			const std::string tool_notice = "[tool: " + tname + " " + ShortInputSummary(tinput) + "]";
-			sink.OnMeta(tool_notice);
-			config::LogLine("tool " + tname + " input=" + ShortInputSummary(tinput));
+			const std::string tool_detail = ShortInputSummary(tinput);
+			sink.OnToolBegin(tname, tool_detail);
+			config::LogLine("tool " + tname + " input=" + tool_detail);
+
+			// Wall-clock cost of this call, reported on the completed row.
+			const auto tool_t0 = std::chrono::steady_clock::now();
+			auto tool_elapsed = [&tool_t0]() {
+				return std::chrono::duration<double>(
+					std::chrono::steady_clock::now() - tool_t0).count();
+			};
+			// Emit the one completed-call row for this tool.
+			auto emit_tool_row = [&](const tools::ToolResult& r,
+			                         const std::string& note) {
+				OutputSink::ToolRow row;
+				row.name    = tname;
+				row.detail  = tools::ArgSummary(tname, tinput, 0);
+				row.seconds = tool_elapsed();
+				row.ok      = !r.is_error;
+				row.bytes   = r.content.size();
+				row.note    = note;
+				sink.OnToolRow(row);
+			};
 
 			tools::ToolResult tres;
 			const json pre_payload = { {"tool_input", tinput} };
 			if (hooks::Fire(hooks::Event::PreToolUse, pre_payload, tname) == hooks::Outcome::Block) {
 				tres.content  = "hook blocked " + tname;
 				tres.is_error = true;
-				sink.OnMeta("[tool: " + tname + " -> blocked by hook]");
+				emit_tool_row(tres, "blocked by hook");
 			} else if (std::string denial;
 			           sink.AskPermission(tname, tinput, &denial) == Permission::Deny) {
 				tres.content  = denial.empty()
 				              ? "user denied permission to run " + tname
 				              : denial;
 				tres.is_error = true;
-				sink.OnMeta("[tool: " + tname + " -> denied]");
+				emit_tool_row(tres, "denied");
 			} else if (tname == "Task") {
 				const std::string sub_prompt = tinput.value("prompt", std::string{});
 				if (sub_prompt.empty()) {
@@ -942,14 +1218,12 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 						tinput.value("description", std::string{"sub-agent"});
 					if (agent) sub_label = agent->name + ": " + sub_label;
 
-					// The sub-agent's system prompt is the parent system
-					// (so memory/behavior still apply) with the agent's
-					// body prepended as its specialization.
-					std::string sub_system = custom_system;
-					if (agent && !agent->prompt.empty()) {
-						sub_system = agent->prompt
-						           + (custom_system.empty() ? "" : "\n\n" + custom_system);
-					}
+					// The agent's body as its specialization, on top of what
+					// a sub-agent inherits: project memory and the user's
+					// instructions — never the CALLER's identity and persona
+					// (subagent.h, "What a sub-agent inherits").
+					const std::string sub_system =
+						subagent::SubAgentSystem(agent, custom_system);
 					const std::string sub_model =
 						agent ? agents::ResolveModel(*agent, model) : model;
 
@@ -977,9 +1251,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 						aggregate.output_tokens += sub.output_tokens;
 					}
 				}
-				sink.OnMeta(tres.is_error
-					? "[tool: Task -> error]"
-					: "[tool: Task -> " + std::to_string(tres.content.size()) + " bytes]");
+				emit_tool_row(tres, {});
 				hooks::Fire(hooks::Event::PostToolUse,
 				            json{{"tool_input", tinput}, {"tool_result", tres.content},
 				                 {"is_error", tres.is_error}}, tname);
@@ -988,15 +1260,13 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 				// CLI's TerminalSink ignores this phase string; the GUI tool
 				// log shows the whole command (no "…" truncation).
 				const std::string args = tools::ArgSummary(tname, tinput, 0);
-				std::string phase = "\xF0\x9F\x94\xA7 running " + tname;
+				std::string phase = "\xE2\x96\xB8 running " + tname; // U+25B8; astral emoji render blank on Haiku
 				if (!args.empty()) phase += ": " + args;
 				phase += "\xE2\x80\xA6";
 				sink.OnToolStatus(phase);
 				tres = tools::Run(tname, tinput);
 				sink.OnToolStatus("");   // done
-				sink.OnMeta(tres.is_error
-					? "[tool: " + tname + " -> error]"
-					: "[tool: " + tname + " -> " + std::to_string(tres.content.size()) + " bytes]");
+				emit_tool_row(tres, {});
 				hooks::Fire(hooks::Event::PostToolUse,
 				            json{{"tool_input", tinput}, {"tool_result", tres.content},
 				                 {"is_error", tres.is_error}}, tname);
@@ -1066,6 +1336,7 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 
 		if (tool_results.empty()) return aggregate;
 		messages.push_back({{"role", "user"}, {"content", tool_results}});
+		++tool_rounds;
 
 		// Spend budget only on rounds that did real work. Read-only
 		// rounds are refunded (never charged), so a research-heavy turn

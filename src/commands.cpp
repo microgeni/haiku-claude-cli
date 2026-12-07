@@ -27,6 +27,7 @@
 #include "stats.h"
 #include "tools.h"
 #include "tui.h"
+#include "usage.h"
 
 namespace commands {
 
@@ -135,7 +136,7 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			"  /memory [user]     open CLAUDE.md in $EDITOR (project by default)\n"
 			"  /stats             lifetime token usage and tool stats\n"
 			"  /doctor            diagnostics: memory, skills, MCP servers, hooks\n"
-			"  /skills            list Agent Skills (invoke one with /skill-name)\n"
+			"  /skills            list Agent Skills (invoke one with /skill-<name>)\n"
 			"                     /skills pin|unpin <name>, /skills prune\n"
 			"  /learn [what]      distill a reusable skill from sources or this session\n"
 			"  /agents            list subagents Claude can delegate to via Task\n"
@@ -382,9 +383,9 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 				  "/learn to distil one from this session]") << "\n";
 			return SlashAction::Continue;
 		}
-		std::string body = "skills (invoke with /<name>):\n";
+		std::string body = "skills (invoke with /skill-<name>):\n";
 		for (const auto& s : all) {
-			body += "  /" + s.name;
+			body += "  /skill-" + s.name;
 			if (s.disableModelInvocation) body += "  (manual)";
 			if (s.pinned)                 body += "  [pinned]";
 			if (!s.state.empty() && s.state != "active")
@@ -519,15 +520,15 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 		return SlashAction::Continue;
 	}
 	if (cmd == "/usage") {
-		auto header = [](const std::string& key) -> std::string {
-			const auto it = api::g_last_rate_headers.find(key);
-			return it == api::g_last_rate_headers.end() ? std::string() : it->second;
-		};
+		// Parsing and clamping live in usage.cpp so this command and the
+		// GUI's Usage view cannot disagree about what the account's
+		// limits are.
+		const usage::Snapshot snap = usage::Current();
 
-		auto render_bar = [](double pct) {
+		auto render_bar = [](int pct) {
 			constexpr int kBarWidth = 50;
-			if (pct < 0.0)   pct = 0.0;
-			if (pct > 100.0) pct = 100.0;
+			if (pct < 0)   pct = 0;
+			if (pct > 100) pct = 100;
 			const int filled = static_cast<int>(pct * kBarWidth / 100.0 + 0.5);
 			std::string out;
 			for (int i = 0; i < filled;                ++i) out += "\u2588";
@@ -535,30 +536,20 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			return out;
 		};
 
-		auto format_reset = [](const std::string& ts_str) {
-			if (ts_str.empty()) return std::string();
-			const time_t ts = static_cast<time_t>(std::atoll(ts_str.c_str()));
-			std::tm tm {};
-			localtime_r(&ts, &tm);
-			char out[64];
-			std::strftime(out, sizeof(out), "%a %b %d at %H:%M (%Z)", &tm);
-			return std::string(out);
-		};
-
-		auto print_window = [&](const std::string& label,
-								const std::string& util_key,
-								const std::string& reset_key) {
-			const std::string util_s  = header(util_key);
-			const std::string reset_s = header(reset_key);
-			if (util_s.empty()) return;
-			const double util = std::atof(util_s.c_str());
-			const double pct  = util * 100.0;
+		auto print_window = [&](const usage::Window& w) {
 			char pct_str[16];
-			std::snprintf(pct_str, sizeof(pct_str), "%3.0f%% used", pct);
-			std::cout << "  " << tui::Bold(label) << "\n"
-					  << "  " << render_bar(pct) << " " << pct_str << "\n"
-					  << "  " << tui::Dim("Resets " + format_reset(reset_s)) << "\n"
-					  << "\n";
+			std::snprintf(pct_str, sizeof(pct_str), "%3d%% used", w.Percent());
+			std::cout << "  " << tui::Bold(w.label) << "\n"
+					  << "  " << render_bar(w.Percent()) << " " << pct_str << "\n";
+			const std::string reset = usage::FormatReset(w.resetAt);
+			if (!reset.empty()) {
+				const std::string left = usage::FormatRemaining(w.resetAt);
+				std::cout << "  "
+						  << tui::Dim("Resets " + reset
+								+ (left.empty() ? "" : "  — in " + left))
+						  << "\n";
+			}
+			std::cout << "\n";
 		};
 
 		// Session summary (our own state).
@@ -575,25 +566,24 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 			in_cost + out_cost);
 		std::cout << tui::Dim(session_buf) << "\n\n";
 
-		if (header("anthropic-ratelimit-unified-5h-utilization").empty()) {
-			std::cout << tui::Dim("(no rate-limit data yet — make a request first)")
-					  << "\n";
+		if (!snap.hasData) {
+			// Tell the two empty states apart: one fixes itself after a
+			// request, the other is a property of the credential and
+			// never will.
+			std::cout << tui::Dim(snap.hasClassicOnly
+					? "(this account reports per-minute API limits, not "
+					  "subscription windows)"
+					: "(no rate-limit data yet — make a request first)")
+				<< "\n";
 			return SlashAction::Continue;
 		}
 
-		print_window("Current session",
-					 "anthropic-ratelimit-unified-5h-utilization",
-					 "anthropic-ratelimit-unified-5h-reset");
-		print_window("Current week (all models)",
-					 "anthropic-ratelimit-unified-7d-utilization",
-					 "anthropic-ratelimit-unified-7d-reset");
-		print_window("Current week (Sonnet only)",
-					 "anthropic-ratelimit-unified-7d_sonnet-utilization",
-					 "anthropic-ratelimit-unified-7d_sonnet-reset");
+		for (const usage::Window& w : snap.windows)
+			print_window(w);
 
-		const std::string claim = header("anthropic-ratelimit-unified-representative-claim");
-		if (!claim.empty()) {
-			std::cout << tui::Dim("  binding window: " + claim) << "\n";
+		if (!snap.representativeClaim.empty()) {
+			std::cout << tui::Dim("  binding window: "
+				+ snap.representativeClaim) << "\n";
 		}
 		return SlashAction::Continue;
 	}
@@ -694,14 +684,35 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 	// .claude/commands/*.md. If a match exists we substitute
 	// {{args}} and hand the expanded text back to the REPL loop.
 	const std::string cmd_name = cmd.substr(1); // drop leading '/'
+
+	// Skills live under a reserved /skill-<name> prefix, checked before
+	// user commands so that nothing can shadow the prefix. Keeping them
+	// out of the bare '/' namespace is what stops a large skill library
+	// from burying the built-in commands in completion.
+	if (cmd_name.rfind("skill-", 0) == 0) {
+		const std::string skillName = cmd_name.substr(6);
+		bool found = false;
+		std::string expanded = skills::Expand(skillName, args, found);
+		// A skill whose own name starts with "skill-" is still reachable:
+		// try the un-stripped name before reporting failure.
+		if (!found)
+			expanded = skills::Expand(cmd_name, args, found);
+		if (found) {
+			passthrough_out = std::move(expanded);
+			return SlashAction::Passthrough;
+		}
+		std::cout << tui::Meta("[no such skill: " + skillName
+			+ " — try /skills]") << "\n";
+		return SlashAction::Continue;
+	}
+
 	if (auto expanded = Expand(cmd_name, args); expanded) {
 		passthrough_out = std::move(*expanded);
 		return SlashAction::Passthrough;
 	}
 
-	// Then user-defined skills (.claude/skills/<name>/SKILL.md). A skill
-	// body is expanded with {{args}} substitution plus !`cmd` dynamic
-	// context injection, then sent as a normal user message.
+	// Bare /<name> still expands a skill, for muscle memory and older
+	// notes, but is no longer advertised or offered in completion.
 	if (bool found = false; true) {
 		std::string skill_expanded = skills::Expand(cmd_name, args, found);
 		if (found) {

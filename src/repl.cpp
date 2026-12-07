@@ -3,21 +3,29 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <langinfo.h>
 #include <poll.h>
 #include <string>
 #include <sys/stat.h>
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
+#include <fstream>
+#include <sys/wait.h>
+#include <iostream>
 #include <vector>
 
 #include <editline/readline.h>
 #include "paths.h"
+#include "input_sanitize.h"
+#include "owner_relay.h"
 #include "tui.h"
+#include "utf8_input.h"
 
 // ---------------------------------------------------------------------------
 // Bracketed-paste support
@@ -44,6 +52,11 @@ namespace {
 std::string g_paste_buf;
 size_t      g_paste_pos = 0;
 
+// True once LC_CTYPE is a UTF-8 locale, which is when bracketed_getc()
+// hands libedit whole code points instead of bytes (see Init()).
+bool                  g_utf8_input = false;
+utf8_input::Assembler g_utf8;
+
 // Set once after libedit initialises its termios so that Enter (CR)
 // and Ctrl+J (LF) are distinguishable in bracketed_getc.
 // With ICRNL set, CR→LF so Enter and Ctrl+J both arrive as 0x0A.
@@ -66,6 +79,23 @@ void fix_cr_lf_translation() {
 // when the wake pipe fires, replacing the old rl_event_hook mechanism
 // (which breaks rl_getc_function on Haiku libedit — see Init() comment).
 std::atomic<bool> g_clear_edit_buffer_requested{false};
+
+// Set by bracketed_getc() when Ctrl+G is pressed; consumed by
+// ReadMessage(), which runs the editor between readline() calls where
+// libedit has already restored the terminal.
+std::atomic<bool> g_editor_requested{false};
+
+// Live-prompt-during-a-turn state. g_abort_requested is set by the
+// worker; the parked line and the "this was an abort" flag are written
+// only on the REPL thread, inside the getc callback.
+std::atomic<bool> g_abort_requested{false};
+std::atomic<bool> g_abort_happened{false};
+std::string       g_parked_line;
+std::atomic<bool> g_turn_active{false};
+
+// Editor preference from config ("editor" key). Empty means fall back
+// to the environment and then to whatever is installed.
+std::string g_editor_pref;
 
 // Self-pipe used to wake the blocking poll() in raw_getc_or_wake().
 // g_wake_pipe[0] = read end (polled alongside stdin).
@@ -141,6 +171,40 @@ static int raw_getc_or_wake(FILE* f) {
             if (!g_stdin_blocked.load() && g_clear_edit_buffer_requested.exchange(false)) {
                 rl_replace_line("", 0);
                 rl_point = 0;
+            }
+            // The turn this prompt was running alongside has finished.
+            // Park what is being typed - on this thread, where touching
+            // libedit state is safe - and hand libedit a CR so its
+            // readline() returns immediately. The caller puts the text
+            // back with RestoreInput(). See repl.h.
+            if (!g_stdin_blocked.load() && g_abort_requested.exchange(false)) {
+                g_parked_line.assign(rl_line_buffer ? rl_line_buffer : "");
+                g_abort_happened.store(true);
+                rl_replace_line("", 0);
+                rl_point = 0;
+                return '\r';
+            }
+            // A worker thread is waiting for something that must run on
+            // the thread that owns the terminal - a tool permission
+            // prompt. Serve it here, with the in-progress line parked
+            // and put back afterwards, so the menu neither steals the
+            // tty nor discards what the user had typed. See
+            // owner_relay.h.
+            if (!g_stdin_blocked.load() && owner_relay::HasPending()) {
+                std::string parked(rl_line_buffer ? rl_line_buffer : "");
+                const int   parkedPoint = rl_point;
+                if (!parked.empty()) {
+                    rl_replace_line("", 0);
+                    rl_point = 0;
+                    rl_redisplay();
+                }
+                while (owner_relay::ServePending()) {}
+                if (!parked.empty()) {
+                    rl_replace_line(parked.c_str(), 0);
+                    rl_point = parkedPoint <= static_cast<int>(parked.size())
+                             ? parkedPoint : static_cast<int>(parked.size());
+                    rl_redisplay();
+                }
             }
         }
 
@@ -226,6 +290,20 @@ static int bracketed_getc_impl(FILE* f) {
 
     const int c = raw_getc(f);
     if (c == EOF) return c;
+
+    // Ctrl+G (0x07) — hand the line to $EDITOR.
+    //
+    // Bound here rather than with rl_set_key for the same reason Ctrl+J
+    // is: Haiku's libedit ignores key bindings for bare control bytes
+    // once a custom rl_getc_function is installed. Returning CR makes
+    // libedit accept the line immediately; ReadMessage() sees the flag,
+    // opens the editor seeded with whatever had been typed, and returns
+    // the edited text instead. So the partially-typed line is carried
+    // into the editor rather than thrown away.
+    if (c == '\x07') {
+        g_editor_requested.store(true);
+        return '\r';
+    }
 
     // Ctrl+J (0x0A) — soft newline.
     // After fix_cr_lf_translation() clears ICRNL/INLCR, Enter sends
@@ -397,8 +475,48 @@ static int bracketed_getc_impl(FILE* f) {
     return '\x1b';
 }
 
+// What libedit actually calls. libedit uses the returned value as one
+// wide character, so the bytes of a UTF-8 sequence have to be gathered
+// here and returned as a single code point; returned one at a time they
+// are not typed at all (see utf8_input.h). Everything above this point
+// keeps working in bytes.
 extern "C" int bracketed_getc(FILE* f) {
-    return bracketed_getc_impl(f);
+    if (!g_utf8_input) return bracketed_getc_impl(f);
+    while (true) {
+        const int c = bracketed_getc_impl(f);
+        if (c == EOF) {
+            g_utf8.Reset();
+            return c;
+        }
+        int codePoint = 0;
+        if (g_utf8.Feed(static_cast<unsigned char>(c), codePoint))
+            return codePoint;
+    }
+}
+
+// Make LC_CTYPE a UTF-8 locale, returning whether that succeeded.
+//
+// Nothing in the process called setlocale(), so libedit ran in the
+// POSIX locale: it treated every byte above 0x7F as a Meta command and
+// could not have stored the character anyway. libedit reads the
+// charset once, in rl_initialize(), so this has to happen first.
+//
+// Only LC_CTYPE is touched. LC_NUMERIC in particular stays "C", so
+// number formatting and parsing elsewhere are unaffected.
+static bool enable_utf8_ctype() {
+    auto isUtf8 = []() {
+        const char* codeset = nl_langinfo(CODESET);
+        return codeset != nullptr
+            && (strcmp(codeset, "UTF-8") == 0 || strcmp(codeset, "utf8") == 0
+                || strcmp(codeset, "UTF8") == 0 || strcmp(codeset, "utf-8") == 0);
+    };
+    if (setlocale(LC_CTYPE, "") != nullptr && isUtf8()) return true;
+    // The environment names no UTF-8 locale (or none at all). The
+    // terminal still sends UTF-8, so ask for one by name.
+    for (const char* name : {"en_US.UTF-8", "C.UTF-8", "en.UTF-8"}) {
+        if (setlocale(LC_CTYPE, name) != nullptr && isUtf8()) return true;
+    }
+    return false;
 }
 
 } // anon namespace
@@ -618,6 +736,10 @@ void Init(const std::string& history_file) {
 	// live in rl_event_hook is handled in raw_getc_or_wake() instead.
 	rl_getc_function = bracketed_getc;
 
+	// Also before read_history(), for the same reason: rl_initialize()
+	// is where libedit decides whether the charset is UTF-8. When no
+	// UTF-8 locale can be had, input stays byte-at-a-time as before.
+	g_utf8_input = enable_utf8_ctype();
 
 	if (!g_history_file.empty()) {
 		paths::EnsureParentDir(g_history_file);
@@ -793,6 +915,10 @@ void Deinit() {
 	if (g_real_tty_fd >= 0) { ::close(g_real_tty_fd); g_real_tty_fd = -1; }
 }
 
+void SetEditor(const std::string& program) {
+	g_editor_pref = program;
+}
+
 void SetSlashCommands(const std::vector<std::string>& names) {
 	g_slash_commands = names;
 	std::sort(g_slash_commands.begin(), g_slash_commands.end());
@@ -811,7 +937,132 @@ bool ReadLine(const std::string& prompt, std::string& out) {
 	return true;
 }
 
-bool ReadMessage(const std::string& prompt,
+// Is `program` an executable somewhere on PATH?
+static bool program_in_path(const std::string& program)
+{
+	if (program.empty()) return false;
+	// An explicit path is checked directly, not searched for.
+	if (program.find('/') != std::string::npos)
+		return ::access(program.c_str(), X_OK) == 0;  // flawfinder: ignore (probe only; exec'd without a shell)
+
+	const char* path = ::getenv("PATH");  // flawfinder: ignore (null-checked)
+	if (path == nullptr || *path == '\0') return false;
+
+	const std::string paths(path);
+	std::size_t start = 0;
+	while (start <= paths.size()) {
+		const std::size_t colon = paths.find(':', start);
+		const std::string dir   = paths.substr(start, colon == std::string::npos
+		                                              ? std::string::npos
+		                                              : colon - start);
+		if (!dir.empty()) {
+			const std::string full = dir + "/" + program;
+			if (::access(full.c_str(), X_OK) == 0) return true;  // flawfinder: ignore (probe only)
+		}
+		if (colon == std::string::npos) break;
+		start = colon + 1;
+	}
+	return false;
+}
+
+// Which editor Ctrl+G should run.
+//
+// Order: the "editor" config key, then $VISUAL, then $EDITOR, then the
+// first of a short list that is actually installed. The config key wins
+// over the environment because it is this app's explicit setting, while
+// the environment still works for anyone who has already set it.
+//
+// The final step probes PATH rather than hardcoding a name: defaulting
+// blindly to "nano" meant a machine with neither variable set got nano
+// even with vim installed.
+static std::string resolve_editor()
+{
+	if (!g_editor_pref.empty()) {
+		if (program_in_path(g_editor_pref)) return g_editor_pref;
+		// An explicitly configured editor that is missing is worth
+		// saying out loud rather than silently substituting.
+		std::cout << tui::Meta("[editor \"" + g_editor_pref
+			+ "\" from config not found on PATH]") << "\n";
+	}
+	for (const char* var : { "VISUAL", "EDITOR" }) {
+		const char* v = ::getenv(var);  // flawfinder: ignore (null-checked)
+		if (v != nullptr && *v != '\0' && program_in_path(v)) return v;
+	}
+	for (const char* candidate : { "vim", "nvim", "vi", "nano", "pico", "ee" }) {
+		if (program_in_path(candidate)) return candidate;
+	}
+	return {};
+}
+
+// Compose text in $VISUAL / $EDITOR, seeded with `seed`.
+//
+// Run between readline() calls, where libedit has already restored the
+// terminal, so the editor gets a sane tty. The scroll region is
+// suspended first: a full-screen editor painting inside a DECSTBM
+// region leaves the status frame shredded.
+//
+// Uses fork/execvp rather than system() so the seed text and filename
+// never go near a shell, and so no quoting bug can turn a prompt into
+// a command.
+static bool compose_in_editor(const std::string& seed, std::string& out)
+{
+	const std::string editor = resolve_editor();
+	if (editor.empty()) return false;
+
+	char templ[] = "/tmp/claude-prompt-XXXXXX";
+	const int fd = ::mkstemp(templ);  // flawfinder: ignore (mkstemp is the safe form)
+	if (fd < 0) return false;
+	if (!seed.empty()) {
+		const ssize_t w = ::write(fd, seed.data(), seed.size());
+		(void)w;
+	}
+	::close(fd);
+
+	tui::SuspendScrollRegion();
+	fflush(stdout);
+
+	const pid_t pid = ::fork();
+	if (pid < 0) {
+		::unlink(templ);
+		tui::RestoreScrollRegion();
+		return false;
+	}
+	if (pid == 0) {
+		// Child: hand the terminal to the editor.
+		const char* argv[] = { editor.c_str(), templ, nullptr };
+		// Fixed 2-element argv and no shell, so the seed text and the
+		// filename cannot be reinterpreted as commands.
+		// flawfinder: ignore
+		::execvp(editor.c_str(), const_cast<char* const*>(argv));
+		::_exit(127);
+	}
+
+	int status = 0;
+	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+	tui::RestoreScrollRegion();
+
+	const bool ran = WIFEXITED(status) && WEXITSTATUS(status) != 127;
+	std::string text;
+	if (ran) {
+		std::ifstream f(templ);
+		text.assign((std::istreambuf_iterator<char>(f)),
+		            std::istreambuf_iterator<char>());
+	}
+	::unlink(templ);
+	if (!ran) return false;
+
+	// Editors habitually append a trailing newline; it is not part of
+	// the prompt.
+	while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+		text.pop_back();
+	out = std::move(text);
+	return true;
+}
+
+// The assembled-but-unscrubbed read. ReadMessage() wraps this so the// terminal-chatter scrub happens at exactly one place regardless of
+// which of the several return paths below produced the line.
+static bool ReadMessageRaw(const std::string& prompt,
 				  const std::string& ContinuationPrompt,
 				  std::string&       out) {
 	out.clear();
@@ -873,6 +1124,46 @@ bool ReadMessage(const std::string& prompt,
 	}
 
 	out = std::move(first);
+	return true;
+}
+
+bool ReadMessage(const std::string& prompt,
+				  const std::string& ContinuationPrompt,
+				  std::string&       out) {
+	const bool ok = ReadMessageRaw(prompt, ContinuationPrompt, out);
+	if (!ok) return false;
+
+	// Ctrl+G during the line: re-open it in $EDITOR and use the result.
+	if (g_editor_requested.exchange(false)) {
+		std::string edited;
+		if (compose_in_editor(out, edited)) {
+			out = std::move(edited);
+		} else {
+			std::cout << tui::Meta("[editor unavailable - set $EDITOR]")
+			          << "\n";
+		}
+	}
+	// A terminal report that raced into the edit buffer mid-line cannot
+	// be drained away after the fact, so strip it from the submitted
+	// text. Without this the model is handed prompts with "^[[39;1R"
+	// wedged into them. See input_sanitize.h.
+	bool sawMouse = false;
+	std::string cleaned = input_sanitize::StripTerminalReports(out, &sawMouse);
+	if (sawMouse) {
+		// Mouse tracking should never be on; if a report got through,
+		// something enabled it. Turn it back off rather than leave the
+		// next keystroke to be eaten as a mouse event too.
+		if (isatty(fileno(stdout))) {
+			// Disable SGR, any-motion, button-motion and click tracking.
+			static const char kMouseOff[] =
+				"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+			fflush(stdout);
+			const ssize_t w = ::write(fileno(stdout), kMouseOff,
+			                          sizeof(kMouseOff) - 1);
+			(void)w;
+		}
+	}
+	out = std::move(cleaned);
 	return true;
 }
 
@@ -976,6 +1267,22 @@ void DrainStaleInput() {
 	fcntl(fd, F_SETFL, flags);
 }
 
+void RequestAbort() {
+	g_abort_requested.store(true);
+	WakeReadMessage();
+}
+
+bool ConsumeAbort(std::string& parked) {
+	if (!g_abort_happened.exchange(false)) return false;
+	parked = g_parked_line;
+	g_parked_line.clear();
+	return true;
+}
+
+void SetTurnActive(bool active) {
+	g_turn_active.store(active);
+}
+
 void Record(const std::string& line) {
 	if (line.empty()) return;
 	add_history(line.c_str());
@@ -1004,12 +1311,79 @@ void RemoveLastRecord() {
 
 void RestoreInput(const std::string& text) {
 	if (text.empty() || !isatty(fileno(stdin))) return;
-	// rl_stuff_char() is LIFO — push bytes in reverse order so the
-	// queue drains left-to-right into libedit's edit buffer at the
-	// start of the next readline() call.
-	for (int i = static_cast<int>(text.size()) - 1; i >= 0; --i) {
-		rl_stuff_char(static_cast<unsigned char>(text[i]));
+
+	// Replayed through our own getc layer: the bytes are queued here and
+	// bracketed_getc() returns them, ahead of anything from the tty, as
+	// soon as the next readline() asks for input.
+	//
+	// rl_stuff_char() cannot do this. In libedit it is not a queue but
+	// an immediate insert into the current line, and readline() empties
+	// that line as it starts, so text stuffed between two readline()
+	// calls was silently discarded and the prompt came back empty.
+	std::string wire;
+	wire.reserve(text.size() + 8);
+	for (const char ch : text) {
+		const auto u = static_cast<unsigned char>(ch);
+		if (ch == '\n') {
+			// The convention a paste uses: a trailing backslash accepts
+			// the line and ReadMessage() carries on with a continuation.
+			wire += "\\\n";
+		} else if (u < 0x20 || u == 0x7f) {
+			// Any other control byte would be run as an editing command
+			// rather than typed (a tab starts completion).
+			wire.push_back(' ');
+		} else {
+			wire.push_back(ch);
+		}
 	}
+
+	// Keep anything already waiting to be replayed, in order.
+	g_paste_buf.erase(0, g_paste_pos);
+	g_paste_pos = 0;
+	g_paste_buf += wire;
+
+	// A clear requested during the turn (after a permission menu) was
+	// aimed at a line that no longer exists. Left pending, it would
+	// fire on the first poll of the next readline() and erase the text
+	// just restored.
+	g_clear_edit_buffer_requested.store(false);
+}
+
+std::string TakePendingInput() {
+	std::string out;
+	if (!isatty(fileno(stdin))) return out;
+	const int fd = fileno(stdin);
+
+	// Between turns the tty is in canonical mode, where typed bytes are
+	// not readable until the line is ended. Switch to a non-blocking raw
+	// read for the moment it takes to collect them, then put the mode
+	// back exactly as it was for libedit to find.
+	struct termios saved;
+	if (tcgetattr(fd, &saved) != 0) return out;
+	struct termios raw = saved;
+	raw.c_lflag &= ~(ICANON | ECHO);
+	raw.c_cc[VMIN]  = 0;
+	raw.c_cc[VTIME] = 0;
+	if (tcsetattr(fd, TCSANOW, &raw) != 0) return out;
+
+	// Bounded: this is for a few keystrokes typed in a gap, not for a
+	// file pasted into a prompt that was not there.
+	constexpr size_t kMaxPending = 8192;
+	char buf[256];
+	while (out.size() < kMaxPending) {
+		struct pollfd pfd;
+		pfd.fd      = fd;
+		pfd.events  = POLLIN;
+		pfd.revents = 0;
+		if (::poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) break;
+		const ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n <= 0) break;
+		out.append(buf, static_cast<size_t>(n));
+	}
+	if (out.size() >= kMaxPending) ::tcflush(fd, TCIFLUSH);
+
+	tcsetattr(fd, TCSANOW, &saved);
+	return out;
 }
 
 void WakeReadMessage() {

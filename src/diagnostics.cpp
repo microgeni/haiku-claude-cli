@@ -62,7 +62,7 @@ std::string BuildReport(const std::string& model,
 	r += "------------------\n";
 	{
 		const std::string userPath = paths::UserMemoryPath();
-		const std::string projPath = paths::ProjectMemoryPath();
+		const std::string projPath = paths::ProjectMemoryPath(workingDir);
 		const bool userThere = file_exists(userPath);
 		const bool projThere = file_exists(projPath);
 		r += std::string("  user:    ") + (userThere ? "loaded  " : "none    ")

@@ -15,6 +15,7 @@
 #include "commands.h"
 #include "models.h"
 #include "tee_sink.h"
+#include "telegram_text.h"
 #include "tools.h"
 #include "tui.h"
 
@@ -98,6 +99,10 @@ void TelegramSink::AppendText(const std::string& chunk) {
 void TelegramSink::EndMessage() {
 	if (!fInMessage) return;
 	fInMessage = false;
+	// Before the final edit, not after: the reply is about to become
+	// visible, and a refresh racing in behind it would re-assert "typing"
+	// over a message that is already complete.
+	StopTyping();
 	EditCurrent(/*final=*/true);
 	fCurrentMsgId = 0;
 }
@@ -210,9 +215,46 @@ sink::Permission TelegramSink::AskPermission(const std::string& tool,
 }
 
 void TelegramSink::SetStatus(sink::StatusKind kind) {
-	// Sends a transient "typing…" action — never a persistent message.
-	if (kind == sink::StatusKind::kIdle) return;
-	fClient.SendChatAction(fChatId, "typing");
+	// Arms (or disarms) the typing keepalive — never a persistent message.
+	if (kind == sink::StatusKind::kIdle) {
+		StopTyping();
+		return;
+	}
+	StartTyping();
+}
+
+// Begin refreshing the typing indicator, if it is not already running.
+// The first action is sent by the worker immediately rather than here, so
+// that arming the keepalive costs the turn thread nothing but a spawn.
+void TelegramSink::StartTyping() {
+	if (fTypingRun.exchange(true)) return; // already armed
+	fTypingThread = std::thread([this] {
+		while (fTypingRun.load()) {
+			fClient.SendChatAction(fChatId, "typing");
+			// Wait on the condition variable rather than sleeping, so a
+			// stop lands within microseconds instead of up to four seconds
+			// — the difference between a tidy handover to the finished
+			// reply and a stale "typing" flickering on after it.
+			std::unique_lock<std::mutex> lk(fTypingMu);
+			fTypingCv.wait_for(lk, std::chrono::seconds(kTypingRefreshSec),
+				[this] { return !fTypingRun.load(); });
+		}
+	});
+}
+
+// Stop and join the keepalive. Idempotent: the exchange means only the
+// first of several calls (kIdle, then EndMessage, then the destructor)
+// does the work, and the rest are no-ops.
+void TelegramSink::StopTyping() {
+	if (!fTypingRun.exchange(false)) return; // not armed
+	fTypingCv.notify_all();
+	if (fTypingThread.joinable()) fTypingThread.join();
+}
+
+// The keepalive thread borrows `this`, so it must be stopped before any
+// member it touches is destroyed — not left to chance on an error path.
+TelegramSink::~TelegramSink() {
+	StopTyping();
 }
 
 void TelegramSink::OnError(const std::string& message) {
@@ -312,6 +354,57 @@ int cancel_cb(void* clientp,
 	return (flag && !flag->load()) ? 1 : 0;
 }
 
+// How many times a 429 is waited out before PostJson gives up. Telegram's
+// own retry_after is honoured, so this bounds the number of waits, not
+// their length.
+constexpr int kMaxFloodRetries = 3;
+
+// Upper bound on a single honoured retry_after. Telegram normally asks for
+// a few seconds; a pathological or hostile value must not park a streaming
+// turn for minutes, so anything larger is treated as "give up" rather than
+// silently clamped — a caller that waited 30s and still failed should see
+// the failure, not a message delivered long after it was relevant.
+constexpr long kMaxRetryAfterSec = 30;
+
+// Seconds Telegram asked us to wait, from `parameters.retry_after` of a 429
+// body. Returns -1 when the value is absent, unparseable or out of range:
+// the caller then fails rather than guessing an interval, since a wrong
+// guess means either hammering a flood-limited endpoint or stalling.
+long flood_retry_after(const std::string& response) {
+	try {
+		const json j = json::parse(response);
+		const auto params = j.find("parameters");
+		if (params == j.end() || !params->is_object()) return -1;
+		const auto ra = params->find("retry_after");
+		if (ra == params->end() || !ra->is_number_integer()) return -1;
+		const long secs = ra->get<long>();
+		if (secs < 0 || secs > kMaxRetryAfterSec) return -1;
+		return secs;
+	} catch (const std::exception&) {
+		return -1;
+	}
+}
+
+// Sleep `secs` in short slices, bailing out early if the caller's
+// keep_running flag drops. Returns false when the wait was cut short, so a
+// cancelled long-poll does not go on to burn a retry. A zero retry_after
+// (Telegram does send it) still yields one slice, which is what keeps a
+// retry storm from becoming a busy loop.
+bool interruptible_wait(long secs, std::atomic<bool>* keep_running) {
+	using namespace std::chrono;
+	const auto deadline = steady_clock::now() + seconds(secs);
+	do {
+		if (keep_running && !keep_running->load()) return false;
+		std::this_thread::sleep_for(milliseconds(200));
+	} while (steady_clock::now() < deadline);
+	return true;
+}
+
+// ── Message splitting ───────────────────────────────────────────────────
+// The UTF-8 / length / code-fence rules live in telegram_text.{h,cpp} so
+// they can be unit tested without linking the network client. See that
+// header for the reasoning.
+
 } // namespace
 
 Client::Client(std::string bot_token) : fToken(std::move(bot_token)) {}
@@ -323,41 +416,68 @@ std::string Client::ApiUrl(const std::string& method) const {
 bool Client::PostJson(const std::string& method, const std::string& body,
 					   std::string* out_response, long timeout_sec,
 					   std::atomic<bool>* keep_running) {
-	CURL* curl = curl_easy_init();
-	if (!curl) return false;
-
-	curl_slist* headers = nullptr;
-	headers = curl_slist_append(headers, "content-type: application/json");
-
 	std::string sink;
 	if (!out_response) out_response = &sink;
 
-	curl_easy_setopt(curl, CURLOPT_URL, ApiUrl(method).c_str());
-	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-	curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_cb);
-	curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_response);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, "haiku-claude-cli");
+	// Telegram answers a flood with HTTP 429 and `parameters.retry_after`.
+	// This used to fall into the generic non-2xx branch below and return
+	// false, which every caller reports as a send failure — so a rate-limited
+	// chunk of a streamed reply was simply dropped, with the user seeing
+	// output stop mid-sentence. We live-edit a message as tokens arrive and
+	// Telegram caps edits at roughly one per second, so 429 is an expected
+	// operating condition here, not an error. Waiting it out is the only
+	// response that preserves the message.
+	for (int attempt = 0;; ++attempt) {
+		// append_cb appends, so a retry that reused the buffer would hand the
+		// caller two concatenated JSON documents and fail to parse.
+		out_response->clear();
 
-	if (keep_running) {
-		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_cb);
-		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, keep_running);
+		CURL* curl = curl_easy_init();
+		if (!curl) return false;
+
+		curl_slist* headers = nullptr;
+		headers = curl_slist_append(headers, "content-type: application/json");
+
+		curl_easy_setopt(curl, CURLOPT_URL, ApiUrl(method).c_str());
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_cb);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_response);
+		curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "haiku-claude-cli");
+
+		if (keep_running) {
+			curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+			curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_cb);
+			curl_easy_setopt(curl, CURLOPT_XFERINFODATA, keep_running);
+		}
+
+		const CURLcode res = curl_easy_perform(curl);
+		long http_code = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+		curl_slist_free_all(headers);
+		curl_easy_cleanup(curl);
+
+		if (res != CURLE_OK) return false;
+
+		if (http_code == 429 && attempt < kMaxFloodRetries) {
+			const long wait = flood_retry_after(*out_response);
+			// No usable retry_after: fail rather than invent an interval.
+			if (wait < 0) return false;
+			config::LogLine("telegram " + method + ": 429, waiting "
+				+ std::to_string(wait) + "s (attempt "
+				+ std::to_string(attempt + 1) + "/"
+				+ std::to_string(kMaxFloodRetries) + ")");
+			if (!interruptible_wait(wait, keep_running)) return false;
+			continue;
+		}
+
+		if (http_code < 200 || http_code >= 300) return false;
+		return true;
 	}
-
-	const CURLcode res = curl_easy_perform(curl);
-	long http_code = 0;
-	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-	curl_slist_free_all(headers);
-	curl_easy_cleanup(curl);
-
-	if (res != CURLE_OK) return false;
-	if (http_code < 200 || http_code >= 300) return false;
-	return true;
 }
 
 // Synchronous getMe health check. Returns true and the bot is reachable
@@ -538,18 +658,15 @@ bool Client::SendMessage(int64_t chat_id, const std::string& text,
 	}
 
 	const std::string effective = text.empty() ? std::string{"(empty)"} : text;
-	constexpr size_t  kChunk    = 3800;
-	size_t            i         = 0;
-	bool              all_ok    = true;
+	const std::vector<std::string> pieces = telegram_text::SplitForTelegram(effective);
+	bool all_ok = true;
 
-	while (i < effective.size()) {
-		const std::string piece = effective.substr(i, kChunk);
-		i += kChunk;
-		const bool last = (i >= effective.size());
+	for (size_t p = 0; p < pieces.size(); ++p) {
+		const bool last = (p + 1 == pieces.size());
 
 		json body = {
 			{"chat_id", chat_id},
-			{"text",    piece},
+			{"text",    pieces[p]},
 		};
 		if (last && !reply_markup.is_null()) {
 			body["reply_markup"] = reply_markup;
@@ -569,9 +686,9 @@ int64_t Client::SendMessageWithId(int64_t chat_id, const std::string& text,
 	// Only the first chunk's message_id is returned; subsequent
 	// chunks (if any) aren't tracked by callers that want to edit.
 	const std::string effective = text.empty() ? std::string{"(empty)"} : text;
-	const size_t      first_len = std::min<size_t>(effective.size(), 3800);
-	const std::string first     = effective.substr(0, first_len);
-	const bool        only_chunk = (first_len == effective.size());
+	const std::vector<std::string> pieces = telegram_text::SplitForTelegram(effective);
+	const std::string first      = pieces.empty() ? effective : pieces.front();
+	const bool        only_chunk = (pieces.size() <= 1);
 
 	json body = {
 		{"chat_id", chat_id},
@@ -603,9 +720,13 @@ int64_t Client::SendMessageWithId(int64_t chat_id, const std::string& text,
 	} catch (const json::exception&) {}
 
 	// Send any remaining chunks as follow-up messages (no message_id
-	// returned — caller only edits the first chunk).
-	if (!only_chunk) {
-		SendMessage(chat_id, effective.substr(first_len), keyboard);
+	// returned — caller only edits the first chunk). Each piece is already
+	// within budget and fence-balanced, so handing them to SendMessage one
+	// at a time re-splits nothing; the keyboard rides the last one.
+	for (size_t p = 1; p < pieces.size(); ++p) {
+		const bool last = (p + 1 == pieces.size());
+		SendMessage(chat_id, pieces[p],
+			last ? keyboard : std::vector<std::vector<Button>>{});
 	}
 	return message_id;
 }
@@ -614,12 +735,18 @@ bool Client::EditMessageText(int64_t chat_id, int64_t message_id,
 							   const std::string& text,
 							   const std::vector<std::vector<Button>>& keyboard) {
 	if (message_id == 0) return false;
-	// Telegram caps edited text at 4096. Truncate with a marker so
-	// we always stay under the cap.
+	// Telegram caps edited text at 4096. A live-edited message is a single
+	// message by definition — it cannot be chunked — so an over-long one is
+	// truncated with a marker. The cut lands on a UTF-8 boundary so the
+	// final character is not torn into a replacement glyph, and backs off to
+	// the last line break when one is close enough, so the truncation
+	// marker follows a whole line rather than half a word.
 	std::string body_text = text;
-	constexpr size_t kCap = 3800;
-	if (body_text.size() > kCap) {
-		body_text.resize(kCap);
+	if (body_text.size() > telegram_text::kChunkBudget) {
+		size_t cut = telegram_text::Utf8Floor(body_text, telegram_text::kChunkBudget);
+		const size_t nl = body_text.rfind('\n', cut);
+		if (nl != std::string::npos && cut - nl <= 256) cut = nl;
+		body_text.resize(cut);
 		body_text += "\n\n[... truncated]";
 	}
 
@@ -864,6 +991,8 @@ bool RemoteControl::Start() {
 	// Clear the session-scoped always-allow set so approvals from a
 	// previous session don't silently carry over.
 	fAllowedTools.clear();
+	// Re-arm the turn token: a previous Stop() cancelled it.
+	fTurnLock.Reset();
 	fRunning.store(true);
 	fWorkerRunning.store(true);
 	// Register with the process-wide session registry so /sessions and
@@ -889,9 +1018,9 @@ void RemoteControl::Stop() {
 		SessionRegistry::Instance().Unregister(fSessionId);
 		fSessionId = 0;
 	}
-	// Wake any thread blocked in AcquireTurn() so it sees
-	// fRunning == false and unblocks cleanly.
-	fTurnCv.notify_all();
+	// Wake any thread blocked in AcquireTurn() so it sees the lock is
+	// cancelled and unblocks cleanly.
+	fTurnLock.Cancel();
 	if (fPoller.joinable()) fPoller.join();
 	fWorkerRunning.store(false);
 	fWorkCv.notify_one();
@@ -899,17 +1028,11 @@ void RemoteControl::Stop() {
 }
 
 void RemoteControl::AcquireTurn() {
-	std::unique_lock<std::mutex> lk(fTurnMu);
-	fTurnCv.wait(lk, [this]{ return !fTurnInProgress || !fRunning.load(); });
-	fTurnInProgress = true;
+	fTurnLock.Acquire();
 }
 
 void RemoteControl::ReleaseTurn() {
-	{
-		std::lock_guard<std::mutex> lk(fTurnMu);
-		fTurnInProgress = false;
-	}
-	fTurnCv.notify_all();
+	fTurnLock.Release();
 }
 
 void RemoteControl::SetSharedHistory(std::function<json()> provider) {
@@ -1259,9 +1382,11 @@ void RemoteControl::WorkLoop() {
 		// while a long Claude turn is in progress locally or via a
 		// prior Telegram message.
 		if (TryHandleSlashImmediate(job)) continue;
-		AcquireTurn();
+		// RAII so the token is released however ProcessUpdate exits: it
+		// runs a whole turn, and an early return on a tear-down check
+		// must not strand every later turn behind a token nobody holds.
+		TurnScope scope(this);
 		ProcessUpdate(job);
-		ReleaseTurn();
 	}
 }
 
@@ -1458,7 +1583,19 @@ void RemoteControl::ProcessUpdate(const Update& u_in) {
 	msgs.push_back(assistant_msg);
 
 	// Write-back to the routed session's local history (REPL/GUI).
+	//
+	// Re-park the cursor at the chat scroll-region bottom first. The
+	// preamble above parked it once, but that was BEFORE the turn: the
+	// Esc guard inside api::SendWithTools takes the cursor over
+	// (SetGuardOwnsCursor), paints the draft on the input row and emits
+	// stray newlines, so by now it can sit outside the scroll region.
+	// The CLI appender renders the reply at the cursor, and anything
+	// written on or below the fixed frame is erased moments later by
+	// CursorGuard's RepaintInputRow and the next status repaint — the
+	// reply reached the phone and the local terminal showed blank lines.
+	// A no-op when no status frame is active (GUI, piped output).
 	if (historyAppender) {
+		tui::PositionCursorForChat();
 		const json user_msg = msgs[msgs.size() - 2];
 		historyAppender(user_msg, assistant_msg);
 	}

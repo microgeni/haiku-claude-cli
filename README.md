@@ -299,6 +299,9 @@ key is optional; CLI flags override the file.
   "system":     "Extra system instructions appended after the preamble.",
   "show_usage": false,
 
+  "cli_layout": "modern",
+  "editor":     "vim",
+
   "allow_destructive_tools": false,
 
   "logging": { "enabled": false },
@@ -326,6 +329,18 @@ key is optional; CLI flags override the file.
   }
 }
 ```
+
+`cli_layout` selects the interactive transcript style: `modern`
+(default) draws the glyph grammar — rules framing each block, one glyph
+row per tool call, a turn footer — while `classic` restores the older
+`[tool: X -> N bytes]` notices. Only ever applied to an interactive
+terminal; piped and one-shot output is unaffected either way.
+
+`editor` is the program Ctrl+G opens to compose a prompt. Unset, the
+CLI uses `$VISUAL`, then `$EDITOR`, then the first of `vim`, `nvim`,
+`vi`, `nano`, `pico`, `ee` found on `PATH` — so it picks something
+sensible even with no environment set. A configured editor that is not
+installed is reported rather than silently replaced.
 
 ### Hooks
 

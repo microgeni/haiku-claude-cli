@@ -41,9 +41,16 @@ enum class SlashAction { Continue, Quit, Passthrough };
 
 // Mutable context passed into Dispatch so slash handlers can read
 // session totals and update state that persists across turns.
+//
+// Every caller builds this with aggregate initialisation, and all but one
+// of the members below are references, which must be bound at that point
+// and cannot carry a default member initialiser at all. cppcheck's
+// uninitMemberVarNoCtor does not account for that, so it is suppressed
+// across the reference block rather than "fixed".
 struct LoopCtx {
+	// cppcheck-suppress-begin uninitMemberVarNoCtor
 	const config::Auth&        auth;
-	int                        max_tokens;
+	int                        max_tokens = 0;
 	const std::string&         custom_system;
 	const nlohmann::json&      prices;
 	std::string&               model;
@@ -54,6 +61,7 @@ struct LoopCtx {
 	std::vector<std::string>&  session_urls;
 	bool&                      notify_enabled;
 	double&                    notify_min_duration;
+	// cppcheck-suppress-end uninitMemberVarNoCtor
 	// Invoked by slash commands that mutate state visible in the
 	// fixed-bottom status frame (model name, turn counter, totals).
 	// Default is a no-op so non-REPL callers don't need to wire it.

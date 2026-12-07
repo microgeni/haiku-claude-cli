@@ -26,6 +26,12 @@ void Deinit();
 // when the current word starts with `/`. Replaces any previous list.
 void SetSlashCommands(const std::vector<std::string>& names);
 
+// Set the editor Ctrl+G should run (the "editor" config key). Empty
+// restores the default search: $VISUAL, then $EDITOR, then the first
+// of a short list of known editors found on PATH. Call before the
+// first ReadMessage(); safe to call more than once.
+void SetEditor(const std::string& program);
+
 // Read one line from stdin with editing. `prompt` may contain ANSI
 // escape sequences — they're wrapped in \001/\002 internally so libedit
 // counts columns correctly. Returns false on EOF (Ctrl+D).
@@ -82,6 +88,28 @@ void ClearEditBuffer();
 void RequestClearEditBuffer();
 bool ConsumeClearEditBufferRequest();
 
+// ── live prompt during a turn ───────────────────────────────────────
+
+// Ask a blocked ReadMessage() to return promptly, because the turn it
+// was running alongside has finished. Safe to call from any thread.
+//
+// Only the flag is set here. The parking of the in-progress line
+// happens on the REPL thread inside the getc callback, because
+// rl_line_buffer is libedit state and must not be touched from a
+// worker. Pair with ConsumeAbort().
+void RequestAbort();
+
+// True if the ReadMessage() that just returned did so because of
+// RequestAbort() rather than because the user pressed Enter. `parked`
+// receives whatever had been typed, for RestoreInput().
+//
+// Consumes the flag, so call it exactly once per ReadMessage() return.
+bool ConsumeAbort(std::string& parked);
+
+// Tell the input layer whether a turn is currently in flight. While it
+// is, Ctrl+X cancels the turn rather than being an ordinary keystroke.
+void SetTurnActive(bool active);
+
 // Append `line` to history and flush to disk. No-op on empty lines.
 void Record(const std::string& line);
 
@@ -96,12 +124,24 @@ void RemoveLastRecord();
 // the poll when a turn completes, without requiring a real keypress.
 void WakeReadMessage();
 
-// Seed libedit's current edit buffer with `text` and redraw the
-// prompt, as if the user had typed it. Used by the cancel-and-retype
-// path to restore a cancelled turn's input so the user can amend it
-// without retyping from scratch. No-op when stdin is not a TTY or
-// when `text` is empty.
+// Put `text` into the next prompt, as if the user had typed it, so it
+// can be edited and submitted. Used to give a Ctrl+X-cancelled turn its
+// prompt back and to carry an unfinished draft over from the live
+// prompt. A newline in `text` becomes a continuation line. No-op when
+// stdin is not a TTY or when `text` is empty.
+//
+// Call from the REPL thread, between ReadMessage() calls; the text is
+// delivered when the next one starts.
 void RestoreInput(const std::string& text);
+
+// Return whatever is waiting to be read on the tty, without blocking,
+// rather than discarding it as DrainStaleInput() does. Empty when
+// nothing is waiting or stdin is not a TTY.
+//
+// For the hand-back at the end of a turn: keys pressed after the turn's
+// own reader stopped and before libedit starts are part of what the
+// user is typing, not stale input. The caller decides what they mean.
+std::string TakePendingInput();
 
 } // namespace repl
 

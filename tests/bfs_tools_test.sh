@@ -15,6 +15,17 @@ set -e
 CLAUDE="./build/claude"
 SRC="src"
 
+# Every BFS tool this file shells out to. Declared up front so a machine
+# without them skips instead of failing partway through on a bare
+# "command not found" — the same drift that made board_query_test depend
+# on an unchecked python3 and session_state_test on an unchecked jq.
+for tool in addattr catattr rmattr mkindex query; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "SKIP: not on Haiku (no $tool)"
+		exit 0
+	fi
+done
+
 echo "=== BFS Attribute Tools Test ==="
 echo ""
 

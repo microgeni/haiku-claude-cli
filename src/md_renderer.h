@@ -127,6 +127,8 @@ private:
 	// Parsed rows (each is a vector of trimmed cell strings).
 	// Separator rows are recorded as position markers, not stored as cells.
 	std::vector<std::vector<std::string>> fTableRows;
+	// Column alignments from the separator row (":--" and friends).
+	std::vector<md::CellAlign> fTableAligns;
 	// Index into fTableRows where the header/body split falls.
 	// -1 = no separator seen yet (row 0 is treated as header).
 	int fSeparatorRow = -1;

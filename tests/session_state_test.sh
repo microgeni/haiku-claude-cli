@@ -16,6 +16,16 @@ PASS=0
 FAIL=0
 SKIP=0
 
+# Every structural assertion below reads history.json with jq. Without it
+# the first use died mid-suite with "jq: command not found" — exit 127,
+# which under `set -e` aborts this file and fails the run with a message
+# that names no test. Skip loudly instead; CI installs jq in build.sh so
+# the assertions do run there.
+if ! command -v jq >/dev/null 2>&1; then
+	echo "SKIP: jq not installed — session state assertions need it"
+	exit 0
+fi
+
 step()  { echo; echo "--- $* ---"; }
 pass()  { echo "PASS"; PASS=$((PASS+1)); }
 fail()  { echo "FAIL: $*" >&2; FAIL=$((FAIL+1)); }
@@ -246,6 +256,38 @@ jq -e --argjson now "$now" '
 ' "$hist" >/dev/null 2>&1 || { fail "saved_at is not a valid Unix timestamp"; rm -rf "$home"; }
 rm -rf "$home"
 pass
+
+# ── S13: the tab adopts its session before the layout reads it ────────────────
+# ChatWindow::_Session() resolves through fTab, so anything in _BuildLayout
+# that reads session state (model picker, settings dialog) segfaults unless
+# AdoptSession has already run. This exact ordering crashed the GUI on
+# startup once; the compiler cannot catch it, so pin it here.
+step "S13: _BuildLayout adopts the session before the first _Session() use"
+layout=$(sed -n '/^void ChatWindow::_BuildLayout/,/^}/p' src/chat_window.cpp)
+code=$(printf '%s\n' "$layout" | grep -v '^[[:space:]]*//')
+adopt_line=$(printf '%s\n' "$code" | grep -n "AdoptSession" | head -1 | cut -d: -f1)
+use_line=$(printf '%s\n' "$code" | grep -n "_Session()" | head -1 | cut -d: -f1)
+if [ -n "$adopt_line" ] && [ -n "$use_line" ] && [ "$adopt_line" -lt "$use_line" ]; then
+	pass
+else
+	fail "_BuildLayout reads _Session() before AdoptSession (null deref on startup)"
+fi
+
+# ── S14: the prompt and the tool sandbox resolve the workdir once ─────────────
+# ChatSession::_Spawn must feed BOTH config::ComposeSystem and the
+# tools::Context from one EffectiveWorkingDir() call. Resolving them
+# separately is how the model gets told one directory while its tools use
+# another — the exact bug the per-session sandbox fixed.
+step "S14: _Spawn resolves the working directory exactly once"
+spawn=$(sed -n '/^ChatSession::_Spawn/,/^}/p' src/chat_session.cpp \
+        | grep -v '^[[:space:]]*//')
+n_eff=$(printf '%s\n' "$spawn" | grep -c "EffectiveWorkingDir()" || true)
+n_raw=$(printf '%s\n' "$spawn" | grep -c "fWorkingDir" || true)
+if [ "$n_eff" -eq 1 ] && [ "$n_raw" -eq 0 ]; then
+	pass
+else
+	fail "_Spawn must call EffectiveWorkingDir() once ($n_eff) and never use fWorkingDir directly ($n_raw)"
+fi
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="

@@ -4,6 +4,638 @@ All notable changes to this project are recorded here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.0] - 2026-12-07
+
+### Added
+
+- **The skill library now learns on its own, after the turn.** Creating
+  skills used to rest entirely on an instruction in the system prompt,
+  executed inline by the model while it was still working on the user's
+  task. That has a structural flaw: it competes for attention and context
+  with the task itself, so it was dropped exactly on the long, tangled
+  turns most worth capturing. Capture now ALSO runs as its own pass once
+  the reply has been delivered — it sees the finished conversation,
+  has nothing else to do, and cannot be crowded out. Triggered by a
+  turn's tool-round count (`skill_review_interval`, default 10; 0 turns
+  it off), spawned on a detached thread so it adds nothing to the latency
+  the user feels, and fired only from the clean end-of-turn exit: a turn
+  that was interrupted, errored, or hit the iteration cap has no finished
+  procedure in it to record. The review gets read-only tools plus exactly
+  one writer, `WriteSkill`; `Write`, `Edit` and `Bash` are refused to it
+  as to any other sub-agent.
+
+- **Guardrails on what may become a skill.** Create-by-default without
+  limits will happily fossilise a dead end, so both the always-on
+  guidance and the review prompt now refuse four classes of "lesson":
+  environment-specific breakage (a missing package, a path wrong only on
+  this machine), the verdict that a tool "does not work" — which hardens
+  into a refusal cited against itself for months after the cause is
+  fixed — transient errors that resolved on retry, and above all any
+  procedure that was never actually got working, since writing up
+  attempts as guidance presents untested guesses as validated and the
+  next session will trust and repeat them.
+
+- **An authoring quality gate (`skills::Validate`).** A skill is written
+  once and then followed, unread, by every later session, so a bad one is
+  worse than none. Blocking: a missing or unsafe name (>64 chars), a
+  missing body or one over 100,000 chars, a missing description, and a
+  description over 60 characters — that last one hard rather than
+  advisory because it is loaded into the cached prefix of every future
+  request, so the cost is paid forever by every session. Advisory and
+  reported back to the author while it still has the context: an
+  oversized body (>24,000 chars), no "When to use" section, marketing
+  words in the description, a body thick with issue references (narrating
+  one incident rather than stating a rule), and a name describing today's
+  task rather than a class of work. `skills::Save()` enforces the
+  blocking set itself, so no caller can bypass it.
+
+- **Extend-before-create.** Both prompts now state a preference order —
+  correct a skill you actually loaded, else extend one that covers this
+  class of work, else create — and require class-level names. A library
+  of forty near-duplicates is one nobody can route through, so each new
+  skill is a real cost rather than a free action.
+
+- **`WriteSkill` in the CLI.** The tool existed only in the GUI, because
+  its hook was installed there; the CLI's model had to fall back on
+  `Write`, whose permission prompt arrives just as the user is reading
+  the answer — the same interruption that stopped skills being written in
+  the first place. The CLI now installs a hook of its own.
+
+### Changed
+
+- **`skills::Save()` writes atomically** (temp file then rename). The
+  reader of a SKILL.md is every future session, and a crash mid-write
+  would leave a procedure that still parses but stops halfway — the one
+  corruption nobody would notice until a session followed it.
+
+- **A glyph transcript for the interactive CLI.** The terminal session
+  now frames each block the way a conversation reads rather than the way
+  a log file does: an accent rule and `❯` opening the user's message, a
+  dim rule around streamed reasoning closed by `∴ Thought for 3s ·
+  <title>`, an accent rule and `✳ Claude` opening the reply, one glyph
+  row per completed tool call (`▤ Read src/main.cpp  0.2s`, a red `×`
+  and `[exit 1]` when it failed), diffs hanging under their tool row
+  behind a dim `│` gutter, and a dim footer closing the turn with its
+  elapsed time, what it did and the wall clock.
+
+  Every row printed into scrollback is width-independent — a column-0
+  glyph and a fixed 40-column rule, never a full-width box — so resizing
+  the terminal cannot re-wrap and garble what is already there.
+
+  Off by default outside an interactive TTY: one-shot and piped output is
+  byte-identical to before, so anything parsing it is unaffected. Set
+  `"cli_layout": "classic"` in `config.json` to restore the previous
+  `[tool: X -> N bytes]` notices in the interactive session too.
+
+- **A status row that says something.** The bottom row grew from
+  `model · turn · ↑ · ↓ · max` into real segments: the model (minus its
+  vendor prefix and build date), a context gauge that turns amber at 65%
+  and red at 85% so a filling window is visible before auto-compact
+  fires, tokens used against the window, the turn count, session token
+  flow, the working directory with its git branch, and key hints that
+  change with state — `/ commands · tab complete` when idle,
+  `ctrl+x amend · ctrl+c stop` while a turn runs. Mode badges (PLAN,
+  LUDICROUS, remote control) keep their place at the right.
+
+  Segments are filled as a strict prefix of a priority order, so the row
+  is *monotonic*: widening the terminal only ever adds information. The
+  branch comes from reading `.git` directly rather than forking git on
+  every repaint, and handles worktrees and detached HEAD.
+
+- **Attach a file and ask about it in one line.** A dragged path
+  followed by text now attaches the file *and* sends the rest as the
+  prompt — drop `main.cpp`, type "why does this fail?", hit Enter.
+  Paths containing spaces resolve (boundaries are tried longest-first)
+  and a quoted path ends at its quote. Only leading absolute paths to
+  regular files qualify, so slash commands and ordinary prompts are
+  untouched; a line that is purely paths behaves exactly as before.
+
+- **A live prompt while Claude works.** The input row stays a real
+  prompt during a turn: type into it, move the cursor, erase a word,
+  and press Enter to queue the message as the next turn. A reverse-video
+  block marks the cursor and the status row shows `N queued`.
+
+  Deliberately not the async-REPL architecture that was removed in
+  v1.6.4 — there is no worker thread and libedit is not involved during
+  a turn, because libedit running concurrently with streamed output is
+  what caused the multiline edit glitches that killed that attempt.
+  Instead the thread that already watches for Esc feeds keystrokes to a
+  small self-contained line editor, and the fixed input row — which
+  sits outside the scroll region the response writes into — is painted
+  from the serialised output path.
+
+  What it gives up: no history recall or tab completion until the turn
+  ends and libedit takes the row back. A follow-up is usually typed
+  rather than recalled, so that trade is deliberate.
+
+- **Type ahead during a turn and queue it with Tab.** Anything typed
+  while a turn is still running used to be discarded on the way back to
+  the prompt. It is now collected, and Tab turns it into the next
+  message — "do this next" can be written while watching a long turn.
+  The status row echoes the draft as `queue> ...` so the keystrokes are
+  visibly landing, and the busy key hints advertise `tab queue`.
+
+  Collected by the background thread `EscInterruptGuard` already runs to
+  watch for Esc and Ctrl+X, so no second reader touches the tty. The
+  draft is only ever *painted* from the main thread's streaming path, so
+  nothing new writes to the terminal concurrently with streamed output.
+  A draft never completed with Enter or Tab is not sent: the user never
+  asked for it to be. It is not lost either — when the turn ends it
+  carries over into the prompt, to finish or delete.
+
+- **Ctrl+G edits the current line in `$EDITOR`.** Whatever has been
+  typed so far is carried into `$VISUAL`/`$EDITOR` (or `nano`) and the
+  saved result becomes the prompt, which makes composing a long or
+  multi-paragraph message bearable. Bound through the same
+  `bracketed_getc` interception Ctrl+J uses, because Haiku's libedit
+  ignores key bindings for bare control bytes once a custom
+  `rl_getc_function` is installed. Spawned with fork/execvp rather than
+  `system()`, so no quoting bug can turn a prompt into a command.
+
+- **The tech lead speaks by default.** A role named `tech-lead` now
+  accepts direct input even when its file never mentions `input:` — the
+  tech lead is the team's doorway, and a team whose role file forgot the
+  line produced a lead the user could not type at. An explicit
+  `input: false` still wins, no other role inherits the exception, and
+  Cmd-I remains the per-tab override either way.
+
+- **The project decides the mode, not the preferences file.** No team in
+  `.claude/team` means Simple, whatever the prefs claim; a team means
+  Team unless the user deliberately chose otherwise. The mode is derived
+  in the constructor once every source of the project directory has had
+  its say — deriving it during the prefs load read an empty project for
+  one spawn path or the other. A team appearing or vanishing on disk is
+  picked up live. In Team mode the project sidebar is always visible at
+  start; the stale `sidebar_shown` flag that fought the mode block (a
+  collapsed sidebar under a checked menu item) is gone.
+
+- **Role tool allow-lists.** `architect`, `developer`, `developer-senior`
+  and `devops` now list their tools explicitly. A role with no list gets
+  *every* tool, which silently let any of them create recurring work that
+  runs with nobody present: `Schedule` / `ScheduleList` are now the tech
+  lead's alone, `Assign` is off the coding roles, `Bash` is off the
+  architect, and `IndexAttr` is devops-only.
+
+### Fixed
+
+- **Whatever you were typing when a turn finished is no longer thrown
+  away.** The live prompt dropped an unfinished draft the moment the turn
+  ended, so a sentence typed steadily across that moment arrived with its
+  first sixty characters missing. The draft now carries over: into the
+  prompt when libedit takes the row back, or into the next turn's live
+  prompt when a queued message starts straight away. Keys pressed in the
+  gap between the two — while history is saved and hooks run, and nothing
+  is reading the terminal — used to be flushed; they are collected and
+  join the draft, with terminal reports stripped out first. Esc keeps the
+  draft too. Ctrl+X does not: it asks for the cancelled prompt back, and
+  that takes the row.
+
+- **Ctrl+X gives the cancelled prompt back.** It cancelled the turn and
+  left an empty prompt. `repl::RestoreInput()` pushed the text through
+  `rl_stuff_char()` on the assumption that it is an input queue; in
+  libedit it inserts into the current line, which `readline()` empties as
+  it starts, so everything "restored" between two prompts was discarded.
+  The text is now replayed through the same getc layer that handles
+  paste, which also restores a multi-line prompt as continuation lines.
+  "Tab: amend" on the permission menu goes through the same call and
+  restores the prompt too. The tests for this asserted that the function
+  called `rl_stuff_char()` in reverse order, and passed throughout.
+
+- **Accented letters, symbols, CJK and emoji can be typed at the prompt.**
+  They were silently dropped, and worse: nothing in the process called
+  `setlocale()`, so libedit ran in the POSIX locale and executed each
+  byte above 0x7F as a Meta command — typing "é" capitalised the previous
+  word. `LC_CTYPE` is now set to a UTF-8 locale before libedit
+  initialises (only `LC_CTYPE`; number formatting is untouched), and the
+  getc layer assembles each UTF-8 sequence into the single code point
+  libedit expects (`utf8_input`, unit-tested). The live prompt was never
+  affected; this was the idle prompt only.
+
+- **Typing or pasting straight after Enter is kept.** `SendWithTools`
+  flushed the terminal's input queue just before starting the thread
+  that watches for Esc, so anything arriving in the first tenth of a
+  second of a turn vanished. The watcher now reads what is already
+  waiting as it takes the terminal over and hands it to the live prompt.
+  The flush existed so that a stale Esc could not cancel the turn that
+  was just starting, and that still holds: bytes read at that moment are
+  never treated as a cancel.
+
+- **A queued message says so.** `[queued while busy]` was printed onto
+  the fixed input row and overwritten at once, so it had never been
+  visible; it is now written into the transcript. The classic layout's
+  status row gained the `N queued` count the modern one already had. And
+  in both layouts the count now appears the moment Enter is pressed —
+  it used to wait for the next streamed text, so a message queued during
+  a tool call showed nothing until the tool returned — and is cleared
+  when a queued slash command runs, which left `1 queued` standing over
+  an empty queue.
+
+- **A reply typed on the phone now actually appears in the terminal,
+  instead of leaving blank lines behind.** The mirror was wired up and
+  running — the exchange reached `history.json` every time — but the text
+  was written at whatever position the finished turn had left the cursor
+  in. `api::SendWithTools` installs an Esc guard that takes the cursor
+  over, paints the draft on the fixed input row and emits bare newlines,
+  so by the time the reply was rendered the cursor was routinely outside
+  the chat scroll region. Anything written on or below the fixed frame is
+  erased moments later by `CursorGuard`'s input-row repaint and the next
+  status repaint, so the reply was emitted in full and then wiped, which
+  is exactly what blank lines look like. `ProcessUpdate` now re-parks the
+  cursor at the scroll-region bottom immediately before invoking the
+  history appender; parking it once in the preamble was not enough,
+  because that happens before the turn rather than before the render.
+  A no-op when no status frame is active, so the GUI and piped output are
+  unaffected.
+
+- **A test that can see the difference between emitted and visible.** The
+  bug above survived three source-shaped checks (`T35`–`T37`), which
+  asserted the renderer was constructed, the lock was taken and the call
+  sat inside the cursor guard — all true, all passing, while nothing
+  appeared on screen. `tests/mirror_render_test.sh` now runs the mirror
+  byte sequence on a PTY and replays the capture through a small VT
+  emulator (`tests/vt_screen.py`), asserting the reply is *visible*; it
+  also asserts the un-re-parked variant emits the bytes and shows nothing,
+  so the test is known to detect the regression rather than merely pass.
+
+- **The CLI now shows the reply to your own question while remote
+  control is active.** Typing at the terminal with the Telegram bridge
+  running put your prompt on both screens but the answer only on the
+  phone: the turn was handed a Telegram sink, and `api.cpp` builds a
+  terminal sink *only* when no sink is passed, so stdout got nothing.
+  (The prompt still appeared locally because libedit had already echoed
+  it.) A local turn now streams to both surfaces through a `TeeSink`,
+  the way the GUI has always done it. Permission prompts go to the
+  terminal rather than the phone — whoever is typing owns the decision.
+
+- **A turn typed on your phone now prints its reply in the terminal.**
+  The CLI showed the remote prompt and then a bare `claude> ` with
+  nothing under it. The conversation was already in sync as *data* — the
+  remote turn is handed the local `messages[]` so the model sees both
+  sides, and the finished exchange is written back and saved to
+  `history.json` — but the turn's output went only to the Telegram sink,
+  so none of the reply reached the screen. Earlier work here fixed the
+  history and not the display; this finishes it. The reply is rendered
+  once, finished, the way the GUI already does it over
+  `MSG_REMOTE_APPEND`, rather than streamed from the Telegram worker
+  thread: streaming there would drop a trailing partial line and start a
+  spinner competing for the same rows.
+
+- **Teed turns no longer flatten thinking and tool rows.** `TeeSink`
+  forwarded only five of the nine sink events, inheriting
+  `OutputSink`'s defaults for the rest — and those defaults forward to
+  `OnMeta()`, so the flattening happened at the tee and both front-ends
+  received a plain meta line instead of their own rendering. While
+  remote control was active the GUI therefore lost extended-thinking
+  output entirely and drew legacy `[tool: …]` text where structured
+  tool rows belong. All nine events are now forwarded as themselves.
+
+- **`api.cpp` finds the terminal through the sink, not a cast.** The
+  spinner's live token counter and the trailing-line `Flush()` were
+  reached with `dynamic_cast<TerminalSink*>(&sink)`, which any wrapper
+  defeats — the reason a tee could not previously be dropped in. Sinks
+  now answer `AsTerminalSink()` and a wrapper answers for what it
+  wraps, so a wrapped terminal keeps its spinner and its last line.
+
+- **Terminal chatter no longer reaches the model.** A terminal answers
+  some escape sequences with escape sequences of its own — a Cursor
+  Position Report, a mouse report, a focus event. Under a resize storm,
+  an SSH hiccup or a tmux re-attach those replies can land in the edit
+  buffer mid-line, and the prompt was submitted with `^[[39;1R` wedged
+  into it. Submitted lines are now scrubbed at a single choke point
+  (`repl::ReadMessage`), a line that was *nothing but* chatter counts as
+  empty rather than becoming a wasted turn, and a stray mouse report
+  also turns mouse tracking back off. `repl::DrainStaleInput()` already
+  handled the gap *between* prompts; this is the other half.
+
+- **Emoji that were rendering as nothing.** Haiku's Terminal has patchy
+  coverage of the astral plane: `U+1F527` has a glyph, `U+1F4D6` and
+  `U+1F4BB` do not, and `md::DisplayCols` reports 2 columns for all
+  three — so a missing emoji both drew blank and mis-measured by a
+  column. The tool-status spinner (🔧), the **PLAN** status badge (📋)
+  and the classic thinking label (💭) had all been printing empty; they
+  are now `▸`, `▣` and `∴`. New rule, enforced by a unit test: glyphs in
+  the transcript must be single-column BMP. `make glyph-probe` measures
+  a terminal's real advance per glyph if the set ever needs revisiting.
+
+- **Cmd-Shift-T opens the tech lead's chat.** View ▸ Tech Lead resolves
+  through the team file by ROLE — whoever holds the tech-lead seat
+  answers, so a renamed or replaced lead keeps the key working — and
+  opens (or brings forward) their conversation. Team-gated like the
+  project views; a team without the seat is told how to add one.
+
+- **A running card can be paused.** The card's context menu gains
+  "Pause" — a running turn is cancelled (each board run now carries a
+  reachable cancel flag; previously a started task could not be stopped
+  at all) and the card returns to To do, re-runnable. Nothing is
+  recorded against it and nobody is notified: a pause is not a failure.
+  A Doing card nobody is running (Assign's) parks the same way, and a
+  paused scheduled job notes "paused", not "failed".
+
+- **Reports is a real column list.** Unread mark, Title, From and When
+  are each their own column (BColumnListView), so clicking a header
+  sorts by it — the date column sorts by the actual time, not its
+  spelling — and a future filter row has columns to filter on. Newest
+  first by default, with the feed's "Mark all as read" button alongside.
+
+- **Find in the reading panes.** Cmd-F in Docs and Reports opens a
+  one-row find bar under the document: live jump to the first match,
+  Enter advances and wraps, case-insensitive. The longest documents in
+  the app were the only surfaces without search.
+
+- **Docs/Reports zoom persists** across launches, per window, alongside
+  the chat's.
+
+- **A desktop notification when a scheduled job fails.** The whole point
+  of a schedule is that nobody is watching — which is exactly when a
+  silent failure costs days. Success stays silent, so the signal keeps
+  meaning something.
+
+- **Startup reconciles work orphaned by a quit.** A task id never
+  survives a restart, so a Doing card still carrying one is work the
+  app died under: it is closed as failed with an "interrupted" note,
+  and a job whose last run never wrote an outcome gets "failed" instead
+  of showing "still running" forever. Live tasks in other windows of
+  the same process are left alone.
+
+- **GUI tables honour alignment colons** (`:--`, `--:`, `:-:`) like the
+  CLI always has, and headers centre over their columns.
+
+- **A Docs view.** The project's documentation — README, ROADMAP,
+  CHANGELOG, CLAUDE.md and `docs/*.md` — read in place: catalog on the
+  left, the document rendered on the right through the same markdown
+  pipeline the chat uses. ROADMAP is deliberately first in the reading
+  order. In View, in Windows, and in the sidebar's Views branch with an
+  open-book mark of its own. A reader, not an editor, and re-read from
+  disk on every selection so it is never stale beside the editor that
+  just changed it; double-clicking a row opens the file in the preferred
+  application for its type, exactly as FileTypes configures it (Genio
+  when the session was launched from there). Unlike the four team views it is NOT team-gated — a
+  README exists whenever the project does — which is also why the
+  Windows menu now stays in Simple mode, carrying just this row.
+
+- **Zoom works in Docs and Reports.** Cmd +/−/0 now reaches whatever is
+  actually in front: conversations keep their per-tab factor, and the
+  docs and reports views scale their reading panes with the chat's exact
+  stepping (5% per step, 60–250%). Their standalone windows carry the
+  shortcuts too — they have no menu bar, so the keys previously did
+  nothing there. The lists deliberately stay at their size: they are
+  navigation, and a messenger does not zoom its contact list.
+
+- **Honest Unicode in markdown tables.** Column widths are measured in
+  display columns — never bytes, never codepoints — through a shared
+  UTF-8 counter (`md::DisplayCols`): `å` is one column, CJK and emoji
+  are two, combining marks are none. Byte counting had every border to
+  the right of a Swedish word drifting, and byte truncation could slice
+  a UTF-8 sequence into mojibake. Both the CLI and the GUI measure
+  through the same code now.
+
+- **Inline markdown inside table cells (GUI).** `**bold**`, `*italic*`
+  and `` `code` `` render as themselves instead of wearing their
+  markers, which also no longer count toward the column width.
+  Underscore emphasis is deliberately not parsed — `file_name` is
+  everyday cell content — and an unclosed marker stays literal rather
+  than styling the rest of the cell.
+
+- **Wide tables fit the room.** Columns are fitted to the view or the
+  terminal (narrow columns keep their width, wide ones give way), and
+  overflowing cells wrap inside their column — content is never
+  clipped. A wide table used to be handed to the soft wrap, which folds
+  the box into soup.
+
+- **The activity feed is a group chat.** Telegram-style bubbles that hug
+  their text, the sender's face and name with the recipient and time in
+  the bubble, your own messages right-aligned and faceless, role-colour
+  washes. With a **Mark all as read** button, and **Clear old…**, which
+  ARCHIVES finished conversations a week done to `.claude/board/archive`
+  — never deletes, never touches open or running work.
+
+- **Tab activity dots.** The leading dot on a tab now means "a turn is
+  running here" and breathes while it does; idle tabs show nothing.
+  (It used to mean unread, which put a steady circle on every team tab
+  all day; unread still bolds the label and counts in the sidebar.)
+  The sidebar's team rows breathe the same dot on the same heartbeat,
+  so a colleague working is visible without their tab being open;
+  the amber "waiting on you" dot still wins its slot on both surfaces.
+
+- **Zebra rows in Reports**, tinted whichever way the theme has room to
+  go, and the sidebar unread count reads "(47)" like a messenger —
+  the conversation turn count no longer masquerades as a second badge.
+  The board's column counts ("To do  (13)") spell themselves the same
+  way.
+
+- **A generic team template** (`templates/team/`), based on the
+  WebPositive2 team with everything project-specific removed: seven
+  roles and an editable roster. Switching a team-less project to Team
+  mode in Settings creates its team from it — role files copied into
+  the project, one named person per roster line, each with a real
+  conversation so Ask, the board and the schedule can reach them.
+
+- **Fullscreen (Cmd-Enter).** View ▸ Fullscreen, the same gesture and the
+  same key as Terminal: the window takes the whole screen with no border
+  and no menu bar, and the same key restores its exact frame. The shortcut
+  lives on the menu item alone, which is what keeps it working while the
+  menu bar is hidden; prefs save the frame fullscreen will return to, so
+  quitting fullscreen does not reopen screen-filling-but-bordered.
+
+- **A Windows menu.** The four project views that open in a window of
+  their own (Board, Activity, Reports, Scheduled Jobs) moved out of View
+  into a menu of their own, named plainly — the menu they are under says
+  which form you get. View keeps the tab forms and their shortcuts. The
+  whole menu leaves the bar in Simple mode, where none of it exists.
+
+- **Scheduled jobs can be pinned to a time of day.** A job may now say
+  *daily at 09:00* instead of only *every 24 hours*. The interval chooses
+  the day, the time of day fixes the moment, and it is computed on the
+  local calendar so it holds its hour across a DST change. Without it the
+  clock runs from the last run, so one late or deferred run moved every
+  later run — permanently. Only valid on whole-day intervals: "every 12h
+  at 09:00" has no honest answer and is refused rather than stored.
+
+- **`2d` and `weekly` intervals**, so a multi-day job does not have to be
+  written as `48h`.
+
+- **File ▸ New Window, Open Project… and Open Recent.** "New Session" was
+  misleading — it opened another window on the *same* project, which is
+  what New Tab does. It is now **New Window**: an empty window that asks
+  which project it is for. **Open Project…** and **Open Recent** open a
+  project in a window of its own, bringing an already-open window for that
+  project forward rather than opening a duplicate. The recent list holds
+  the last 10 projects, most recent first, and drops entries that have
+  gone missing.
+
+- **A multi-window layout is restored on launch.** The preferences file
+  described exactly one window — one frame, one project, one tab list — so
+  with several open, whichever quit last overwrote the rest and a
+  multi-project layout could never come back. It now holds one record per
+  window, and the app reopens one window per record. Existing preference
+  files are read unchanged and rewritten in the new shape on the next
+  save. Launching with a prompt (Genio's "Ask Claude to fix this", or
+  `--prompt`) still opens a single fresh window rather than burying the
+  request under a restored layout.
+
+- **The transcript can be copied.** It was selectable but had no copy path
+  at all — `BTextView` does not bind Cmd-C itself, so a selection could be
+  made and then not taken anywhere. Edit now has **Copy** (Cmd-C),
+  **Select All** (Cmd-A) and **Copy Conversation as Markdown**, and
+  right-clicking the transcript offers the same plus **Copy Code Block**
+  for the fenced block under the pointer, which copies the original source
+  rather than the syntax-highlighted rendering. Cmd-C is routed to
+  whichever text view has focus, so it still copies from the input while
+  typing.
+
+- **Board attributes are actually queryable.** `board::EnsureIndexes()`
+  created its BFS indexes on the *boot* volume unconditionally, while
+  tasks live under the project root — routinely a different disk.
+  `fs_create_index()` succeeds either way, so a query against the volume
+  holding the files matched nothing and reported no error. Indexes are now
+  created on the volume that holds the project.
+
+- **`board::Assigned(person)`** — every task assigned to someone, across
+  every mounted volume that supports queries, regardless of which project
+  filed it. This is the one board lookup a directory walk cannot do: the
+  caller does not know which projects exist or where they are mounted.
+  Per-project listing still uses `List()`, which walks one small directory
+  and needs no index.
+
+- **The project tree follows the filesystem.** The session store, both role
+  directories and the board are now watched with Haiku's node monitor, so a
+  role edited in an editor, a conversation written by the CLI in the same
+  project, or a task restatused by another window shows up without waiting
+  for something unrelated to trigger a rebuild. Bursts are coalesced into a
+  single refresh, so a save does not stutter the UI.
+
+- **A "waiting on you" badge**, drawn as a steady amber dot on the tab and
+  on the conversation's row in the project tree. The tree is the complete
+  surface: a waiting conversation may be scrolled out of the tab strip or
+  in another window. The state is a sub-state of busy — `IsBusy()` is
+  deliberately untouched, so every "refuse a second turn" guard keeps
+  working unchanged.
+
+- **Skills are role-scoped.** A `role:` key in a skill's frontmatter puts
+  it in that role's prompt only; a skill with no role stays shared with
+  everyone, so existing skills are unaffected. Tools ▸ Skills is scoped
+  the same way and follows the front tab.
+
+- **The board moved out of the sidebar.** Tasks are no longer a branch
+  of the project tree — the kanban window shows them, and two views of
+  the same thing meant one of them was always the cramped one. **Assign
+  task…** on a person opens the board so a new task is still visible
+  the moment it is created.
+
+- **Skills are created automatically.** Finishing something worth
+  repeating now writes the skill rather than offering to — the prompt to
+  confirm arrived exactly when you had moved on. It says in one line what
+  it saved, and improves an existing skill rather than adding a
+  near-duplicate.
+
+- **A garbage collector for unused skills.** Past a long threshold (180
+  days) an unused skill is marked garbage and removed by a later sweep.
+  Marking and sweeping are separate and the sweep runs first, so a skill
+  is never created, marked and deleted without a chance to see it —
+  using it revives it, and **Tools ▸ Skills ▸ Keep (pin)** exempts it
+  permanently. Every removal is logged. Pinning was previously reachable
+  only from the CLI.
+
+- **The board as a kanban.** **View ▸ Board** (Cmd-Shift-B) opens the
+  project's tasks as four columns — To do, Doing, Done, Blocked — with
+  cards you drag between them to change status. A card shows who the task
+  is for and whether a turn is in flight for it, so a running task cannot
+  be mistaken for an idle one; selecting a card renders its request and
+  its Done note as **markdown**, in the same style as the transcript.
+  Run and Delete act on it. A board is one project, titled
+  with the project's name, and it stays in step with the sidebar tree
+  because both are rebuilt from the same place. A task with a turn in
+  flight refuses to be moved, marked or deleted — its status belongs to
+  the run that owns it. Closing the board hides it, so it comes back
+  showing what it showed before.
+
+- **Random "the app quit itself" crashes.** The curl header callback
+  wrote rate-limit headers into an unlocked global map from every
+  streaming thread at once; with several delegated turns live the heap
+  corrupted and debug_server killed the team — typically noticed when
+  opening Activity, which is exactly when turns are streaming. The map
+  is behind a mutex-guarded accessor now.
+
+- **The activity feed opened as a black pane.** The view is filled
+  before the layout pass sizes the list, so the scroll offset was
+  computed against row heights that then changed — parking the viewport
+  in the blank space past the last message. Geometry work now runs off
+  the list's own FrameResized, the one moment its size is final; the
+  jump-down button and tail-following are driven by the actual scroll
+  position, like a chat client.
+
+- **Opening the feed took seconds on a busy board.** Every rebuild
+  re-read every card body and decoded the sender's picture once per
+  message. Faces are now decoded once per person and bodies cached by
+  card `modified` time.
+
+- **Horizontal rules wrapped onto a second line** everywhere they are
+  drawn. Three causes: the CLI rule and turn separator were exactly
+  terminal-width (Haiku Terminal wraps on the last column, so the
+  newline double-spaced every rule); the GUI rule was measured against
+  `Bounds()` while `BTextView` wraps at the narrower `TextRect()`; and
+  in the chat transcript it was measured in the unzoomed fixed font but
+  inserted in the zoomed proportional one — two fonts the measurement
+  knew nothing about. Rules and tables are now measured with exactly
+  the font they are emitted in, at the view's zoom. The GUI also only
+  recognised five literal spellings of a rule, so the `----------`
+  models actually emit rendered as a line of literal dashes; both front
+  ends now share one CommonMark test.
+
+- **A job's own interval could not be saved back.** The job dialog
+  pre-fills its interval field from `FormatEvery()`, which prints
+  `"every 2h"`, and the parser rejected exactly that string — so any job
+  that was not hourly or daily failed validation on every edit until the
+  field was retyped. The parser now accepts the form its own formatter
+  prints, and `FormatEvery` renders whole-day intervals as days.
+
+- **`-w` and `--project-dir` are one code path.** They always named the
+  same thing — the directory a launch is about, which a window adopts as
+  its project directory — but were parsed by four separate `argv` branches
+  that could drift. They now share one, with `--project-dir`'s editor
+  round-trip flag as their only difference. `-w` is not obsolete now that
+  the GUI remembers a project directory: it is how a *caller* names the
+  project, and in the CLI it is the only such mechanism, since
+  `project_dir` is a GUI preference the CLI never reads.
+
+- **`docs/IPC.md` overstated the argv/message equivalence.** It claimed the
+  command-line flags produce "exactly the same result" as an `'ASKP'`
+  message, and listed `working_dir` as marking a session external without
+  qualification. The `working_dir` *field* does set the provenance flag; a
+  bare `-w` *flag* deliberately does not, because argv also comes from
+  shell scripts that must not trigger an editor round-trip. Both the
+  asymmetry and the reason for it are now written down.
+
+- **The agent registry is now per-project, not process-wide.** Two project
+  windows with different `.claude/agents/` each saw whichever loaded last,
+  so `Ask` in one window could reach the other's roles. The sharper
+  problem was memory safety: `agents::Find()` returns pointers into the
+  registry's vector, and one window refreshing its tree cleared and
+  reallocated that vector while another window's turn was using it. Roles
+  are now immutable reference-counted snapshots, one per project root; a
+  window owns its project's, and each session carries it to its worker
+  thread. The CLI is unaffected — it sets a process default once.
+
+- **A permission prompt in a background tab no longer freezes the window.**
+  `ChatTabView` is a `BView`, so the prompt handler ran on the window
+  thread and ended in `BAlert::Go()`, which pumps redraws but dispatches
+  no messages — stalling the *entire* window's message loop. The front
+  tab stopped streaming and the tab strip stopped responding, and the
+  alert named only the tool, so the context needed to answer it was
+  behind the very thing it was blocking. Prompts arriving for a tab that
+  is not in front are now parked and presented when you select that tab.
+  Both doors are covered: `AskChoice` shares the sink's semaphore with
+  `AskPermission` and had the identical defect.
+
+- **Stop did nothing while a tool permission prompt was unanswered.** The
+  worker parks in `sem_wait`, not inside the API call, so it never
+  observed the cancel flag; Stop set the flag and the turn stayed stuck.
+  Stop now denies the outstanding prompt to release the worker.
+
+- **Closing a tab or quitting while a prompt was unanswered hung the app.**
+  `ChatSession::Join()` (and the destructor) joined a worker parked
+  forever on the same semaphore. Both now deny-then-join.
+
 ## [1.16.0] - 2026-08-22
 
 ### Added

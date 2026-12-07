@@ -6,8 +6,13 @@
 
 #include <Bitmap.h>
 #include <LayoutUtils.h>
+#include <Looper.h>
+#include <Message.h>
 #include <TextView.h>
 #include <View.h>
+#include <Window.h>
+
+#include "gui_messages.h"
 
 // gui_views — the custom BView / BTextView subclasses used to build the chat
 // window's layout. Extracted from chat_window so the window's implementation
@@ -132,6 +137,34 @@ public:
 		// reporting that width back to the layout.
 		SetTextRect(Bounds().InsetByCopy(4.0f, 4.0f));
 	}
+
+	// Right-click opens the transcript's context menu (Copy, Copy Code
+	// Block, …). The view does not build the menu itself: it knows nothing
+	// about code blocks or the conversation, so it reports the click —
+	// with the text offset under it — to its owner and lets ChatTabView
+	// decide what the menu should contain.
+	void MouseDown(BPoint where) override
+	{
+		uint32 buttons = 0;
+		if (BMessage* msg = Window() != nullptr ? Window()->CurrentMessage()
+		                                        : nullptr)
+			msg->FindInt32("buttons", reinterpret_cast<int32*>(&buttons));
+
+		if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0) {
+			BMessage notice(gui::MSG_TRANSCRIPT_MENU);
+			notice.AddInt32("offset", OffsetAt(where));
+			notice.AddPoint("where", ConvertToScreen(where));
+			// A right-click inside an existing selection keeps it, so
+			// "Copy" acts on what the user already highlighted.
+			int32 selStart = 0, selEnd = 0;
+			GetSelection(&selStart, &selEnd);
+			notice.AddInt32("sel_start", selStart);
+			notice.AddInt32("sel_end",   selEnd);
+			if (BLooper* looper = Looper()) looper->PostMessage(&notice, Parent());
+			return;
+		}
+		BTextView::MouseDown(where);
+	}
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -166,6 +199,12 @@ public:
 	// "📡 REMOTE" badge so the active Telegram bridge is always visible.
 	void	SetRemote(bool on);
 
+	// The model driving this tab's session. Shown at the left of the bar
+	// because the model is per-ChatSession, not per-window: a read-out in
+	// window chrome would claim to describe every tab while only ever
+	// reflecting the front one.
+	void	SetModel(const std::string& id);
+
 private:
 	int    fUsed    = 0;
 	int    fMax     = 200000; // default until first real value arrives
@@ -177,24 +216,55 @@ private:
 	bool   fLudicrous = false; // Tools > Ludicrous Mode state
 	bool   fRemote    = false; // Tools > Remote Control state
 	bool   fPlan      = false; // Tools > Plan Mode state
+	std::string fModel;        // active model for this tab's session
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// WelcomeView — a splash panel shown above the chat output on a fresh window.
+// WelcomeView — the identity bar above the chat output.
 //
-// Draws the application's HVIF icon (loaded from the running binary via
-// BAppFileInfo, the same source as the About box) alongside a title and a
-// short hint line — the GUI counterpart to the CLI's ASCII-art banner.
-// Collapses itself once the first turn begins so it never crowds the chat.
+// Originally a startup splash: the app icon beside "Claude" and a slogan,
+// collapsed once the first turn began. In a GUI where every tab is a
+// *person* that was the wrong thing to show — the same logo and slogan on
+// every conversation, saying nothing about whose conversation it is.
+//
+// It now identifies the tab: the person's face (their chosen picture, or
+// initials on a disc in their role colour — the same face the project tree
+// and the board draw), their name, and their role beneath it. A session
+// with no person keeps the old icon-and-slogan treatment, which is what a
+// plain conversation should look like.
+//
+// SetPerson() is cheap and idempotent; call it whenever the tab's identity
+// can have changed (session adopted, loaded, renamed, re-roled).
 class WelcomeView : public BView {
 public:
 	WelcomeView();
 	~WelcomeView() override;
 
+	// Identify the person in this tab. `name` empty = no person: fall back
+	// to the application icon and slogan. `sessionPath` is where the face
+	// is stored; `colorSpec` is the role colour ("#rrggbb" or a name).
+	void SetPerson(const std::string& name, const std::string& role,
+	               const std::string& colorSpec,
+	               const std::string& sessionPath);
+
+	// Re-read the person's picture from disk. SetPerson() keys off the
+	// name, role and path, none of which change when the user merely picks
+	// a different face — so choosing one needs this to be told explicitly
+	// or the bar keeps drawing the old one.
+	void ReloadFace();
+
 	void Draw(BRect updateRect) override;
 
 private:
-	BBitmap* fIcon = nullptr;  // owned; 64x64 RGBA app icon, may be nullptr
+	void _LoadFace();
+
+	BBitmap*    fIcon = nullptr;  // owned; 64x64 RGBA app icon, may be nullptr
+	BBitmap*    fFace = nullptr;  // owned; the person's picture, or nullptr
+	std::string fName;
+	std::string fRole;
+	std::string fSessionPath;
+	rgb_color   fColor    = { 128, 128, 128, 255 };
+	bool        fHasColor = false;
 };
 
 #endif // HAIKU_CLAUDE_CLI_GUI_VIEWS_H

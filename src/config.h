@@ -52,6 +52,23 @@ struct Config {
 	// Extended-thinking token budget. 0 disables; > 0 enables a visible
 	// reasoning block before each reply (see api::g_thinking_budget).
 	int         thinking_budget         = 0;
+	// Terminal transcript style, config key "cli_layout":
+	// "modern" (default) is the glyph grammar — accent rules framing
+	// each block, "❯" user echo, one glyph row per tool call, a dim
+	// turn footer. "classic" restores the older "[tool: X -> N bytes]"
+	// meta lines. Only ever applied to an interactive TTY session; piped
+	// and one-shot output stays classic so scripts parsing it are safe.
+	std::string cli_layout              = "modern";
+	// Editor spawned by Ctrl+G to compose a prompt, config key "editor".
+	// Empty falls back to $VISUAL, then $EDITOR, then whichever of a
+	// short list of known editors is actually installed — so a machine
+	// with neither variable set still gets something sensible rather
+	// than a hardcoded guess.
+	// Tool rounds a turn must use before its transcript is reviewed for
+	// skills worth keeping, config key "skill_review_interval". 0 turns
+	// the post-turn review off; see skill_review.h for what it costs.
+	int         skill_review_interval   = 10;
+	std::string editor;
 	json        prices;
 	json        hooks;
 	json        mcp_servers;
@@ -98,6 +115,68 @@ bool        ClearApiKey();
 // prompt; pass an empty string to fall back to getcwd().
 std::string ComposeSystem(const std::string& flag_system,
                            const std::string& working_dir = {});
+
+
+// Resolve the directory a session should actually work in, most specific
+// first (docs/TABS_PLAN.md §4):
+//
+//   1. session_dir  — explicitly chosen for this conversation: set in
+//                     Settings, restored from a .session file, or supplied
+//                     at launch by -w / CLAUDE_WORKING_DIR / Genio's
+//                     working_dir. All of these are deliberate, so they
+//                     outrank the global default.
+//   2. project_dir  — the app-wide project directory (GUI preference),
+//                     used by any session that never chose one. This is
+//                     what makes a new tab start somewhere sensible.
+//   3. ""           — neither set: callers fall back to the process
+//                     working directory, which is what the CLI wants
+//                     since it chdir()s into the project at startup.
+//
+// MUST be the only place this precedence is expressed. Resolving it
+// independently in two places is how the model ends up being told one
+// directory while the tools use another.
+std::string ResolveWorkingDir(const std::string& session_dir,
+                              const std::string& project_dir);
+
+// Resolve the model a NEW session should start on, most specific first.
+// A session that already has a model — one restored from a .session file —
+// does not come through here at all: its own stored model wins outright,
+// exactly as session_dir does in ResolveWorkingDir. Neither does a new tab
+// opened beside an existing one: it inherits the front tab's model, so that
+// picking a model and opening a tab beside it keeps that model. This
+// function decides where a window's FIRST session starts.
+//
+//   1. role_model      — the model named in the role's agent definition
+//                        (`model:` in its frontmatter). The role is the
+//                        most specific statement of what a conversation
+//                        is for, so it outranks the project.
+//   2. project_default — the default model for this project (Settings ▸
+//                        This project). Deliberately chosen for the work
+//                        in this window, so it outranks the globals.
+//   3. config_model    — when it differs from kDefaultModel, the user
+//                        pinned a model in config.json or on the command
+//                        line, and that beats a merely remembered one.
+//   4. last_used       — the GUI's saved last-used model (gui_prefs).
+//   5. kDefaultModel   — nothing chosen anywhere.
+//
+// MUST be the only place this precedence is expressed. It was previously
+// spread across the app's startup, the prefs restore and _NewTab, which is
+// how a setting ends up winning on one path and silently losing on another.
+std::string ResolveModel(const std::string& role_model,
+                         const std::string& project_default,
+                         const std::string& config_model,
+                         const std::string& last_used);
+
+// The per-project default model — tier 1 of ResolveModel — is stored as a
+// BFS attribute on the project root directory rather than in the app's
+// prefs (docs/TABS_PLAN.md §12.2). It follows the directory, needs no prefs
+// migration, and stays out of the repository: a model preference is the
+// user's, not the project's. Both are no-ops off Haiku, where the GUI does
+// not build anyway. Writing an empty model removes the attribute.
+extern const char* const kProjectDefaultModelAttr;
+std::string ReadProjectDefaultModel(const std::string& projectDir);
+bool        WriteProjectDefaultModel(const std::string& projectDir,
+                                     const std::string& model);
 
 // The system prompt split into two cache tiers, ordered stable-first.
 //

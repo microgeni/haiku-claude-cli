@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -78,6 +79,44 @@ void SetStatusBar(const std::string& status);
 // directly by the SIGWINCH handler path.
 void RedrawStatusBar();
 
+// Serialise terminal writes.
+//
+// Once a turn streams from a worker thread while libedit keeps the
+// prompt live on the main thread, two threads write to the same fd.
+// An interleaved write can split an escape sequence down the middle,
+// which corrupts the display rather than merely reordering text. Every
+// multi-byte write that matters takes this lock.
+//
+// Recursive, because the status-bar path and the streaming path both
+// take it and one can call the other.
+class OutputLock {
+public:
+	OutputLock();
+	~OutputLock();
+	OutputLock(const OutputLock&)            = delete;
+	OutputLock& operator=(const OutputLock&) = delete;
+};
+
+// Install a callback that recomposes the status row's text and calls
+// SetStatusBar() with it. Lets live state that changes mid-turn (the
+// queued-draft indicator, the queued-message count) reach the screen.
+//
+// The hook runs on the main thread from the streaming path
+// (RecomposeStatusThrottled) and on the Esc guard's thread when a
+// message is queued (RecomposeStatusNow). Whatever it reads must
+// therefore not be written while a turn is in flight.
+void SetStatusRecomposeHook(std::function<void()> hook);
+
+// Run the recompose hook, at most a few times a second. Cheap to call
+// per streamed chunk; a no-op when no hook is installed.
+void RecomposeStatusThrottled();
+
+// Run the recompose hook immediately. For a change the user has just
+// caused and is looking for — a message queued with Enter — which may
+// happen during a tool call, when nothing is streaming and the
+// throttled path would not run until the tool returned.
+void RecomposeStatusNow();
+
 // Non-zero if the SIGWINCH handler has fired since the last
 // call. Resets to zero on read. Used by the REPL loop to
 // trigger a redraw between prompts without touching signal
@@ -124,6 +163,33 @@ void ClearInputRow();
 // overwrite this on its next redraw. No-op when frame is inactive.
 void RepaintInputRow(const std::string& prompt);
 
+// Draw a live draft on the fixed input row and leave the hardware
+// cursor inside it, so the row behaves like a prompt while a turn is
+// still streaming above it.
+//
+// `cursorByte` is a byte offset into `text`; the cursor is drawn in
+// reverse video at that character. When the text is wider than the row
+// it scrolls horizontally to keep the cursor visible.
+//
+// The cursor is drawn rather than placed: leaving the *hardware*
+// cursor on this row makes the streaming path write over the draft,
+// because it writes wherever the cursor is. Like the status frame,
+// this is a balanced DECSC/DECRC pair, so it borrows the terminal
+// cursor and puts it back and a half-written streamed line survives.
+// Takes OutputLock, so it cannot interleave with streamed output.
+void DrawDraftRow(const std::string& prompt,
+                  const std::string& text,
+                  std::size_t        cursorByte);
+
+// Tell the status frame how to find the live draft.
+//
+// Every status-bar update repaints the whole fixed frame, including
+// row N-2, so without this the draft was blanked several times a
+// second and the prompt looked permanently overwritten. The provider
+// fills prompt/text/cursor and returns false when no draft is active.
+void SetDraftProvider(
+	std::function<bool(std::string&, std::string&, std::size_t&)> provider);
+
 // Position the cursor at the bottom of the scroll region
 // (row N-4 when the 4-row frame is active) so subsequent stdout
 // writes flow into the chat history area instead of bleeding
@@ -136,6 +202,18 @@ void PositionCursorForChat();
 // prompt. No-op on non-TTY / non-color.
 void HideCursor();
 void ShowCursor();
+
+// Declares that something else (the live-prompt EscInterruptGuard) owns
+// hardware cursor visibility for the rest of the current turn: it will
+// keep the cursor hidden and is the only thing that gets to show it
+// again, once the turn genuinely ends and control is back at the real
+// prompt. While this is set, Spinner and ClaudePrompt() skip their own
+// unconditional "restore visibility" step instead of showing it only
+// for the guard to hide it again on its next poll tick — the live draft
+// row's reverse-video block is the only cursor that should ever be on
+// screen during a turn, with no flicker. Idempotent; safe to call from
+// any thread.
+void SetGuardOwnsCursor(bool owns);
 
 // Expand the fixed input area upward by one row to keep a completed
 // continuation line visible.  Called by repl::ReadMessage() each time

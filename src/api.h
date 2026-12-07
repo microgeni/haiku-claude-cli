@@ -75,6 +75,16 @@ extern bool g_allow_destructive_tools;
 // destructive tool calls and skips permission prompts entirely.
 extern std::atomic<bool> g_ludicrous_mode;
 
+// When true, SendWithTools() does NOT start its EscInterruptGuard.
+//
+// The guard puts the tty in raw mode and reads it on a background
+// thread. That is correct while a turn blocks the REPL thread, but
+// fatal once the prompt stays live during a turn: libedit would then
+// be a second reader of the same fd and the two would steal each
+// other's keystrokes. The live-prompt path sets this and takes
+// responsibility for cancellation itself (SIGINT via Ctrl+C).
+extern std::atomic<bool> g_suppress_esc_guard;
+
 // Extended-thinking budget in tokens for the current session. 0 disables
 // extended thinking; > 0 adds `thinking: {type: "enabled", budget_tokens}`
 // to the request so the model reasons before answering. Set by the /think
@@ -95,13 +105,73 @@ extern std::atomic<bool> g_plan_mode;
 extern EscInterruptGuardHandle* g_active_esc_guard;
 
 // Response-header cache populated by the SSE client. Keys are the
-// lowercased `anthropic-*` header names. Consumed by /usage.
-extern std::map<std::string, std::string> g_last_rate_headers;
+// lowercased `anthropic-*` header names. Consumed by /usage. Returned as
+// a copy under a lock — the cache is written by whichever threads are
+// streaming, and several stream at once in the GUI, so handing out a
+// reference would hand out the race the lock exists to stop.
+std::map<std::string, std::string> LastRateHeaders();
+// Record one header. Called by the curl header callback only.
+void NoteRateHeader(const std::string& name, const std::string& value);
 
 // Session-scoped allowlist of tool names the user has explicitly
 // approved with "(a)lways". Exposed so the bridge can clear it on
 // /remote-control start (to prevent carry-over between sessions).
 std::unordered_set<std::string>& AlwaysAllowed();
+
+// ── Per-turn cancellation ───────────────────────────────────────────────
+// g_interrupted is a process-global set by the SIGINT handler, which is
+// exactly right for the CLI: one conversation, and Ctrl-C means "cancel
+// it". The GUI can have turns in flight in several tabs at once, where a
+// single global is wrong twice over — Stop in one tab would cancel every
+// other, and *starting* a turn (which clears the flag) would silently
+// discard another tab's pending cancel.
+//
+// A session installs its own flag for the duration of its turn, on the
+// thread that runs it. With none installed these fall back to
+// g_interrupted, so the CLI path is bit-for-bit unchanged.
+// See docs/TABS_PLAN.md §4.
+class ScopedCancelFlag {
+public:
+	explicit ScopedCancelFlag(std::atomic<bool>* flag);
+	~ScopedCancelFlag();
+	ScopedCancelFlag(const ScopedCancelFlag&)            = delete;
+	ScopedCancelFlag& operator=(const ScopedCancelFlag&) = delete;
+
+private:
+	std::atomic<bool>* fPrev = nullptr;
+};
+
+// True when the caller's turn has been asked to stop.
+bool Interrupted();
+
+// Ask the caller's turn to stop, and clear that request. NOT for use from
+// a signal handler — handle_sigint still writes g_interrupted directly,
+// since only that is async-signal-safe.
+void RequestInterrupt();
+void ClearInterrupt();
+
+// ── Per-session plan mode ───────────────────────────────────────────────
+// g_plan_mode is a process-global, so in the GUI it was all-or-nothing
+// across tabs: planning in one conversation silently disarmed the tools
+// in every other. A session installs its own value around the two places
+// that read it — system-prompt composition (on the owning thread) and
+// tool-definition filtering (on the worker) — and with none installed
+// these fall back to the global, leaving the CLI unchanged.
+class ScopedPlanMode {
+public:
+	explicit ScopedPlanMode(bool on);
+	~ScopedPlanMode();
+	ScopedPlanMode(const ScopedPlanMode&)            = delete;
+	ScopedPlanMode& operator=(const ScopedPlanMode&) = delete;
+
+private:
+	const bool* fPrev = nullptr;
+	bool        fOwned = false;
+};
+
+// True when the caller's session (or the process, for the CLI) is in
+// plan mode. Prefer this over reading g_plan_mode directly.
+bool PlanModeActive();
 
 // Install a SIGINT handler that sets g_interrupted. RAII-scoped so
 // the previous handler is restored on destruction.

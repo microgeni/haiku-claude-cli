@@ -104,10 +104,10 @@ int main(int argc, char** argv) {
 
 	// SK: dump a machine-checkable report.
 	std::cout << "SKILL_COUNT=" << skills::All().size() << "\n";
-	const auto* sc = skills::Find("summarize-changes");
+	const auto sc = skills::Find("summarize-changes");
 	std::cout << "SC_TOOLS=" << (sc ? sc->allowedTools : "MISSING") << "\n";
 	std::cout << "SC_MODELINV=" << (sc && !sc->disableModelInvocation) << "\n";
-	const auto* dep = skills::Find("deploy");
+	const auto dep = skills::Find("deploy");
 	std::cout << "DEPLOY_DESC=" << (dep ? dep->description : "MISSING") << "\n";
 
 	bool found = false;

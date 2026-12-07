@@ -16,6 +16,7 @@
 #include <ScrollView.h>
 #include <Window.h>
 
+#include "avatar.h"
 #include "gui_colors.h"
 #include "gui_messages.h"
 #include "gui_scale.h"
@@ -440,6 +441,24 @@ void TokenBar::Draw(BRect updateRect)
 		SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
 	}
 
+	// The model name, drawn unconditionally after any badges. The model is
+	// identity rather than status, so it uses the dimmed text colour and is
+	// never dropped on narrow windows — the session stats yield to it below.
+	if (!fModel.empty()) {
+		// "claude-opus-4-8" reads as "opus-4-8" here: the vendor prefix is
+		// constant across every entry and only costs width.
+		std::string shown = fModel;
+		const std::string prefix = "claude-";
+		if (shown.rfind(prefix, 0) == 0)
+			shown = shown.substr(prefix.size());
+
+		SetHighColor(tint_color(ui_color(B_PANEL_TEXT_COLOR), B_LIGHTEN_1_TINT));
+		MovePenTo(statsLeft, baseline);
+		DrawString(shown.c_str());
+		statsLeft += f.StringWidth(shown.c_str()) + f.StringWidth(sep.c_str());
+		SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+	}
+
 	// Only draw the stats if they fit to the left of the context-window label
 	// without overlapping it (leave an 8px gutter between the two). When the
 	// window is narrow the stats are dropped rather than overdrawing the
@@ -494,10 +513,22 @@ void TokenBar::SetRemote(bool on)
 	Invalidate();
 }
 
+void TokenBar::SetModel(const std::string& id)
+{
+	if (fModel == id) return;
+	fModel = id;
+	Invalidate();
+}
+
 
 // ===========================================================================
-// WelcomeView — startup splash with the app icon + greeting text.
+// WelcomeView — the identity bar: who this tab is talking to.
 // ===========================================================================
+
+// Avatar side in the identity bar, unscaled. Larger than the tree's and the
+// board's: this is the one place the face is the subject rather than a
+// marker on a row.
+static const float kFaceSize = 40.0f;
 
 WelcomeView::WelcomeView()
 	: BView("welcome", B_WILL_DRAW)
@@ -530,29 +561,103 @@ WelcomeView::WelcomeView()
 		}
 	}
 
-	// Reserve enough height for the icon plus two text lines. Pin a small
-	// minimum WIDTH too: a plain BView with an unset min width reports its
-	// current frame width as the minimum, which (at the initial window size)
-	// latches the whole chat column — and thus the window — to a huge minimum
-	// width, letting the bottom input bar overflow and clip its buttons. A
-	// small explicit min lets the column and window shrink freely.
-	SetExplicitMinSize(BSize(ScalePx(40), ScalePx(96)));
-	SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, ScalePx(96)));
+	// Reserve enough height for the face plus the name and role lines. Pin a
+	// small minimum WIDTH too: a plain BView with an unset min width reports
+	// its current frame width as the minimum, which (at the initial window
+	// size) latches the whole chat column — and thus the window — to a huge
+	// minimum width, letting the bottom input bar overflow and clip its
+	// buttons. A small explicit min lets the column and window shrink freely.
+	//
+	// Shorter than the old splash: this is permanent chrome on a person's
+	// tab, not a one-off banner, so it has to earn its vertical space.
+	SetExplicitMinSize(BSize(ScalePx(40), ScalePx(56)));
+	SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, ScalePx(56)));
 }
 
 WelcomeView::~WelcomeView()
 {
 	delete fIcon;
+	delete fFace;
 }
+
+
+void WelcomeView::SetPerson(const std::string& name, const std::string& role,
+                            const std::string& colorSpec,
+                            const std::string& sessionPath)
+{
+	// Reloading the face is the expensive part (it reads an attribute and
+	// rasterises), so skip the whole thing when nothing actually changed —
+	// this is called from every chrome resync, not only on a real change.
+	if (name == fName && role == fRole && sessionPath == fSessionPath)
+		return;
+
+	fName        = name;
+	fRole        = role;
+	fSessionPath = sessionPath;
+	fHasColor    = avatar::ParseColor(colorSpec, fColor);
+	_LoadFace();
+	Invalidate();
+}
+
+
+void WelcomeView::ReloadFace()
+{
+	_LoadFace();
+	Invalidate();
+}
+
+
+void WelcomeView::_LoadFace()
+{
+	delete fFace;
+	fFace = nullptr;
+	if (fName.empty() || fSessionPath.empty()) return;
+	// nullptr is the normal case for a person who never chose a picture;
+	// Draw() falls back to initials on a disc in the role colour.
+	fFace = avatar::LoadPicture(fSessionPath, ScalePx(kFaceSize));
+}
+
 
 void WelcomeView::Draw(BRect /*updateRect*/)
 {
 	const BRect b = Bounds();
-
-	// Icon on the left, vertically centred. fIcon is already rendered at the
-	// scaled size, so use its real dimensions and scale the margins.
-	const float margin = ScalePx(16.0f);
+	const float margin = ScalePx(12.0f);
 	float textLeft = margin;
+
+	if (!fName.empty()) {
+		// A person: their face, then their name, then their role.
+		const float size = ScalePx(kFaceSize);
+		const BRect face(margin, (b.Height() - size) / 2.0f,
+		                 margin + size, (b.Height() + size) / 2.0f);
+		if (fFace != nullptr) {
+			SetDrawingMode(B_OP_ALPHA);
+			DrawBitmap(fFace, face);
+			SetDrawingMode(B_OP_COPY);
+		} else {
+			avatar::DrawInitials(this, face, fName,
+			                     fHasColor ? fColor : kColorModelLabel);
+		}
+		textLeft = margin + size + margin;
+
+		BFont nameFont(be_bold_font);
+		nameFont.SetSize(nameFont.Size() * 1.25f);
+		SetFont(&nameFont);
+		SetHighColor(fHasColor ? fColor : kColorModelLabel);
+		const float nameY = b.Height() / 2.0f - ScalePx(1.0f);
+		DrawString(fName.c_str(), BPoint(textLeft, nameY));
+
+		if (!fRole.empty()) {
+			BFont roleFont(be_plain_font);
+			SetFont(&roleFont);
+			SetHighColor(kColorToolLine);
+			DrawString(fRole.c_str(),
+			           BPoint(textLeft, nameY + ScalePx(15.0f)));
+		}
+		return;
+	}
+
+	// No person — a plain conversation. The application icon and slogan,
+	// as before.
 	if (fIcon != nullptr) {
 		const float iconH = fIcon->Bounds().Height() + 1.0f;
 		const float iconW = fIcon->Bounds().Width() + 1.0f;
@@ -563,7 +668,6 @@ void WelcomeView::Draw(BRect /*updateRect*/)
 		textLeft = margin + iconW + margin;
 	}
 
-	// Title line: bold "Claude" in the model accent colour.
 	BFont titleFont(be_bold_font);
 	titleFont.SetSize(titleFont.Size() * 1.6f);
 	SetFont(&titleFont);
@@ -571,7 +675,6 @@ void WelcomeView::Draw(BRect /*updateRect*/)
 	const float titleY = b.Height() / 2.0f - ScalePx(6.0f);
 	DrawString("Claude", BPoint(textLeft, titleY));
 
-	// Subtitle: dim hint, regular font.
 	BFont subFont(be_plain_font);
 	SetFont(&subFont);
 	SetHighColor(kColorToolLine);

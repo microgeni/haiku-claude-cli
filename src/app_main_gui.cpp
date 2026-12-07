@@ -8,15 +8,21 @@
 #include <TextControl.h>
 #include <TextView.h>
 #include <Window.h>
+#include <image.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <climits>
 #include <string>
 #include <unistd.h>
 
 #include "chat_window.h"
+#include "gui_prefs.h"
 #include "agents.h"
 #include "api.h"
+#include "app_identity.h"
+#include "build_watch.h"
 #include "commands.h"
 #include "config.h"
 #include "editor_integration.h"
@@ -26,9 +32,39 @@
 #include "paths.h"
 #include "skills.h"
 
-// Application signature registered in Haiku's MIME database.
-// Must match the BEOS:APP_SIG attribute stamped onto the binary.
-static const char* kAppSig = "application/x-vnd.Microgeni-claude-gui";
+// The application signature is read from this executable's own resources
+// (identity::AppSignature): a dev build is "...-claude-gui-dev", so it runs
+// as a separate application beside the installed one. The BApplication
+// must be constructed with the same signature the file carries.
+
+// Set by File ▸ Restart; main() acts on it once the application is gone.
+// Cleared again if the quit it triggers is refused.
+static std::atomic<bool> g_restartAfterQuit { false };
+
+// Replace this process with a fresh run of the same executable.
+//
+// The path comes from the running image, not argv[0], which may be
+// relative to a directory the app has since left. It is the PATH that is
+// re-run, so after `make install-gui` (a rename over the old file) this
+// starts the new build. Only the executable is passed, deliberately not
+// the original arguments: a Genio --prompt would be seeded again, and it
+// would stop the tabs from being restored — the windows, their projects,
+// tabs, scroll and drafts all come back from the saved layout instead.
+// Returns only on failure.
+static void RestartSelf()
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+		if (info.type != B_APP_IMAGE) continue;
+		char* const argv[] = { info.name, nullptr };
+		execv(info.name, argv);  // flawfinder: ignore
+		fprintf(stderr, "Claude: restart failed: could not exec %s\n",
+		        info.name);
+		return;
+	}
+	fprintf(stderr, "Claude: restart failed: executable not found\n");
+}
 
 // ---------------------------------------------------------------------------
 // AuthWindow — modal sign-in dialog shown when no credentials are found.
@@ -209,16 +245,27 @@ private:
 
 class ClaudeGuiApp : public BApplication {
 public:
-	ClaudeGuiApp() : BApplication(kAppSig) {}
+	ClaudeGuiApp() : BApplication(identity::AppSignature().c_str()) {}
 
 	// Called by the app server when the binary is launched with arguments.
-	// Parses -w / --working-dir <path> and stores it for ReadyToRun().
+	// Stores the directory this launch is about for ReadyToRun().
 	//
-	// Genio's Tools ▸ Claude extension launcher also passes the active
-	// project and file: --project-dir <path>, --file <path>, --line <n>.
-	// Their presence means we were started by Genio, so we mark the editor
-	// integration live (Claude's file writes/edits open back in Genio) and
-	// adopt --project-dir as the working directory.
+	// -w, --working-dir and Genio's --project-dir are three spellings of
+	// ONE concept, so they share a branch: whichever arrives, ChatWindow
+	// adopts it as the window's project directory when the window has none
+	// and then drops the per-session override, so the working path follows
+	// a later change of project folder instead of staying pinned to the
+	// launch path (see chat_window.cpp, just after _SetProjectDir). Keeping
+	// them together is deliberate — as separate branches the two paths
+	// drift, and the published contract in docs/IPC.md §2 promises they
+	// mean the same thing.
+	//
+	// They differ in exactly one respect. Genio's Tools ▸ Claude launcher
+	// passes --project-dir <path>, --file <path> and --line <n>; the first
+	// two mean *another tool started us*, so they also mark the editor
+	// integration live and Claude's file writes/edits open back in Genio.
+	// A bare -w does not: it is what a shell script or `make run-dev`
+	// passes, and those must not spawn an editor round-trip.
 	void ArgvReceived(int32 argc, char** argv) override
 	{
 		auto next = [&](int32& i) -> std::string {
@@ -226,29 +273,43 @@ public:
 		};
 
 		for (int32 i = 1; i < argc; i++) {
-			std::string arg = argv[i];
-			if ((arg == "-w" || arg == "--working-dir") && i + 1 < argc) {
-				fWorkingDir = argv[++i];
-			} else if (arg.rfind("--working-dir=", 0) == 0) {
-				fWorkingDir = arg.substr(14);
-			} else if (arg == "--project-dir") {
-				fWorkingDir = next(i);
-				fFromGenio  = true;
-			} else if (arg.rfind("--project-dir=", 0) == 0) {
-				fWorkingDir = arg.substr(14);
-				fFromGenio  = true;
-			} else if (arg == "--file" || arg.rfind("--file=", 0) == 0) {
+			const std::string arg = argv[i];
+			// True when `arg` is `flag` or `flag=<value>`.
+			auto is = [&arg](const char* flag) {
+				const std::string f(flag);
+				return arg == f
+					|| (arg.size() > f.size()
+						&& arg.compare(0, f.size(), f) == 0
+						&& arg[f.size()] == '=');
+			};
+			// The value of `--flag <value>` or `--flag=<value>`; empty when
+			// the flag ends the argument list.
+			auto value = [&]() -> std::string {
+				const size_t eq = arg.find('=');
+				return eq == std::string::npos ? next(i) : arg.substr(eq + 1);
+			};
+
+			if (is("-w") || is("--working-dir") || is("--project-dir")) {
+				// One concept, three spellings — see the comment above.
+				// Guarded on empty so a trailing flag with no path is
+				// ignored rather than blanking a directory set earlier.
+				const std::string dir = value();
+				if (!dir.empty())
+					fWorkingDir = dir;
+				if (is("--project-dir"))
+					fFromGenio = true;
+			} else if (is("--file")) {
 				// Genio passes the focused file; keep it as provenance and
 				// remember it so it can seed the prompt / working dir.
-				fFile = (arg == "--file") ? next(i) : arg.substr(7);
+				fFile      = value();
 				fFromGenio = true;
-			} else if (arg == "--line" || arg.rfind("--line=", 0) == 0) {
-				fLine = (arg == "--line") ? next(i) : arg.substr(7);
-			} else if (arg == "--prompt" || arg.rfind("--prompt=", 0) == 0) {
+			} else if (is("--line")) {
+				fLine = value();
+			} else if (is("--prompt")) {
 				// Initial prompt to seed the input box (e.g. Genio's
 				// "Ask Claude to fix this"). Not auto-sent from the CLI so
 				// the user can review it first.
-				fInitialPrompt = (arg == "--prompt") ? next(i) : arg.substr(9);
+				fInitialPrompt = value();
 			} else if (arg == "--send") {
 				// Auto-submit the seeded --prompt without waiting for Enter.
 				fAutoSend = true;
@@ -277,6 +338,9 @@ public:
 		// max_tokens, system prompt, hooks, and MCP servers.
 		const config::Config cfg = config::Load();
 		config::InitLogging(cfg.logging_enabled);
+		// Notice a rebuilt or reinstalled executable, so File ▸ Restart
+		// can offer to pick it up (build_watch.h). Never restarts itself.
+		buildwatch::Start(be_app_messenger);
 		config::SetHistoryMessageCap(cfg.history_max_messages);
 		api::g_thinking_budget.store(cfg.thinking_budget, std::memory_order_relaxed);
 		// Honour allow_destructive_tools the same way the CLI does. This
@@ -299,8 +363,22 @@ public:
 		commands::Load(paths::ConfigDir() + "/commands");
 		skills::Load(paths::UserSkillsDir(), paths::ProjectSkillsDir());
 		skills::EnsureUsageIndexes();
+		// Sweep BEFORE marking, never after: a skill marked garbage by this
+		// run is then only removed by a LATER one. That gap is the window in
+		// which using the skill revives it, and it means nothing can be
+		// created, marked and deleted without the user ever seeing it.
+		for (const std::string& gone : skills::CollectGarbage())
+			config::LogLine("skills: collected garbage skill '" + gone + "'");
 		skills::ApplyLifecycle();
-		agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir());
+		// The process default covers threads that never install their own
+		// registry. Each ChatWindow installs its project's on its own
+		// window thread, and each turn installs its session's on the
+		// worker — see agents::Current().
+		agents::SetProcessDefault(
+			agents::Load(paths::UserAgentsDir(), paths::ProjectAgentsDir()));
+		// The Ask tool: only the GUI has a team (people in tabs), so only
+		// the GUI installs the hooks that make it exist.
+		ChatSession::InstallTeamHooks();
 
 		// Resolve authentication (OAuth tokens, ANTHROPIC_API_KEY, or a
 		// stored API key). If none is found, show the in-app sign-in
@@ -339,23 +417,72 @@ public:
 		// Remember the spawn parameters so File ▸ New Session can create
 		// additional windows with the same auth/config.
 		fAuth      = auth;
-		fModel     = cfg.model;
+		// Model precedence lives in exactly one place (config::ResolveModel).
+		// At startup there is no project default and no restored last-used
+		// model yet — those tiers are applied later, in _LoadGuiPrefs — so
+		// only the config tier can contribute here.
+		fModel     = config::ResolveModel(std::string(), std::string(), cfg.model,
+		                                  std::string());
 		fMaxTokens = cfg.max_tokens;
 		fSystemPmt = cfg.system;  // flawfinder: ignore (member read, not the system() call)
 		fNotifyMin = static_cast<int>(cfg.notify_min_duration_sec);
 
-		_SpawnWindow();
+		_RestoreWindows();
+	}
+
+	// Reopen the windows the last session left open — one per record in
+	// the preferences file (docs/TABS_PLAN.md §12.5). A window is a
+	// project, so this is what restores a multi-project layout rather than
+	// whichever project happened to be saved last.
+	//
+	// Launching with a prompt (Genio's "Ask Claude to fix this", or
+	// --prompt) deliberately opens exactly one fresh window instead: the
+	// user asked for a specific thing, and burying it under a restored
+	// layout would be an ambush. That is the same reasoning behind
+	// fAllowTabRestore inside the window.
+	void _RestoreWindows()
+	{
+		if (!fInitialPrompt.empty()) {
+			_SpawnWindow();
+			return;
+		}
+
+		const BMessage prefs = guiprefs::LoadFile();
+		const int32 count    = guiprefs::WindowCount(prefs);
+
+		// No preferences yet, or a file describing nothing: one window, as
+		// on a first run.
+		if (count <= 0) {
+			_SpawnWindow();
+			return;
+		}
+
+		// A sanity ceiling. A corrupt file should not be able to spawn an
+		// unbounded number of windows, each with its own thread.
+		constexpr int32 kMaxRestored = 16;
+		const int32 wanted = count > kMaxRestored ? kMaxRestored : count;
+		for (int32 i = 0; i < wanted; ++i)
+			_SpawnWindow(i);
 	}
 
 	// Create one chat window with the stored spawn parameters and show it.
 	// Each window self-registers as a live remote-control session in its
 	// constructor, so the phone can list/switch between them. Used for the
 	// initial window and every File ▸ New Session.
-	void _SpawnWindow()
+	// `projectDir` overrides the app's stored working directory; pass
+	// nullptr to inherit it. `prefsSlot` selects which preferences record
+	// the window restores from, or -1 for a genuinely fresh window (no
+	// saved frame, no restored tabs) — which is what File ▸ New Window
+	// wants, since restoring the last layout into a brand-new window
+	// would be indistinguishable from it having opened the wrong thing.
+	void _SpawnWindow(int32 prefsSlot = 0, const char* projectDir = nullptr)
 	{
+		const std::string workingDir =
+			projectDir != nullptr ? std::string(projectDir) : fWorkingDir;
+
 		ChatWindow* win = new ChatWindow(fAuth, fModel, fMaxTokens, fSystemPmt,
-		                                 fNotifyMin, fWorkingDir,
-		                                 fInitialPrompt, fAutoSend);
+		                                 fNotifyMin, workingDir,
+		                                 fInitialPrompt, fAutoSend, prefsSlot);
 		win->Show();
 
 		// The initial prompt is one-shot: consume it so a later
@@ -364,12 +491,79 @@ public:
 		fAutoSend = false;
 	}
 
+	// Save the layout while every window is still open, then mark the
+	// application as quitting so each window's own QuitRequested leaves
+	// the file alone. Without the flag the windows would rewrite it one
+	// by one as they closed, each omitting itself, and the last to go
+	// would leave a file listing no windows at all.
+	bool QuitRequested() override
+	{
+		ChatWindow::SaveAllWindowPrefs(nullptr);
+		ChatWindow::SetAppQuitting(true);
+		// A window may refuse (a colleague is mid-answer in one of its
+		// tabs). The quit is then abandoned and the app lives on, so the
+		// flag must drop again or later window closes would stop
+		// recording the layout.
+		const bool quit = BApplication::QuitRequested();
+		if (quit) buildwatch::Stop();
+		if (!quit) {
+			ChatWindow::SetAppQuitting(false);
+			// A refused quit abandons a pending restart too: otherwise the
+			// NEXT ordinary quit, maybe hours later, would relaunch the app.
+			g_restartAfterQuit = false;
+		}
+		return quit;
+	}
+
 	void MessageReceived(BMessage* msg) override
 	{
 		switch (msg->what) {
-			case gui::MSG_NEW_WINDOW:
-				_SpawnWindow();
+			case gui::MSG_NEW_BUILD:
+				// To every chat window: each marks its own File ▸ Restart.
+				// Posted, so no window is locked from here.
+				for (int32 i = 0; i < CountWindows(); ++i)
+					if (ChatWindow* w = dynamic_cast<ChatWindow*>(WindowAt(i)))
+						w->PostMessage(msg);
 				break;
+
+			case gui::MSG_RESTART: {
+				// A restart ends every running turn, exactly as Quit does;
+				// say so first rather than silently discard someone's
+				// half-finished reply. Never restart without the user.
+				if (ChatSession::AnyBusy()) {
+					BAlert* busy = new BAlert("Restart",
+					    "A conversation is still working. Restarting stops "
+					    "it, and the reply in progress is lost.",
+					    "Cancel", "Restart anyway", nullptr,
+					    B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+					busy->SetShortcut(0, B_ESCAPE);
+					if (busy->Go() != 1) break;
+				}
+				g_restartAfterQuit = true;
+				PostMessage(B_QUIT_REQUESTED);
+				break;
+			}
+
+			case gui::MSG_NEW_WINDOW: {
+				// Either "open this project in a window" (from Open
+				// Project / Open Recent, which name one) or File ▸ New
+				// Window, which opens an empty one and then asks.
+				const char* project = nullptr;
+				if (msg->FindString("project_dir", &project) == B_OK
+				    && project != nullptr && project[0] != '\0') {
+					_SpawnWindow(-1, project);
+					break;
+				}
+				_SpawnWindow(-1, "");
+				// Ask which project it is for. Posted to the new window so
+				// the panel belongs to it, and so a cancel simply leaves a
+				// project-less window rather than an aborted launch.
+				if (be_app->CountWindows() > 0) {
+					BWindow* last = be_app->WindowAt(be_app->CountWindows() - 1);
+					if (last != nullptr) last->PostMessage(gui::MSG_PROJECT_DIR);
+				}
+				break;
+			}
 
 			// 'ASKP' — programmatic "ask Claude" from another app (e.g.
 			// Genio's "Ask Claude to fix this"). Carries optional fields:
@@ -425,7 +619,10 @@ public:
 	static constexpr uint32 kMsgAskPrompt = 'ASKP';
 
 private:
-	std::string    fWorkingDir; // resolved from -w / --working-dir or env.
+	// The directory this launch is about, from -w / --working-dir /
+	// --project-dir, the 'ASKP' working_dir field, or CLAUDE_WORKING_DIR.
+	// ChatWindow adopts it as the window's project directory.
+	std::string    fWorkingDir;
 	bool           fFromGenio = false; // launched via Genio Tools ▸ Claude.
 	std::string    fRawArgv;    // joined argv, logged once in ReadyToRun.
 	std::string    fFile;       // --file: focused file (provenance).
@@ -442,7 +639,17 @@ private:
 int main()
 {
 	api::GlobalInit();
-	ClaudeGuiApp app;
-	app.Run();
+	{
+		ClaudeGuiApp app;
+		app.Run();
+	}
+	// File ▸ Restart. Here and nowhere earlier: the BApplication is gone,
+	// so the registrar has let go of this team and B_SINGLE_LAUNCH cannot
+	// turn the new launch into a message to ourselves, and every window
+	// has saved its layout on the ordinary quit path. exec (not Launch)
+	// keeps the environment — CLAUDE_CONFIG_DIR in a dev profile — and
+	// replaces this team rather than racing a second one.
+	if (g_restartAfterQuit)
+		RestartSelf();
 	return 0;
 }

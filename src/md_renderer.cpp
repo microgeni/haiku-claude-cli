@@ -98,6 +98,7 @@ void MdRenderer::FlushTable()
 	if (fTableRows.empty()) {
 		fInTable = false;
 		fSeparatorRow = -1;
+		fTableAligns.clear();
 		return;
 	}
 
@@ -109,16 +110,50 @@ void MdRenderer::FlushTable()
 		fInTable = false;
 		fSeparatorRow = -1;
 		fTableRows.clear();
+		fTableAligns.clear();
 		return;
 	}
 	for (auto& row : fTableRows)
 		while (row.size() < nCols) row.push_back("");
 
-	// ── 2. Compute column widths (bytes; works for ASCII content) ─────────
+	// ── 2. Compute column widths — DISPLAY columns, not bytes ────────────
+	// Bytes overpad anything outside ASCII: one Swedish word per cell and
+	// every border to its right drifted. Measured on the text the READER
+	// sees — inline markers (**, *, backticks) are consumed by rendering,
+	// so counting them would overpad every styled cell. See md_text.h.
 	std::vector<size_t> colW(nCols, 1);
 	for (const auto& row : fTableRows)
 		for (size_t c = 0; c < nCols; ++c)
-			colW[c] = std::max(colW[c], row[c].size());
+			colW[c] = std::max(colW[c],
+			                   md::DisplayCols(md::StripInlineMarkers(row[c])));
+
+	// ── 2b. Fit the table to the view ─────────────────────────────────────
+	// A table wider than the view used to hand the problem to BTextView's
+	// soft wrap, which folds the box into soup. The columns are fitted to
+	// the room instead (md::FitColumns) and overflowing cells WRAP inside
+	// their column — a report's content is for reading, so it must never
+	// be clipped away. An unattached or zero-width view (the headless
+	// tests) imposes no limit.
+	{
+		BFont mono(be_fixed_font);
+		mono.SetSize(be_fixed_font->Size() * fZoom);   // match emission
+		const float glyphW = mono.StringWidth("\xE2\x94\x80"); // one ─
+		// The rect the view actually wraps at, like AppendHRule — Bounds
+		// minus a guessed margin was a few glyphs off, enough for the
+		// box's longest lines to soft-wrap anyway.
+		float viewW = fView != nullptr ? fView->TextRect().Width() : 0.0f;
+		if (viewW <= 0.0f && fView != nullptr)
+			viewW = fView->Bounds().Width() - 16.0f;
+		if (glyphW > 0.0f && viewW > 0.0f) {
+			const size_t viewCols = static_cast<size_t>(viewW / glyphW);
+			// Borders and padding cost "│ " + " " per column plus the
+			// closing "│"; one more column of slack for float rounding.
+			const size_t overhead = nCols * 3 + 2;
+			const size_t budget = viewCols > overhead
+			    ? viewCols - overhead : nCols * 3;
+			colW = md::FitColumns(colW, budget);
+		}
+	}
 
 	// ── 3. Box-drawing helpers ────────────────────────────────────────────
 	// Build a horizontal border line.
@@ -134,12 +169,6 @@ void MdRenderer::FlushTable()
 		return s + "\n";
 	};
 
-	// Pad/truncate a cell to exactly `w` visible characters.
-	auto padCell = [](const std::string& s, size_t w) -> std::string {
-		if (s.size() >= w) return s.substr(0, w);
-		return s + std::string(w - s.size(), ' ');
-	};
-
 	// ── 4. Determine header boundary ─────────────────────────────────────
 	// Rows before fSeparatorRow are header rows; if no separator was seen
 	// treat the first row as the header.
@@ -148,13 +177,20 @@ void MdRenderer::FlushTable()
 	    : 1;
 
 	// ── 5. Emit fonts ─────────────────────────────────────────────────────
-	// Use monospace for the whole table so columns align.
+	// Monospace for the whole table so columns align, at the view's zoom
+	// — the budget above measured the zoomed glyph, and emitting at the
+	// default size would make the fit arithmetic describe a different
+	// table than the one on screen.
 	BFont monoPlain(be_fixed_font);
-	monoPlain.SetSize(be_fixed_font->Size());
+	monoPlain.SetSize(be_fixed_font->Size() * fZoom);
 
 	BFont monoBold(be_fixed_font);
-	monoBold.SetSize(be_fixed_font->Size());
+	monoBold.SetSize(be_fixed_font->Size() * fZoom);
 	monoBold.SetFace(B_BOLD_FACE);
+
+	BFont monoItalic(be_fixed_font);
+	monoItalic.SetSize(be_fixed_font->Size() * fZoom);
+	monoItalic.SetFace(B_ITALIC_FACE);
 
 	// Helper: append a string with the given font and colour.
 	auto emit = [&](const std::string& text, const BFont& font, rgb_color color) {
@@ -186,19 +222,60 @@ void MdRenderer::FlushTable()
 		const auto& row    = fTableRows[r];
 		const bool  isHdr  = (r < headerEnd);
 
-		// Row cells:  │ cell  │ cell  │
-		// Emit '│' in border colour, cell text in cell colour.
+		// Row cells, possibly several physical lines: each cell's parsed
+		// spans are wrapped to its fitted width (`**bold**` renders bold,
+		// `code` in the warm mono colour), and short cells pad with
+		// blanks so the borders stay a straight line down every wrapped
+		// row.
+		std::vector<std::vector<std::vector<md::InlineSpan>>> wrapped(nCols);
+		size_t nLines = 1;
 		for (size_t c = 0; c < nCols; ++c) {
-			emit("│ ", monoPlain, kColorTableBorder);
-			const std::string cellText = padCell(row[c], colW[c]);
-			if (isHdr)
-				emit(cellText, monoBold, kColorTableHeader);
-			else
-				emit(cellText, monoPlain,
-				     (r % 2 == 0) ? kColorTableCell : kColorTableAlt);
-			emit(" ", monoPlain, kColorTableBorder);
+			wrapped[c] = md::WrapSpans(md::ParseInlineSpans(row[c]),
+			                           colW[c]);
+			nLines = std::max(nLines, wrapped[c].size());
 		}
-		emit("│\n", monoPlain, kColorTableBorder);
+		const rgb_color cellColor = isHdr ? kColorTableHeader
+			: (r % 2 == 0) ? kColorTableCell : kColorTableAlt;
+		for (size_t li = 0; li < nLines; ++li) {
+			for (size_t c = 0; c < nCols; ++c) {
+				emit("│ ", monoPlain, kColorTableBorder);
+				// Alignment from the separator row (":--" / "--:" /
+				// ":-:"), matching the CLI at last. Headers centre over
+				// their column regardless — a header names the column,
+				// it does not share its data's justification.
+				const md::CellAlign align =
+					c < fTableAligns.size() ? fTableAligns[c]
+					                        : md::CellAlign::Left;
+				size_t content = 0;
+				if (li < wrapped[c].size())
+					for (const md::InlineSpan& span : wrapped[c][li])
+						content += md::DisplayCols(span.text);
+				const size_t slack = colW[c] > content
+				                   ? colW[c] - content : 0;
+				size_t padLeft = 0;
+				if (isHdr || align == md::CellAlign::Center)
+					padLeft = slack / 2;
+				else if (align == md::CellAlign::Right)
+					padLeft = slack;
+				if (padLeft > 0)
+					emit(std::string(padLeft, ' '),
+					     monoPlain, cellColor);
+				if (li < wrapped[c].size()) {
+					for (const md::InlineSpan& span : wrapped[c][li]) {
+						const BFont* font = &monoPlain;
+						if (isHdr || span.bold) font = &monoBold;
+						else if (span.italic)   font = &monoItalic;
+						emit(span.text, *font,
+						     span.code ? kColorCode : cellColor);
+					}
+				}
+				if (slack > padLeft)
+					emit(std::string(slack - padLeft, ' '),
+					     monoPlain, cellColor);
+				emit(" ", monoPlain, kColorTableBorder);
+			}
+			emit("│\n", monoPlain, kColorTableBorder);
+		}
 
 		// After the last header row: double horizontal separator  ╞═══╪═══╡
 		//                                               U+255E  U+256A  U+2561  U+2550
@@ -222,6 +299,7 @@ void MdRenderer::FlushTable()
 	fInTable = false;
 	fSeparatorRow = -1;
 	fTableRows.clear();
+	fTableAligns.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -284,23 +362,38 @@ void MdRenderer::ScrollToEnd()
 void MdRenderer::AppendHRule()
 {
 	// A row of U+2500 BOX DRAWINGS LIGHT HORIZONTAL characters.
-	// Measure actual fixed-font glyph width so the rule fits in one line
-	// without wrapping.  Leave a small right-margin (16 px).
+	//
+	// Measured with EXACTLY the font the run is inserted in: the fixed
+	// font at the current zoom, with `monospace` set on the run so
+	// AppendRun picks the same face. This used to measure the unzoomed
+	// fixed font and then insert in the zoomed PLAIN font — two fonts
+	// the measurement knew nothing about — so in the chat transcript
+	// (which zooms; the reports pane does not) every rule came out long
+	// and soft-wrapped a dribble of dashes onto the next line.
+	//
+	// Width is the TEXT RECT, not Bounds(): that is where BTextView
+	// wraps. One glyph of slack covers the float rounding between
+	// n×StringWidth and the view's own line measurer.
 	BFont mono(be_fixed_font);
+	mono.SetSize(be_fixed_font->Size() * fZoom);
 	const float glyphW = mono.StringWidth("\xE2\x94\x80"); // width of one ─
-	const float viewW  = fView->Bounds().Width() - 16.0f;
-	const int   nchars = (glyphW > 0.0f)
-	    ? std::max(4, static_cast<int>(viewW / glyphW))
-	    : 40; // safe fallback
+	float textW = fView != nullptr ? fView->TextRect().Width() : 0.0f;
+	if (textW <= 0.0f && fView != nullptr)
+		textW = fView->Bounds().Width() - 16.0f;
+	const int nchars = (glyphW > 0.0f && textW > 0.0f)
+	    ? std::max(4, static_cast<int>(textW / glyphW) - 2)
+	    : 40; // safe fallback; -2: one glyph for float rounding, one so a
+	          // small later window shrink does not wrap every old rule
 	std::string rule;
 	rule.reserve(static_cast<size_t>(nchars) * 3 + 1);
 	for (int i = 0; i < nchars; ++i) rule += "\xE2\x94\x80"; // U+2500 ─
 	rule += '\n';
 
 	Run r;
-	r.text     = rule;
-	r.hasColor = true;
-	r.color    = kColorHRule;
+	r.text      = rule;
+	r.monospace = true;
+	r.hasColor  = true;
+	r.color     = kColorHRule;
 	AppendRun(r);
 }
 
@@ -425,9 +518,12 @@ void MdRenderer::RenderLine(const std::string& rawLine)
 		fInTable = true;
 		fLastWasBlank = false;
 		if (IsSeparatorRow(line)) {
-			// Record where the header/body split is, but don't store cells.
-			if (fSeparatorRow < 0)
+			// Record where the header/body split is, but don't store
+			// cells — and keep the alignment the colons spell.
+			if (fSeparatorRow < 0) {
 				fSeparatorRow = static_cast<int>(fTableRows.size());
+				fTableAligns  = md::SeparatorAligns(line);
+			}
 		} else {
 			fTableRows.push_back(SplitCells(line));
 		}
@@ -451,9 +547,12 @@ void MdRenderer::RenderLine(const std::string& rawLine)
 	}
 	fLastWasBlank = false;
 
-	// ── Horizontal rule: ---, ***, ___ ────────────────────────────────────
-	if (line == "---" || line == "***" || line == "___" ||
-	    line == "- - -" || line == "* * *") {
+	// ── Horizontal rule ───────────────────────────────────────────────────
+	// The shared CommonMark test, because the literal comparisons this
+	// used to make ("---", "***", "___" and two spaced spellings, exactly)
+	// missed what models actually emit: "----------" and friends fell
+	// through and rendered as a line of literal dashes.
+	if (md::IsThematicBreak(line)) {
 		AppendHRule();
 		ScrollToEnd();
 		return;

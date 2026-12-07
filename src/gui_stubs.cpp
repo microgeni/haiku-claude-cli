@@ -25,6 +25,12 @@ void TerminalSink::OnMeta(const std::string&) {}
 void TerminalSink::OnDiag(const std::string&) {}
 void TerminalSink::OnError(const std::string&) {}
 void TerminalSink::OnToolStatus(const std::string&) {}
+// The glyph transcript's two hooks. Stubbed rather than inherited from
+// OutputSink because TerminalSink declares them `override`, so the
+// vtable needs a definition in this translation unit even though the GUI
+// renders tool activity through its own sink and never calls these.
+void TerminalSink::OnToolBegin(const std::string&, const std::string&) {}
+void TerminalSink::OnToolRow(const ToolRow&) {}
 void TerminalSink::Flush() {}
 api::Permission TerminalSink::AskPermission(const std::string&,
                                              const nlohmann::json&,

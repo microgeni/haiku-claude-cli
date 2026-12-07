@@ -32,10 +32,16 @@ public:
 	void OnDiag(const std::string& text)       override;
 	void OnError(const std::string& text)      override;
 	void OnToolStatus(const std::string& phase) override;
+	void OnToolBegin(const std::string& name,
+	                 const std::string& detail) override;
+	void OnToolRow(const ToolRow& row)         override;
 
 	api::Permission AskPermission(const std::string& tool_name,
 	                              const nlohmann::json& input,
 	                              std::string* denial_reason) override;
+
+	// This sink IS the terminal.
+	TerminalSink* AsTerminalSink() override { return this; }
 
 	// Called by SendConversation after the stream ends to flush any
 	// buffered markdown (e.g. a final line without a trailing newline).
@@ -51,6 +57,19 @@ private:
 	// True once a thinking chunk has been emitted this turn, so OnText can
 	// close the dim "thinking" region before the real reply begins.
 	bool                  fInThinking = false;
+	// Wall-clock start of the current thinking region, for the
+	// "∴ Thought for 3s" line that closes it.
+	double                fThinkingStart = 0.0;
+	// The reasoning streamed so far this turn, so the closing line can
+	// title itself from the text.
+	std::string           fThinkingText;
+	// True once an answer label has been printed this turn, so a
+	// tool-call-then-text turn does not print a second one.
+	bool                  fAnswerOpen = false;
+
+	// Close an open thinking region, printing the "∴ Thought for Ns"
+	// summary line under the modern layout.
+	void CloseThinking();
 };
 
 #endif // HAIKU_CLAUDE_CLI_TERMINAL_SINK_H

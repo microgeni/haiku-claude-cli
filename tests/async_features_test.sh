@@ -59,13 +59,15 @@ pass
 
 # ── B4: Ctrl+X also sets g_interrupted (aborts the curl transfer) ────────────
 step "B4: Ctrl+X branch sets both g_cancel_retype and g_interrupted"
-# Both assignments must appear close together (within 5 lines) in the
-# Ctrl+X branch.
+# Both must appear close together (within 5 lines) in the Ctrl+X branch.
+# The interrupt is raised via api::RequestInterrupt() since phase 2 made
+# cancellation per-turn; on the CLI (no per-turn flag installed) that still
+# sets g_interrupted, so the behaviour asserted here is unchanged.
 LINE_CR=$(grep -n 'g_cancel_retype = 1' "$API" | head -1 | cut -d: -f1)
 LINE_GI=$(awk -v after="$LINE_CR" \
-    'NR > after && NR <= after+5 && /g_interrupted.*= 1/ {print NR; exit}' "$API")
+    'NR > after && NR <= after+5 && (/g_interrupted.*= 1/ || /RequestInterrupt\(\)/) {print NR; exit}' "$API")
 [ -n "$LINE_CR" ] || fail "g_cancel_retype = 1 not found in $API"
-[ -n "$LINE_GI" ] || fail "g_interrupted = 1 not found within 5 lines of g_cancel_retype = 1"
+[ -n "$LINE_GI" ] || fail "interrupt request not found within 5 lines of g_cancel_retype = 1"
 pass
 
 # ── B5: Ctrl+X branch is distinct from the ESC branch ────────────────────────
@@ -120,19 +122,27 @@ grep -q 'void RestoreInput' "$REPLH" \
     || fail "RestoreInput must return void"
 pass
 
-# ── B10: repl::RestoreInput is implemented in repl.cpp ───────────────────────
-step "B10: RestoreInput is implemented using rl_stuff_char in repl.cpp"
-grep -q 'void.*repl::RestoreInput\|RestoreInput.*text' "$REPL" \
+# ── B10: repl::RestoreInput is implemented in repl.cpp, not with rl_stuff_char ─
+# This step and B11 used to assert that RestoreInput called rl_stuff_char() in
+# reverse order. Both passed for as long as the feature did not work: in
+# libedit rl_stuff_char() inserts into the current line, which readline()
+# empties as it starts, so text stuffed between two prompts was discarded.
+# Whether the text really comes back is a behaviour, and is tested as one in
+# tests/repl_input_test.sh (R3, R4). What is left here is the guard against
+# the old implementation returning.
+step "B10: RestoreInput is implemented in repl.cpp and does not call rl_stuff_char"
+grep -q '^void RestoreInput' "$REPL" \
     || fail "RestoreInput implementation not found in $REPL"
-grep -q 'rl_stuff_char' "$REPL" \
-    || fail "RestoreInput must use rl_stuff_char to seed the edit buffer"
+if awk '/^void RestoreInput/,/^}/' "$REPL" | grep -v '^[[:space:]]*//' \
+        | grep -q 'rl_stuff_char'; then
+    fail "RestoreInput calls rl_stuff_char — libedit discards that before the next prompt"
+fi
 pass
 
-# ── B11: RestoreInput pushes bytes in reverse (LIFO queue) ───────────────────
-step "B11: RestoreInput iterates in reverse order (rl_stuff_char is LIFO)"
-# The reverse loop: i = size()-1 down to 0.
-grep -q 'size() - 1; i >= 0; --i\|static_cast.*size.*- 1' "$REPL" \
-    || fail "RestoreInput does not iterate in reverse — rl_stuff_char queue will be backwards"
+# ── B11: the behavioural test for RestoreInput is part of the suite ───────────
+step "B11: ci_scripts/test.sh runs tests/repl_input_test.sh"
+grep -q 'tests/repl_input_test.sh' ci_scripts/test.sh \
+    || fail "tests/repl_input_test.sh is not run by ci_scripts/test.sh"
 pass
 
 # ── B12: InteractiveLoop calls RestoreInput when cancelledInput is non-empty ──
@@ -181,20 +191,32 @@ grep -q '!result\.cancelledInput\.empty()' "$SESS" \
 pass
 
 # ── B14: status bar shows ctrl+x hint while the turn is in flight ────────────
+# The hint itself moved into cli_layout::KeyHints(busy) when the status row
+# gained real segments; session.cpp now raises a turn_busy flag that selects
+# it. The guarantee under test is unchanged: while a turn runs, the status row
+# must tell the user ctrl+x amends, and the busy state must be set before
+# RunTurn() is entered (not after it returns, which would be useless).
 step "B14: status bar is updated with a ctrl+x hint before the turn runs"
-grep -q 'ctrl+x.*amend\|ctrl+x:amend' "$SESS" \
-    || fail "ctrl+x: amend hint not found in $SESS"
-# The hint must appear inside run_turn, before the RunTurn() call.
+LAYOUT_SRC="src/cli_layout.cpp"
+grep -q 'ctrl+x' "$LAYOUT_SRC" \
+    || fail "ctrl+x amend hint not found in $LAYOUT_SRC KeyHints()"
+grep -q 'busy' "$LAYOUT_SRC" \
+    || fail "KeyHints() in $LAYOUT_SRC does not branch on busy state"
+# The busy flag must be raised inside run_turn, before the RunTurn() call.
 LINE_RUN=$(grep -n 'auto run_turn' "$SESS" | head -1 | cut -d: -f1)
 LINE_HINT=$(awk -v after="$LINE_RUN" \
-    'NR > after && /ctrl\+x/ {print NR; exit}' "$SESS")
+    'NR > after && /turn_busy[[:space:]]*=[[:space:]]*true/ {print NR; exit}' "$SESS")
 LINE_CALL=$(awk -v after="$LINE_RUN" \
     'NR > after && /RunTurn\(/ {print NR; exit}' "$SESS")
 [ -n "$LINE_RUN"  ] || fail "run_turn lambda not found in $SESS"
-[ -n "$LINE_HINT" ] || fail "ctrl+x hint not found in run_turn in $SESS"
+[ -n "$LINE_HINT" ] || fail "turn_busy = true not found in run_turn in $SESS"
 [ -n "$LINE_CALL" ] || fail "RunTurn() call not found in run_turn in $SESS"
 [ "$LINE_HINT" -lt "$LINE_CALL" ] \
-    || fail "ctrl+x hint (L$LINE_HINT) must be set before RunTurn() (L$LINE_CALL)"
+    || fail "turn_busy (L$LINE_HINT) must be set before RunTurn() (L$LINE_CALL)"
+# ...and lowered again afterwards, or the hint would outlive the turn.
+LINE_CLEAR=$(awk -v after="$LINE_CALL" \
+    'NR > after && /turn_busy[[:space:]]*=[[:space:]]*false/ {print NR; exit}' "$SESS")
+[ -n "$LINE_CLEAR" ] || fail "turn_busy is never cleared after RunTurn() in $SESS"
 pass
 
 # ── B15: status bar is restored after the turn completes (hint removed) ───────
@@ -371,6 +393,11 @@ timeout 10 env -u ANTHROPIC_API_KEY HOME="$home" "$BIN" "hi" </dev/null >/dev/nu
 rc=$?
 set -e
 rm -rf "$home"
+# A missing timeout(1) exits 127, which satisfies every assertion below —
+# not 124, under 128, non-zero — so this hang check would report a silent
+# pass having never bounded anything. Rule that out first: losing a
+# hang detector quietly is worse than failing loudly about a missing tool.
+[ "$rc" -ne 127 ] || fail "timeout(1) not found — this check cannot bound the run"
 [ "$rc" -ne 124 ] || fail "binary timed out (possible thread hang)"
 [ "$rc" -lt 128 ] || fail "binary crashed (exit $rc — possible signal)"
 [ "$rc" -ne 0   ] || fail "expected non-zero exit without auth"

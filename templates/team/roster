@@ -1,0 +1,23 @@
+# The default team for a new project: one line per PERSON to create, each
+# naming the role they hold. Role ids are the file names in agents/ beside
+# this file, which are copied into <project>/.claude/agents/ when a team is
+# created.
+#
+# Names are generated at creation time (namegen), so they are not listed
+# here — this file is the SHAPE of the team, not its members. Each person
+# gets their own conversation, which is what makes them reachable by Ask,
+# Assign and the schedule; a team member with no conversation is skipped by
+# all three.
+#
+# Edit this file to change the default team every new project starts with.
+# Blank lines and lines starting with '#' are ignored. Duplicate a role to
+# get more than one person in it.
+tech-lead
+scrum-master
+architect
+senior-developer
+senior-developer
+developer
+developer
+devops
+verification

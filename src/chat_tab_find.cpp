@@ -1,9 +1,12 @@
-// chat_window_find.cpp — ChatWindow's "find in conversation" (Cmd-F)
-// methods, split out of chat_window.cpp for navigability. These implement
-// ChatWindow:: members declared in chat_window.h; they share the class's
-// private state like any other ChatWindow method.
+// chat_tab_find.cpp — ChatTabView's "find in conversation" (Cmd-F) methods,
+// kept out of chat_tab_view.cpp for navigability. These implement
+// ChatTabView:: members declared in chat_tab_view.h; they share the class's
+// private state like any other ChatTabView method.
+//
+// The search is per-tab: each tab finds within its own transcript, and the
+// find bar lives inside the tab's input pane.
 
-#include "chat_window.h"
+#include "chat_tab_view.h"
 
 #include <cctype>
 #include <string>
@@ -17,7 +20,7 @@
 // Find in conversation (Cmd-F)
 // ---------------------------------------------------------------------------
 
-void ChatWindow::_ToggleFindBar()
+void ChatTabView::ToggleFindBar()
 {
 	if (!fFindBar) return;
 	if (fFindBar->IsHidden()) {
@@ -26,7 +29,7 @@ void ChatWindow::_ToggleFindBar()
 		// Show the pane first so the find bar is actually visible.
 		if (fInputPane && fInputPane->IsHidden()) {
 			fInputPane->Show();
-			if (fInputItem) fInputItem->SetMarked(true);
+			_NotifyWindowStateChanged();   // View ▸ Input checkmark
 			if (fVSplit) {
 				fVSplit->InvalidateLayout(true);
 				fVSplit->Relayout();
@@ -55,7 +58,7 @@ void ChatWindow::_ToggleFindBar()
 // Select and scroll to the next (forward) or previous match of the find
 // field's text, searching case-insensitively over the chat output. Wraps
 // around the ends. Updates the "n / total" counter.
-void ChatWindow::_FindNext(bool forward)
+void ChatTabView::FindNext(bool forward)
 {
 	if (!fFindField || !fOutput) return;
 	const char* raw = fFindField->Text();

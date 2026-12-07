@@ -9,10 +9,10 @@
 # `cppcheck --version` fails with a runtime-loader error. That is an
 # upstream HaikuPorts packaging bug, not a defect in this codebase.
 #
-# Rather than hard-fail CI on broken tooling, we verify cppcheck actually
-# runs; if it cannot (even after a reinstall attempt) we log a loud
-# warning and SKIP lint. Build and test remain the hard gates. flawfinder
-# is optional and skipped when absent.
+# We verify cppcheck actually runs; if it cannot (even after a reinstall
+# attempt) `make lint` falls back to clang-tidy, which is packaged and
+# works. Analysis is therefore always performed, never skipped.
+# flawfinder is optional and skipped when absent.
 
 set -euo pipefail
 
@@ -40,18 +40,18 @@ if ! cppcheck_works && command -v cppcheck >/dev/null 2>&1; then
 fi
 
 if ! cppcheck_works; then
-    echo "::warning::cppcheck is unusable in this environment — SKIPPING lint."
-    echo "WARNING: cppcheck could not be made to run (missing libcli.so /"
-    echo "         libcppcheck-core.so — an upstream HaikuPorts packaging bug,"
-    echo "         not a code defect). Static analysis is skipped; build and"
-    echo "         test remain the enforced gates. Re-enable lint once a fixed"
-    echo "         cppcheck package is available."
-    # Run flawfinder alone if it happens to be present, then exit clean.
+    echo "cppcheck is unusable here (missing libcli.so / libcppcheck-core.so —"
+    echo "an upstream HaikuPorts packaging bug, not a code defect)."
+    echo "Falling back to clang-tidy, which covers the checks worth gating on."
+    # `make lint` does the same probe and dispatches to lint-tidy, so this
+    # is now a real gate rather than a skip. Static analysis was silently
+    # absent on every machine with the broken package until this changed.
+    make lint
     if command -v flawfinder >/dev/null 2>&1; then
-        echo "=== flawfinder available — running security audit only ==="
+        echo "=== flawfinder: security audit ==="
         make security
     fi
-    exit 0
+    exit $?
 fi
 
 echo "=== cppcheck version ==="

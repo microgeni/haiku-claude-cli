@@ -99,18 +99,37 @@ in one call — handy when Claude is not yet open.
 
 ## 2. The command-line entry point
 
-Launching the `Claude` binary with these flags produces exactly the same
-result as an `'ASKP'` message. This is the friendliest route from shell
-scripts and Genio's extension wrapper.
+Launching the `Claude` binary with these flags produces the same result as
+an `'ASKP'` message, with one documented exception noted below. This is the
+friendliest route from shell scripts and Genio's extension wrapper.
 
 | Flag                    | Equivalent field | Notes |
 |-------------------------|------------------|-------|
 | `--prompt <text>`       | `prompt`         | Seeds the input box. Also accepts `--prompt=<text>`. |
-| `--working-dir <path>`  | `working_dir`    | Or `-w <path>`, or `--working-dir=<path>`. |
+| `--working-dir <path>`  | `working_dir`    | Or `-w <path>`, or `--working-dir=<path>`. Does **not** mark the session external — see §3. |
 | `--file <path>`         | `file`           | Provenance; marks the session external. |
 | `--line <n>`            | `line`           | 1-based caret line. |
 | `--send`                | `send=true`      | Auto-submit the prompt. |
-| `--project-dir <path>`  | `working_dir`    | Genio's name for the project root; also sets the external/round-trip flag. |
+| `--project-dir <path>`  | `working_dir`    | Genio's name for the project root: an alias for `--working-dir` that *also* sets the external/round-trip flag. |
+
+`--working-dir` and `--project-dir` are two spellings of one concept and are
+handled by a single branch in `ClaudeGuiApp::ArgvReceived`. The external flag
+is their only difference.
+
+### Relationship to the project directory
+
+The path is not a second, parallel notion of "where we are". A window opened
+with it adopts it as its **project directory** when it does not already have
+one, and the per-session working-directory override is then dropped, so the
+working path follows a later change of project folder instead of staying
+pinned to the launch path. `config::ResolveWorkingDir()` is the only place
+that precedence (session → project → process cwd) is expressed.
+
+This is why the flag is still needed even though the GUI remembers a project
+directory: it is how a *caller* says which project this launch is about. In
+the **CLI** it is the only such mechanism — `project_dir` is a GUI preference
+in `gui_prefs.msg` that `main.cpp` never reads — and there it `chdir()`s
+before anything else starts.
 
 Example:
 
@@ -128,16 +147,24 @@ process.
 
 ## 3. What "launched externally" changes
 
-Passing `working_dir`, `file`, or `--project-dir` marks the session as
-having been launched by another tool. This is the **provenance signal** and
-it enables the file round-trip: after Claude's `Write` or `Edit` tool
-succeeds, `editor::NotifyFileChanged()` posts a `B_REFS_RECEIVED` message
-(with `be:line`) to the editor so the changed file opens at the edited
-line.
+Passing the `working_dir` or `file` **message** field, or the `--file` or
+`--project-dir` **flag**, marks the session as having been launched by
+another tool. This is the **provenance signal** and it enables the file
+round-trip: after Claude's `Write` or `Edit` tool succeeds,
+`editor::NotifyFileChanged()` posts a `B_REFS_RECEIVED` message (with
+`be:line`) to the editor so the changed file opens at the edited line.
+
+The one asymmetry between the two entry points lives here: the `working_dir`
+*field* sets the flag, but a bare `-w` / `--working-dir` *flag* does not.
+That is deliberate rather than an oversight. Only another application can
+send a `BMessage`, so `working_dir` arriving that way really does mean an
+external tool; `-w` on a command line is just as likely to come from a shell
+script or `make run-dev`, which must not spawn an editor round-trip. Use
+`--project-dir` when you want the argv route to behave like `working_dir`.
 
 Today that round-trip targets Genio (`application/x-vnd.Genio`); see
 [`contrib/genio/README.md`](../contrib/genio/README.md) for the editor
-side. A directly-launched GUI or the CLI sends none of these fields, so the
+side. A directly-launched GUI or the CLI sends none of these, so the
 integration stays completely inert.
 
 

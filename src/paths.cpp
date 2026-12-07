@@ -2,12 +2,24 @@
 
 #include <cctype>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <sys/stat.h>
 
 namespace paths {
 
 std::string ConfigDir() {
+	// An explicit override wins on every platform. It is how a development
+	// build runs in a profile of its own (`make run-dev`) instead of sharing
+	// — and, on quit, rewriting — the installed app's gui_prefs.msg,
+	// sessions and credentials. Trailing slashes are dropped so every path
+	// built from this has one spelling.
+	const char* over = std::getenv("CLAUDE_CONFIG_DIR");  // flawfinder: ignore
+	if (over != nullptr && *over != '\0') {
+		std::string dir = over;
+		while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+		return dir;
+	}
 #ifdef __HAIKU__
 	const char* home = std::getenv("HOME");  // flawfinder: ignore
 	return std::string(home ? home : "/boot/home") + "/config/settings/claude-cli";
@@ -38,7 +50,33 @@ std::string NamedHistoryPath(const std::string& name) {
 std::string ReplHistoryPath()   { return ConfigDir() + "/repl_history"; }
 std::string LogDir()             { return ConfigDir() + "/logs"; }
 std::string UserMemoryPath()    { return ConfigDir() + "/CLAUDE.md"; }
-std::string ProjectMemoryPath() { return "CLAUDE.md"; }
+std::string ProjectMemoryPath() { return ProjectMemoryPath(std::string()); }
+
+std::string ProjectMemoryPath(const std::string& root) {
+	if (root.empty()) return "CLAUDE.md";
+	std::string base = root;
+	while (base.size() > 1 && base.back() == '/')
+		base.pop_back();
+	return base + "/CLAUDE.md";
+}
+std::string Leaf(const std::string& dir) {
+	std::string d = dir;
+	while (d.size() > 1 && d.back() == '/') d.pop_back();
+	const size_t slash = d.find_last_of('/');
+	return (slash == std::string::npos) ? d : d.substr(slash + 1);
+}
+static std::string NormalProject(const std::string& dir) {
+	char resolved[PATH_MAX];
+	if (!dir.empty() && realpath(dir.c_str(), resolved) != nullptr)
+		return resolved;
+	std::string d = dir;
+	while (d.size() > 1 && d.back() == '/') d.pop_back();
+	return d;
+}
+bool SameProject(const std::string& a, const std::string& b) {
+	if (a.empty() || b.empty()) return false;
+	return a == b || NormalProject(a) == NormalProject(b);
+}
 std::string SessionsDir()       { return ConfigDir() + "/sessions"; }
 std::string GuiPrefsPath()      { return ConfigDir() + "/gui_prefs.msg"; }
 std::string GuiHistoryPath()    { return ConfigDir() + "/gui_history"; }
@@ -54,6 +92,28 @@ std::string ProjectSkillsDir()  { return ".claude/skills"; }
 // frontmatter; project definitions override user definitions.
 std::string UserAgentsDir()     { return ConfigDir() + "/agents"; }
 std::string ProjectAgentsDir()  { return ".claude/agents"; }
+std::string ProjectAgentsDir(const std::string& root) {
+	if (root.empty()) return ProjectAgentsDir();
+	std::string base = root;
+	while (base.size() > 1 && base.back() == '/') base.pop_back();
+	return base + "/.claude/agents";
+}
+
+// See paths.h for the search order and why a miss returns "".
+std::string TemplateDir(const std::string& name) {
+	if (name.empty()) return {};
+	const std::string candidates[] = {
+		ConfigDir() + "/templates/" + name,
+		"/boot/system/non-packaged/data/claude-cli/templates/" + name,
+		"/boot/system/data/claude-cli/templates/" + name,
+		"templates/" + name,
+	};
+	for (const std::string& dir : candidates) {
+		struct stat st;
+		if (stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return dir;
+	}
+	return {};
+}
 
 // Walk `path` one component at a time and mkdir each prefix. mkdir(2)
 // returning EEXIST is fine — someone (maybe a previous call, maybe the

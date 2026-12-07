@@ -20,6 +20,7 @@
 #include "config.h"
 #include "output_sink.h"
 #include "structured_sink.h"
+#include "turn_lock.h"
 
 // StreamProgress is still used by api.h for the local-mirror stub.
 // No longer needed directly in telegram.h after Step 5.
@@ -190,7 +191,7 @@ public:
 	TelegramSink(Client& client, int64_t chatId, bool allowDestructive,
 	             std::unordered_set<std::string>& allowedSet,
 	             PermQueue& permQueue);
-	~TelegramSink() override = default;
+	~TelegramSink() override;
 
 	TelegramSink(const TelegramSink&)            = delete;
 	TelegramSink& operator=(const TelegramSink&) = delete;
@@ -244,6 +245,39 @@ private:
 		bool        ok{false};
 	};
 	std::vector<ToolCard> fToolCards;
+
+	// ── Typing-indicator keepalive ────────────────────────────────────────
+	//
+	// Telegram expires a chat action after about five seconds, so the single
+	// sendChatAction SetStatus used to fire was only ever visible at the very
+	// start of a turn. Through the part that actually takes time — a long
+	// tool call, or the model thinking before the first token — the
+	// indicator had already lapsed and the user was left watching dead air,
+	// unable to tell a working agent from a wedged one.
+	//
+	// Refreshing from the streaming callbacks instead would not fix it:
+	// those are exactly the moments when nothing arrives. So the refresh has
+	// to come from a timer, which means its own thread.
+	//
+	// The sink is stack-allocated for the duration of one turn, so the
+	// destructor is the load-bearing stop: whatever sequence of status
+	// callbacks a turn happens to make (or skip, on an error path), the
+	// thread cannot outlive the turn. SetStatus(kIdle) and EndMessage are
+	// refinements that stop it earlier, so "typing" does not linger over a
+	// reply that has already been delivered.
+	//
+	// Start/Stop are expected on the turn thread only; the worker touches
+	// nothing but fClient (which builds a fresh CURL handle per call) and
+	// fChatId, both of which outlive it by construction.
+	static constexpr int kTypingRefreshSec = 4; // under Telegram's ~5s expiry
+
+	std::thread             fTypingThread;
+	std::atomic<bool>       fTypingRun{false};
+	std::mutex              fTypingMu;
+	std::condition_variable fTypingCv;
+
+	void StartTyping();
+	void StopTyping();
 
 	// Internal helpers.
 	int64_t        SentPlaceholder(const std::string& text = "\xE2\x80\xA6"); // "…"
@@ -391,8 +425,37 @@ public:
 	// Serialise turns between the local REPL and the Telegram
 	// worker. AcquireTurn() blocks until no other turn is in
 	// progress; ReleaseTurn() clears the token.
+	//
+	// Holding this is what makes the session's `messages[]` array safe
+	// to touch. Both sides must hold it across their WHOLE history
+	// critical section, not just their API call: a local turn snapshots
+	// the history and restores it if the turn fails, so a remote
+	// exchange appended inside that window would be erased by the
+	// rollback. Prefer TurnScope over calling these in pairs.
 	void AcquireTurn();
 	void ReleaseTurn();
+
+	// RAII holder for the turn token. A null RemoteControl* is a
+	// deliberate no-op, so a call site that needs the token only when
+	// the bridge is running can express that with a pointer.
+	class TurnScope {
+	public:
+		explicit TurnScope(RemoteControl* remote) : fRemote(remote)
+		{
+			if (fRemote != nullptr) fRemote->AcquireTurn();
+		}
+
+		~TurnScope()
+		{
+			if (fRemote != nullptr) fRemote->ReleaseTurn();
+		}
+
+		TurnScope(const TurnScope&)            = delete;
+		TurnScope& operator=(const TurnScope&) = delete;
+
+	private:
+		RemoteControl* fRemote;
+	};
 
 	// Register a provider that returns a read-only snapshot of the
 	// local REPL's `messages` array.  When set, ProcessUpdate prepends
@@ -400,8 +463,9 @@ public:
 	// Claude sees both sides of the conversation on every remote turn.
 	//
 	// The lambda is called under the turn lock (AcquireTurn has
-	// already been acquired), so the snapshot is always consistent
-	// with the just-finished local turn — no additional mutex needed.
+	// already been acquired), so the snapshot is consistent with the
+	// just-finished local turn — provided the local side also holds the
+	// token while it writes, which is the invariant described above.
 	// Passing nullptr (or never calling this) restores the original
 	// silo behaviour where each Telegram user has independent context.
 	void SetSharedHistory(std::function<nlohmann::json()> provider);
@@ -486,10 +550,9 @@ private:
 	std::map<int64_t, nlohmann::json> fUserMessages;
 	std::atomic<bool>            fRunning { false };
 	std::thread                  fPoller;
-	// Turn-token: serialises local and Telegram-origin turns.
-	std::mutex                   fTurnMu;
-	std::condition_variable      fTurnCv;
-	bool                         fTurnInProgress = false;
+	// Turn-token: serialises local and Telegram-origin turns, and with
+	// them every write to the session's conversation history.
+	turn_lock::TurnLock          fTurnLock;
 	// Worker thread for Telegram-origin turns.
 	std::deque<Update>           fWorkQueue;
 	std::mutex                   fWorkMu;

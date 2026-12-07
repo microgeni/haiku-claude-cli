@@ -4,12 +4,15 @@
 #include <cstdio>
 
 #include <Button.h>
+#include <InterfaceDefs.h>
 #include <LayoutBuilder.h>
+#include <cctype>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
 #include <ScrollView.h>
 #include <StringView.h>
 #include <TextView.h>
+#include <View.h>
 
 #include "gui_messages.h"
 #include "gui_scale.h"
@@ -96,14 +99,6 @@ void ChoiceModal::_Finish()
 }
 
 // ---------------------------------------------------------------------------
-// SessionItem
-// ---------------------------------------------------------------------------
-
-SessionItem::SessionItem(const std::string& label, const std::string& path,
-                         const std::string& title)
-	: BStringItem(label.c_str()), fPath(path), fTitle(title) {}
-
-// ---------------------------------------------------------------------------
 // RenameModal
 // ---------------------------------------------------------------------------
 
@@ -182,132 +177,6 @@ void RenameModal::_Finish()
 }
 
 // ---------------------------------------------------------------------------
-// SessionListView
-// ---------------------------------------------------------------------------
-
-SessionListView::SessionListView(const char* name, BHandler* target)
-	: BListView(name, B_MULTIPLE_SELECTION_LIST), fTarget(target) {}
-
-void SessionListView::MouseDown(BPoint where)
-{
-	uint32 buttons = 0;
-	if (Window()) {
-		BMessage* msg = Window()->CurrentMessage();
-		if (msg) msg->FindInt32("buttons", reinterpret_cast<int32*>(&buttons));
-	}
-
-	if (buttons & B_SECONDARY_MOUSE_BUTTON) {
-		const int32 idx = IndexOf(where);
-		if (idx < 0) { BListView::MouseDown(where); return; }
-		// Right-clicking a row that isn't part of the current selection
-		// makes it the sole selection (Tracker-like).
-		if (!IsItemSelected(idx)) Select(idx);
-
-		BPopUpMenu* menu = new BPopUpMenu("ctx", false, false);
-		menu->AddItem(new BMenuItem("Rename\xE2\x80\xA6",
-			new BMessage(gui::MSG_SESSION_RENAME)));
-		menu->AddItem(new BMenuItem("Open",
-			new BMessage(gui::MSG_SESSION_SELECT)));
-		menu->AddSeparatorItem();
-		menu->AddItem(new BMenuItem("Delete",
-			new BMessage(gui::MSG_SESSION_DELETE)));
-		menu->SetTargetForItems(fTarget);
-
-		BPoint screenPt = where;
-		ConvertToScreen(&screenPt);
-		menu->Go(screenPt, true, true, true);
-		return;
-	}
-	BListView::MouseDown(where);
-}
-
-// ---------------------------------------------------------------------------
-// SessionWindow
-// ---------------------------------------------------------------------------
-
-SessionWindow::SessionWindow(BWindow* owner, BHandler* target)
-	: BWindow(BRect(0, 0, gui::ScalePx(320), gui::ScalePx(440)),
-	          "Sessions", B_FLOATING_WINDOW_LOOK, B_FLOATING_SUBSET_WINDOW_FEEL,
-	          B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
-	  fOwner(owner)
-{
-	// A floating subset window stays above its owner and follows it between
-	// workspaces without stealing the app's quit behaviour.
-	if (owner) AddToSubset(owner);
-
-	fList = new SessionListView("sessionlist", target);
-	fList->SetSelectionMessage(nullptr);              // single-click highlights
-	fList->SetInvocationMessage(                      // double-click loads
-		new BMessage(gui::MSG_SESSION_SELECT));
-
-	BScrollView* scroll = new BScrollView("sessionscroll", fList,
-	                                      0, false, true, B_FANCY_BORDER);
-	scroll->SetExplicitMinSize(BSize(gui::ScalePx(120), gui::ScalePx(120)));
-
-	BButton* sessNew = new BButton("sessnew", "New",
-	                               new BMessage(gui::MSG_SESSION_NEW));
-	BButton* sessOpen = new BButton("sessopen", "Open",
-	                                new BMessage(gui::MSG_SESSION_SELECT));
-	BButton* sessRen = new BButton("sessren", "Rename",
-	                               new BMessage(gui::MSG_SESSION_RENAME));
-	BButton* sessDel = new BButton("sessdel", "Delete",
-	                               new BMessage(gui::MSG_SESSION_DELETE));
-	for (BButton* b : { sessNew, sessOpen, sessRen, sessDel })
-		b->SetTarget(target);
-
-	// Uniform button width so the two rows line up as a tidy grid.
-	float btnW = 0.0f;
-	for (BButton* b : { sessNew, sessOpen, sessRen, sessDel })
-		btnW = std::max(btnW, b->PreferredSize().Width());
-	for (BButton* b : { sessNew, sessOpen, sessRen, sessDel })
-		b->SetExplicitSize(BSize(btnW, B_SIZE_UNSET));
-
-	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
-		.SetInsets(B_USE_SMALL_INSETS)
-		.Add(scroll, 1.0f)
-		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
-			.Add(sessNew, 0.0f)
-			.Add(sessOpen, 0.0f)
-			.AddGlue()
-		.End()
-		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
-			.Add(sessRen, 0.0f)
-			.Add(sessDel, 0.0f)
-			.AddGlue()
-		.End()
-	.End();
-
-	SetSizeLimits(gui::ScalePx(200), gui::ScalePx(600),
-	              gui::ScalePx(160), 100000);
-}
-
-bool SessionWindow::QuitRequested()
-{
-	// Don't destroy — just tuck the window away so its list survives and
-	// View ▸ Sessions can bring it straight back. Return focus to the owning
-	// chat window so the user can keep typing instead of being left with no
-	// active window.
-	if (!IsHidden()) Hide();
-	if (fOwner) fOwner->Activate(true);
-	return false;
-}
-
-void SessionWindow::ShowNear(BWindow* owner)
-{
-	if (!fPlaced && owner) {
-		// Dock just to the left of the owning window on first reveal.
-		BRect of = owner->Frame();
-		float w = Frame().Width();
-		float x = of.left - w - gui::ScalePx(12);
-		if (x < 0) x = of.right + gui::ScalePx(12);   // no room left → go right
-		MoveTo(x, of.top);
-		fPlaced = true;
-	}
-	if (IsHidden()) Show();
-	Activate(true);
-}
-
-// ---------------------------------------------------------------------------
 // NotifySlider
 // ---------------------------------------------------------------------------
 
@@ -358,4 +227,365 @@ void NotifySlider::_UpdateLabel()
 	char text[40];
 	FormatNotifyDelay(Value(), text, sizeof(text));
 	fLabel->SetText(text);
+}
+
+
+// ---------------------------------------------------------------------------
+// glyph
+// ---------------------------------------------------------------------------
+
+void
+glyph::DrawBoard(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.17f, rect.Height() * 0.17f);
+	const float gap  = inner.Width() * 0.13f;
+	const float colW = (inner.Width() - 2.0f * gap) / 3.0f;
+	// Stacks of different depth, filled from the top, so it reads as
+	// columns holding different amounts of work rather than a bar chart.
+	static const float kDepth[3] = { 1.0f, 0.62f, 0.38f };
+	view->SetHighColor(255, 255, 255, 235);
+	for (int i = 0; i < 3; ++i) {
+		const float left = inner.left + i * (colW + gap);
+		const float h    = inner.Height() * kDepth[i];
+		if (h <= 0.0f || colW <= 0.0f) continue;
+		view->FillRect(BRect(left, inner.top, left + colW, inner.top + h));
+	}
+	view->PopState();
+}
+
+
+void
+glyph::DrawActivity(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.20f);
+	// Three rows and two gaps of the same height, each row a leading dot
+	// and a line: events in a feed, rather than the paragraph of text
+	// that plain lines of equal length would suggest.
+	const float rowH = inner.Height() / 5.0f;
+	if (rowH <= 0.0f || inner.Width() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	static const float kRun[3] = { 1.0f, 0.70f, 0.86f };
+	view->SetHighColor(255, 255, 255, 235);
+	for (int i = 0; i < 3; ++i) {
+		const float top  = inner.top + i * 2.0f * rowH;
+		const float left = inner.left + rowH * 1.6f;
+		view->FillEllipse(BRect(inner.left, top, inner.left + rowH, top + rowH));
+		if (left >= inner.right) continue;
+		view->FillRect(BRect(left, top,
+		                     left + (inner.right - left) * kRun[i], top + rowH));
+	}
+	view->PopState();
+}
+
+
+void
+glyph::DrawReports(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.22f, rect.Height() * 0.18f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// The sheet, with its top-right corner folded away. Drawn as a
+	// polygon rather than a rect so the fold is part of the outline and
+	// survives being scaled down to a tree row.
+	const float fold = inner.Width() * 0.32f;
+	BPoint sheet[5] = {
+		BPoint(inner.left,             inner.top),
+		BPoint(inner.right - fold,     inner.top),
+		BPoint(inner.right,            inner.top + fold),
+		BPoint(inner.right,            inner.bottom),
+		BPoint(inner.left,             inner.bottom),
+	};
+	view->SetHighColor(255, 255, 255, 235);
+	view->FillPolygon(sheet, 5);
+
+	// Ruled lines: text on the page. The last is short, the way a final
+	// line of a paragraph is, which is what makes it read as writing
+	// rather than as a table.
+	const float rowH = inner.Height() / 7.0f;
+	if (rowH <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	static const float kRun[3] = { 0.78f, 0.78f, 0.45f };
+	const float left = inner.left + inner.Width() * 0.16f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	for (int i = 0; i < 3; ++i) {
+		const float top = inner.top + inner.Height() * 0.42f + i * 2.0f * rowH;
+		if (top + rowH * 0.6f > inner.bottom) break;
+		view->FillRect(BRect(left, top,
+		                     left + (inner.right - left) * kRun[i] * 0.92f,
+		                     top + rowH * 0.6f));
+	}
+	view->PopState();
+}
+
+
+void
+glyph::DrawSchedule(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect dial = rect;
+	dial.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.20f);
+	if (dial.Width() <= 0.0f || dial.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// The face. Filled rather than stroked so it stays solid when scaled
+	// down to a tree row, where a one-pixel outline disappears.
+	view->SetHighColor(255, 255, 255, 235);
+	view->FillEllipse(dial);
+
+	// Two hands, from the centre. Drawn as thin rects rather than lines so
+	// they keep their weight at any size; the angles are the conventional
+	// "ten past ten" of a clock face, which reads as a clock even when the
+	// hands are only a few pixels long.
+	const BPoint centre(dial.left + dial.Width() / 2.0f,
+	                    dial.top + dial.Height() / 2.0f);
+	const float thick = std::max(1.0f, dial.Width() * 0.09f);
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	// Hour hand: up and a little left.
+	view->FillRect(BRect(centre.x - thick, centre.y - dial.Height() * 0.28f,
+	                     centre.x, centre.y + thick * 0.5f));
+	// Minute hand: right, slightly above centre.
+	view->FillRect(BRect(centre.x - thick * 0.5f, centre.y - thick,
+	                     centre.x + dial.Width() * 0.30f, centre.y));
+	view->PopState();
+}
+
+
+void
+glyph::DrawDocs(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.18f, rect.Height() * 0.24f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// Two facing pages, tilted up toward the centre spine the way an
+	// open book lies. Drawn as two quads so the valley at the spine is
+	// part of the outline and survives tree-row size.
+	const float midX = (inner.left + inner.right) / 2.0f;
+	const float sag  = inner.Height() * 0.18f;   // spine sits lower
+	view->SetHighColor(255, 255, 255, 235);
+	BPoint leftPage[4] = {
+		BPoint(inner.left,  inner.top + sag),
+		BPoint(midX,        inner.top),
+		BPoint(midX,        inner.bottom),
+		BPoint(inner.left,  inner.bottom - sag * 0.4f),
+	};
+	view->FillPolygon(leftPage, 4);
+	BPoint rightPage[4] = {
+		BPoint(midX,         inner.top),
+		BPoint(inner.right,  inner.top + sag),
+		BPoint(inner.right,  inner.bottom - sag * 0.4f),
+		BPoint(midX,         inner.bottom),
+	};
+	view->FillPolygon(rightPage, 4);
+
+	// The spine: the one line that makes two quads read as a book.
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->SetPenSize(std::max(1.0f, rect.Width() * 0.05f));
+	view->StrokeLine(BPoint(midX, inner.top),
+	                 BPoint(midX, inner.bottom));
+	view->SetPenSize(1.0f);
+	view->PopState();
+}
+
+
+void
+glyph::DrawUsage(BView* view, BRect rect)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+
+	const float radius = rect.Width() * 0.18f;
+	view->SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+	view->FillRoundRect(rect, radius, radius);
+
+	BRect inner = rect;
+	inner.InsetBy(rect.Width() * 0.20f, rect.Height() * 0.26f);
+	if (inner.Width() <= 0.0f || inner.Height() <= 0.0f) {
+		view->PopState();
+		return;
+	}
+
+	// Two meters, one fuller than the other. The differing fills are the
+	// point: a pair of equal bars would read as a list, not a gauge.
+	constexpr float kFills[2] = { 0.72f, 0.38f };
+	const float gap   = inner.Height() * 0.28f;
+	const float barH  = (inner.Height() - gap) / 2.0f;
+	if (barH <= 0.0f) {
+		view->PopState();
+		return;
+	}
+	const float barRadius = barH * 0.5f;
+
+	for (int i = 0; i < 2; ++i) {
+		BRect track = inner;
+		track.top    = inner.top + static_cast<float>(i) * (barH + gap);
+		track.bottom = track.top + barH;
+
+		// The empty remainder, faint: it is what tells the eye the bar
+		// has an end, and so that the filled part is a proportion.
+		view->SetHighColor(255, 255, 255, 90);
+		view->FillRoundRect(track, barRadius, barRadius);
+
+		BRect fill = track;
+		fill.right = track.left + track.Width() * kFills[i];
+		// A rounded rect narrower than its own corner radius degenerates
+		// into a blob, so fall back to a plain rect when it is that thin.
+		view->SetHighColor(255, 255, 255, 235);
+		if (fill.Width() >= barRadius * 2.0f)
+			view->FillRoundRect(fill, barRadius, barRadius);
+		else
+			view->FillRect(fill);
+	}
+
+	view->PopState();
+}
+
+
+// ── TextFindBar ────────────────────────────────────────────────────────
+
+namespace {
+const uint32 kMsgFindLive = 'tfLV';
+const uint32 kMsgFindNext = 'tfNX';
+} // namespace
+
+TextFindBar::TextFindBar(BTextView* target)
+	:
+	BGroupView(B_HORIZONTAL, gui::ScalePx(4)),
+	fTarget(target)
+{
+	fQuery = new BTextControl("findquery", "Find:", "",
+	                          new BMessage(kMsgFindNext));
+	fQuery->SetModificationMessage(new BMessage(kMsgFindLive));
+	BButton* next = new BButton("findnext", "Next",
+	                            new BMessage(kMsgFindNext));
+	BLayoutBuilder::Group<>(this)
+		.Add(fQuery, 1.0f)
+		.Add(next, 0.0f)
+	.End();
+	// Hidden until asked for; the reading pane is the point of the view.
+	Hide();
+}
+
+
+void
+TextFindBar::AttachedToWindow()
+{
+	BGroupView::AttachedToWindow();
+	fQuery->SetTarget(this);
+	if (BButton* next = dynamic_cast<BButton*>(FindView("findnext")))
+		next->SetTarget(this);
+}
+
+
+void
+TextFindBar::Toggle()
+{
+	if (IsHidden()) {
+		Show();
+		fQuery->MakeFocus(true);
+		// A re-opened bar keeps its last query, so Cmd-F Enter repeats
+		// the previous search — the way every editor's bar behaves.
+		fQuery->TextView()->SelectAll();
+	} else {
+		Hide();
+		if (fTarget != nullptr) fTarget->Select(0, 0);
+	}
+}
+
+
+void
+TextFindBar::_Find(int32 from)
+{
+	if (fTarget == nullptr || fQuery == nullptr) return;
+	std::string needle = fQuery->Text();
+	if (needle.empty()) return;
+	std::string hay = fTarget->Text();
+	auto lower = [](std::string& s) {
+		for (char& c : s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	};
+	lower(needle);
+	lower(hay);
+	if (from < 0 || static_cast<size_t>(from) >= hay.size()) from = 0;
+	size_t at = hay.find(needle, static_cast<size_t>(from));
+	if (at == std::string::npos && from > 0)
+		at = hay.find(needle);                      // wrap around
+	if (at == std::string::npos) return;            // no match: stay put
+	fTarget->Select(static_cast<int32>(at),
+	                static_cast<int32>(at + needle.size()));
+	fTarget->ScrollToSelection();
+}
+
+
+void
+TextFindBar::MessageReceived(BMessage* msg)
+{
+	switch (msg->what) {
+		case kMsgFindLive:
+			// Live search restarts from the top: the match for a longer
+			// query is usually not after the match for its prefix.
+			_Find(0);
+			break;
+		case kMsgFindNext: {
+			int32 start = 0, end = 0;
+			if (fTarget != nullptr) fTarget->GetSelection(&start, &end);
+			_Find(end);
+			// Enter moves focus off the control on some paths; keep the
+			// user typing-and-stepping without re-clicking.
+			fQuery->MakeFocus(true);
+			break;
+		}
+		default:
+			BGroupView::MessageReceived(msg);
+			break;
+	}
 }
