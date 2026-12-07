@@ -209,11 +209,11 @@ PKG_STAGE   := $(BUILDDIR)/pkg
 #
 # ca_root_certificates is required explicitly on arm64: the CA bundle is a
 # hard runtime requirement for TLS (libcurl has the path compiled in), and
-# the arm64 Haiku image does not ship it.
-#
-# lib:libstdc++ is required because the C++ runtime is linked dynamically
-# (GCC_SYSLIBS); 6.0.32 is what the image's gcc_syslibs provides. On x86_64 it arrives transitively
+# the arm64 Haiku image does not ship it. On x86_64 it arrives transitively
 # via HaikuPorts' curl, but static linking severs that chain.
+#
+# lib:libstdc++ is required on arm64 because the C++ runtime is linked
+# dynamically (GCC_SYSLIBS); 6.0.32 is what the image's gcc_syslibs provides.
 ifeq ($(ARCH),arm64)
 PKG_REQUIRES := haiku >= r1~beta5\n\tca_root_certificates\n\tlib:libncursesw\n\tlib:libz\n\tlib:libstdc++ >= 6.0.32
 else
