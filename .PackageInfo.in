@@ -4,7 +4,7 @@ architecture		@ARCH@
 summary			"@SUMMARY@"
 description		"A native Claude client for Haiku OS. It treats Haiku as a first-class platform, not an afterthought."
 packager		"Daniel Benjaminsson <info@microgeni.se>"
-vendor			"Microgeni AB"
+vendor			"@VENDOR@"
 copyrights		"2026 Microgeni AB"
 licenses		MIT
 urls			"https://gitea.microgeni.synology.me/daniel/haiku-claude-cli"
