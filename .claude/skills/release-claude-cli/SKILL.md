@@ -54,12 +54,15 @@ adds what that list leaves out. Follow both, in the checklist's order.
    cd /Data/Code/Projects/haiku-claude-cli
    { make -j4 && ./build/claude --version && make gui -j4 && make test-unit \
      && bash ci_scripts/test.sh \
-     && VERSION=vX.Y.Z BUILD_NUMBER=0 bash ci_scripts/package_on_haiku.sh; \
+     && VERSION=vX.Y.Z BUILD_NUMBER=1 bash ci_scripts/package_on_haiku.sh; \
      echo "exit=$?"; } > /tmp/rel_build.log 2>&1
    EOF
    (nohup sh /tmp/rel_build.sh >/dev/null 2>&1 &)
    sleep 55; grep -E 'haiku-claude-cli [0-9]|tests passed|PKG_NAME|FAIL|exit=' /tmp/rel_build.log
    ```
+
+   `BUILD_NUMBER` is the package revision and must be 1 or more; `0` fails
+   with "expected revision number". CI passes its run number.
 
    The `--version` line must show the new version, a `PKG_NAME=` line must
    appear, and the log must end `exit=0`. Do not grep the log for `error`:
