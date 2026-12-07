@@ -124,12 +124,24 @@ void RemoveLastRecord();
 // the poll when a turn completes, without requiring a real keypress.
 void WakeReadMessage();
 
-// Seed libedit's current edit buffer with `text` and redraw the
-// prompt, as if the user had typed it. Used by the cancel-and-retype
-// path to restore a cancelled turn's input so the user can amend it
-// without retyping from scratch. No-op when stdin is not a TTY or
-// when `text` is empty.
+// Put `text` into the next prompt, as if the user had typed it, so it
+// can be edited and submitted. Used to give a Ctrl+X-cancelled turn its
+// prompt back and to carry an unfinished draft over from the live
+// prompt. A newline in `text` becomes a continuation line. No-op when
+// stdin is not a TTY or when `text` is empty.
+//
+// Call from the REPL thread, between ReadMessage() calls; the text is
+// delivered when the next one starts.
 void RestoreInput(const std::string& text);
+
+// Return whatever is waiting to be read on the tty, without blocking,
+// rather than discarding it as DrainStaleInput() does. Empty when
+// nothing is waiting or stdin is not a TTY.
+//
+// For the hand-back at the end of a turn: keys pressed after the turn's
+// own reader stopped and before libedit starts are part of what the
+// user is typing, not stale input. The caller decides what they mean.
+std::string TakePendingInput();
 
 } // namespace repl
 

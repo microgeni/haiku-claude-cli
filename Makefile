@@ -864,6 +864,13 @@ $(UNIT_BUILDDIR)/input_sanitize_test: tests/unit/input_sanitize_test.cpp \
 	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
 	    tests/unit/input_sanitize_test.cpp src/input_sanitize.cpp
 
+# utf8_input unit test — pure state, no libedit. Decides where one typed
+# character ends, which is the off-by-one-prone half of the getc layer.
+$(UNIT_BUILDDIR)/utf8_input_test: tests/unit/utf8_input_test.cpp \
+        src/utf8_input.cpp src/utf8_input.h tests/unit/doctest.h | $(UNIT_BUILDDIR)
+	$(CXX) $(UNIT_CXXFLAGS) -o $@ \
+	    tests/unit/utf8_input_test.cpp src/utf8_input.cpp
+
 # TeeSink event fan-out and AsTerminalSink() forwarding. Header-only:
 # TerminalSink is referenced but never constructed, so neither
 # terminal_sink.cpp nor tui.cpp is needed in the link.
@@ -886,6 +893,7 @@ UNIT_BINS := $(UNIT_BUILDDIR)/md_text_test $(UNIT_BUILDDIR)/sse_parser_test \
              $(UNIT_BUILDDIR)/bench_test \
              $(UNIT_BUILDDIR)/cli_layout_test \
              $(UNIT_BUILDDIR)/input_sanitize_test \
+             $(UNIT_BUILDDIR)/utf8_input_test \
              $(UNIT_BUILDDIR)/path_drop_test \
              $(UNIT_BUILDDIR)/turn_queue_test \
              $(UNIT_BUILDDIR)/owner_relay_test \

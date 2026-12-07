@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <langinfo.h>
 #include <poll.h>
 #include <string>
 #include <sys/stat.h>
@@ -23,6 +25,7 @@
 #include "input_sanitize.h"
 #include "owner_relay.h"
 #include "tui.h"
+#include "utf8_input.h"
 
 // ---------------------------------------------------------------------------
 // Bracketed-paste support
@@ -48,6 +51,11 @@ namespace {
 
 std::string g_paste_buf;
 size_t      g_paste_pos = 0;
+
+// True once LC_CTYPE is a UTF-8 locale, which is when bracketed_getc()
+// hands libedit whole code points instead of bytes (see Init()).
+bool                  g_utf8_input = false;
+utf8_input::Assembler g_utf8;
 
 // Set once after libedit initialises its termios so that Enter (CR)
 // and Ctrl+J (LF) are distinguishable in bracketed_getc.
@@ -467,8 +475,48 @@ static int bracketed_getc_impl(FILE* f) {
     return '\x1b';
 }
 
+// What libedit actually calls. libedit uses the returned value as one
+// wide character, so the bytes of a UTF-8 sequence have to be gathered
+// here and returned as a single code point; returned one at a time they
+// are not typed at all (see utf8_input.h). Everything above this point
+// keeps working in bytes.
 extern "C" int bracketed_getc(FILE* f) {
-    return bracketed_getc_impl(f);
+    if (!g_utf8_input) return bracketed_getc_impl(f);
+    while (true) {
+        const int c = bracketed_getc_impl(f);
+        if (c == EOF) {
+            g_utf8.Reset();
+            return c;
+        }
+        int codePoint = 0;
+        if (g_utf8.Feed(static_cast<unsigned char>(c), codePoint))
+            return codePoint;
+    }
+}
+
+// Make LC_CTYPE a UTF-8 locale, returning whether that succeeded.
+//
+// Nothing in the process called setlocale(), so libedit ran in the
+// POSIX locale: it treated every byte above 0x7F as a Meta command and
+// could not have stored the character anyway. libedit reads the
+// charset once, in rl_initialize(), so this has to happen first.
+//
+// Only LC_CTYPE is touched. LC_NUMERIC in particular stays "C", so
+// number formatting and parsing elsewhere are unaffected.
+static bool enable_utf8_ctype() {
+    auto isUtf8 = []() {
+        const char* codeset = nl_langinfo(CODESET);
+        return codeset != nullptr
+            && (strcmp(codeset, "UTF-8") == 0 || strcmp(codeset, "utf8") == 0
+                || strcmp(codeset, "UTF8") == 0 || strcmp(codeset, "utf-8") == 0);
+    };
+    if (setlocale(LC_CTYPE, "") != nullptr && isUtf8()) return true;
+    // The environment names no UTF-8 locale (or none at all). The
+    // terminal still sends UTF-8, so ask for one by name.
+    for (const char* name : {"en_US.UTF-8", "C.UTF-8", "en.UTF-8"}) {
+        if (setlocale(LC_CTYPE, name) != nullptr && isUtf8()) return true;
+    }
+    return false;
 }
 
 } // anon namespace
@@ -688,6 +736,10 @@ void Init(const std::string& history_file) {
 	// live in rl_event_hook is handled in raw_getc_or_wake() instead.
 	rl_getc_function = bracketed_getc;
 
+	// Also before read_history(), for the same reason: rl_initialize()
+	// is where libedit decides whether the charset is UTF-8. When no
+	// UTF-8 locale can be had, input stays byte-at-a-time as before.
+	g_utf8_input = enable_utf8_ctype();
 
 	if (!g_history_file.empty()) {
 		paths::EnsureParentDir(g_history_file);
@@ -1259,12 +1311,79 @@ void RemoveLastRecord() {
 
 void RestoreInput(const std::string& text) {
 	if (text.empty() || !isatty(fileno(stdin))) return;
-	// rl_stuff_char() is LIFO — push bytes in reverse order so the
-	// queue drains left-to-right into libedit's edit buffer at the
-	// start of the next readline() call.
-	for (int i = static_cast<int>(text.size()) - 1; i >= 0; --i) {
-		rl_stuff_char(static_cast<unsigned char>(text[i]));
+
+	// Replayed through our own getc layer: the bytes are queued here and
+	// bracketed_getc() returns them, ahead of anything from the tty, as
+	// soon as the next readline() asks for input.
+	//
+	// rl_stuff_char() cannot do this. In libedit it is not a queue but
+	// an immediate insert into the current line, and readline() empties
+	// that line as it starts, so text stuffed between two readline()
+	// calls was silently discarded and the prompt came back empty.
+	std::string wire;
+	wire.reserve(text.size() + 8);
+	for (const char ch : text) {
+		const auto u = static_cast<unsigned char>(ch);
+		if (ch == '\n') {
+			// The convention a paste uses: a trailing backslash accepts
+			// the line and ReadMessage() carries on with a continuation.
+			wire += "\\\n";
+		} else if (u < 0x20 || u == 0x7f) {
+			// Any other control byte would be run as an editing command
+			// rather than typed (a tab starts completion).
+			wire.push_back(' ');
+		} else {
+			wire.push_back(ch);
+		}
 	}
+
+	// Keep anything already waiting to be replayed, in order.
+	g_paste_buf.erase(0, g_paste_pos);
+	g_paste_pos = 0;
+	g_paste_buf += wire;
+
+	// A clear requested during the turn (after a permission menu) was
+	// aimed at a line that no longer exists. Left pending, it would
+	// fire on the first poll of the next readline() and erase the text
+	// just restored.
+	g_clear_edit_buffer_requested.store(false);
+}
+
+std::string TakePendingInput() {
+	std::string out;
+	if (!isatty(fileno(stdin))) return out;
+	const int fd = fileno(stdin);
+
+	// Between turns the tty is in canonical mode, where typed bytes are
+	// not readable until the line is ended. Switch to a non-blocking raw
+	// read for the moment it takes to collect them, then put the mode
+	// back exactly as it was for libedit to find.
+	struct termios saved;
+	if (tcgetattr(fd, &saved) != 0) return out;
+	struct termios raw = saved;
+	raw.c_lflag &= ~(ICANON | ECHO);
+	raw.c_cc[VMIN]  = 0;
+	raw.c_cc[VTIME] = 0;
+	if (tcsetattr(fd, TCSANOW, &raw) != 0) return out;
+
+	// Bounded: this is for a few keystrokes typed in a gap, not for a
+	// file pasted into a prompt that was not there.
+	constexpr size_t kMaxPending = 8192;
+	char buf[256];
+	while (out.size() < kMaxPending) {
+		struct pollfd pfd;
+		pfd.fd      = fd;
+		pfd.events  = POLLIN;
+		pfd.revents = 0;
+		if (::poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) break;
+		const ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n <= 0) break;
+		out.append(buf, static_cast<size_t>(n));
+	}
+	if (out.size() >= kMaxPending) ::tcflush(fd, TCIFLUSH);
+
+	tcsetattr(fd, TCSANOW, &saved);
+	return out;
 }
 
 void WakeReadMessage() {

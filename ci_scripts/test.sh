@@ -51,6 +51,10 @@ step "remote-reply mirror renders visibly (VT screen emulation)"
 sh tests/mirror_render_test.sh
 echo "PASS"
 
+step "libedit input layer: restore, non-ASCII, pending keys (PTY)"
+sh tests/repl_input_test.sh
+echo "PASS"
+
 step "LocalWorker async-dispatch tests"
 bash tests/local_worker_test.sh
 echo "PASS"

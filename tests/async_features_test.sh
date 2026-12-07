@@ -122,19 +122,27 @@ grep -q 'void RestoreInput' "$REPLH" \
     || fail "RestoreInput must return void"
 pass
 
-# ── B10: repl::RestoreInput is implemented in repl.cpp ───────────────────────
-step "B10: RestoreInput is implemented using rl_stuff_char in repl.cpp"
-grep -q 'void.*repl::RestoreInput\|RestoreInput.*text' "$REPL" \
+# ── B10: repl::RestoreInput is implemented in repl.cpp, not with rl_stuff_char ─
+# This step and B11 used to assert that RestoreInput called rl_stuff_char() in
+# reverse order. Both passed for as long as the feature did not work: in
+# libedit rl_stuff_char() inserts into the current line, which readline()
+# empties as it starts, so text stuffed between two prompts was discarded.
+# Whether the text really comes back is a behaviour, and is tested as one in
+# tests/repl_input_test.sh (R3, R4). What is left here is the guard against
+# the old implementation returning.
+step "B10: RestoreInput is implemented in repl.cpp and does not call rl_stuff_char"
+grep -q '^void RestoreInput' "$REPL" \
     || fail "RestoreInput implementation not found in $REPL"
-grep -q 'rl_stuff_char' "$REPL" \
-    || fail "RestoreInput must use rl_stuff_char to seed the edit buffer"
+if awk '/^void RestoreInput/,/^}/' "$REPL" | grep -v '^[[:space:]]*//' \
+        | grep -q 'rl_stuff_char'; then
+    fail "RestoreInput calls rl_stuff_char — libedit discards that before the next prompt"
+fi
 pass
 
-# ── B11: RestoreInput pushes bytes in reverse (LIFO queue) ───────────────────
-step "B11: RestoreInput iterates in reverse order (rl_stuff_char is LIFO)"
-# The reverse loop: i = size()-1 down to 0.
-grep -q 'size() - 1; i >= 0; --i\|static_cast.*size.*- 1' "$REPL" \
-    || fail "RestoreInput does not iterate in reverse — rl_stuff_char queue will be backwards"
+# ── B11: the behavioural test for RestoreInput is part of the suite ───────────
+step "B11: ci_scripts/test.sh runs tests/repl_input_test.sh"
+grep -q 'tests/repl_input_test.sh' ci_scripts/test.sh \
+    || fail "tests/repl_input_test.sh is not run by ci_scripts/test.sh"
 pass
 
 # ── B12: InteractiveLoop calls RestoreInput when cancelledInput is non-empty ──
