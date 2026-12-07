@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.17.0] - 2026-12-07
 
 ### Added
 
@@ -151,6 +151,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ignores key bindings for bare control bytes once a custom
   `rl_getc_function` is installed. Spawned with fork/execvp rather than
   `system()`, so no quoting bug can turn a prompt into a command.
+
+- **The tech lead speaks by default.** A role named `tech-lead` now
+  accepts direct input even when its file never mentions `input:` — the
+  tech lead is the team's doorway, and a team whose role file forgot the
+  line produced a lead the user could not type at. An explicit
+  `input: false` still wins, no other role inherits the exception, and
+  Cmd-I remains the per-tab override either way.
+
+- **The project decides the mode, not the preferences file.** No team in
+  `.claude/team` means Simple, whatever the prefs claim; a team means
+  Team unless the user deliberately chose otherwise. The mode is derived
+  in the constructor once every source of the project directory has had
+  its say — deriving it during the prefs load read an empty project for
+  one spawn path or the other. A team appearing or vanishing on disk is
+  picked up live. In Team mode the project sidebar is always visible at
+  start; the stale `sidebar_shown` flag that fought the mode block (a
+  collapsed sidebar under a checked menu item) is gone.
+
+- **Role tool allow-lists.** `architect`, `developer`, `developer-senior`
+  and `devops` now list their tools explicitly. A role with no list gets
+  *every* tool, which silently let any of them create recurring work that
+  runs with nobody present: `Schedule` / `ScheduleList` are now the tech
+  lead's alone, `Assign` is off the coding roles, `Bash` is off the
+  architect, and `IndexAttr` is devops-only.
 
 ### Fixed
 
@@ -525,34 +549,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the run that owns it. Closing the board hides it, so it comes back
   showing what it showed before.
 
-### Changed
-
-- **The tech lead speaks by default.** A role named `tech-lead` now
-  accepts direct input even when its file never mentions `input:` — the
-  tech lead is the team's doorway, and a team whose role file forgot the
-  line produced a lead the user could not type at. An explicit
-  `input: false` still wins, no other role inherits the exception, and
-  Cmd-I remains the per-tab override either way.
-
-- **The project decides the mode, not the preferences file.** No team in
-  `.claude/team` means Simple, whatever the prefs claim; a team means
-  Team unless the user deliberately chose otherwise. The mode is derived
-  in the constructor once every source of the project directory has had
-  its say — deriving it during the prefs load read an empty project for
-  one spawn path or the other. A team appearing or vanishing on disk is
-  picked up live. In Team mode the project sidebar is always visible at
-  start; the stale `sidebar_shown` flag that fought the mode block (a
-  collapsed sidebar under a checked menu item) is gone.
-
-- **Role tool allow-lists.** `architect`, `developer`, `developer-senior`
-  and `devops` now list their tools explicitly. A role with no list gets
-  *every* tool, which silently let any of them create recurring work that
-  runs with nobody present: `Schedule` / `ScheduleList` are now the tech
-  lead's alone, `Assign` is off the coding roles, `Bash` is off the
-  architect, and `IndexAttr` is devops-only.
-
-### Fixed
-
 - **Random "the app quit itself" crashes.** The curl header callback
   wrote rate-limit headers into an unlocked global map from every
   streaming thread at once; with several delegated turns live the heap
@@ -639,6 +635,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Closing a tab or quitting while a prompt was unanswered hung the app.**
   `ChatSession::Join()` (and the destructor) joined a worker parked
   forever on the same semaphore. Both now deny-then-join.
+
 ## [1.16.0] - 2026-08-22
 
 ### Added
