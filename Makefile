@@ -22,6 +22,17 @@ ifeq ($(ARCH),arm64)
     ARM64_KITS    ?= $(HAIKU_ARM64_TREE)/objects/haiku/arm64/release/kits
     CXX           := $(CROSS_TOOLS)/bin/aarch64-unknown-haiku-g++
     BUILD_GUI     ?= yes
+    # The C++ runtime must be linked dynamically, from the gcc_syslibs
+    # *runtime* package. The sysroot's develop/lib carries only a broken
+    # libstdc++.so symlink, so without this the linker silently falls back
+    # to libstdc++.a and bakes a second copy of the C++ ABI runtime into
+    # the binary, beside the one libbe.so uses (operator new, exceptions,
+    # RTTI). Check with: readelf -d build-arm64/Claude | grep libstdc++
+    # Pinned to the gcc_syslibs the arm64 image ships (see
+    # build/jam/repositories/HaikuPorts/arm64 in the Haiku tree); the tree
+    # holds more than one, so a glob would pick by sort order.
+    GCC_SYSLIBS_PKG ?= gcc_syslibs-13.3.0_2026_03_29_bootstrap-1-arm64
+    GCC_SYSLIBS   ?= $(HAIKU_ARM64_TREE)/build_packages/$(GCC_SYSLIBS_PKG)/lib
 else
     CXX      ?= c++
     BUILD_GUI ?= yes
@@ -67,6 +78,9 @@ endif
 
 CXXFLAGS ?= $(CXXSTD) $(WARN) $(OPT) $(LTO_FLAGS)
 LDFLAGS  ?= $(LTO_FLAGS) $(STRIP)
+ifeq ($(ARCH),arm64)
+LDFLAGS  += -L$(GCC_SYSLIBS)
+endif
 
 PKG_CONFIG ?= pkg-config
 
@@ -178,6 +192,11 @@ PKG_NAME    ?= claude_cli
 PKG_VERSION ?= $(strip $(shell cat VERSION 2>/dev/null))
 PKG_BUILD   ?= 1
 PKG_ARCH    ?= $(ARCH)
+# The vendor is a property of the repository the package is published to:
+# package_repo refuses a package whose vendor differs from the repo's own.
+# Microgeni AB for our own repo and direct installs; HaikuPortsPi (arm64)
+# needs PKG_VENDOR="Haiku Pi Project".
+PKG_VENDOR  ?= Microgeni AB
 PKG_STAGE   := $(BUILDDIR)/pkg
 
 # .PackageInfo token expansion.
@@ -192,8 +211,11 @@ PKG_STAGE   := $(BUILDDIR)/pkg
 # hard runtime requirement for TLS (libcurl has the path compiled in), and
 # the arm64 Haiku image does not ship it. On x86_64 it arrives transitively
 # via HaikuPorts' curl, but static linking severs that chain.
+#
+# lib:libstdc++ is required on arm64 because the C++ runtime is linked
+# dynamically (GCC_SYSLIBS); 6.0.32 is what the image's gcc_syslibs provides.
 ifeq ($(ARCH),arm64)
-PKG_REQUIRES := haiku >= r1~beta5\n\tca_root_certificates\n\tlib:libncursesw\n\tlib:libz
+PKG_REQUIRES := haiku >= r1~beta5\n\tca_root_certificates\n\tlib:libncursesw\n\tlib:libz\n\tlib:libstdc++ >= 6.0.32
 else
 PKG_REQUIRES := haiku >= r1~beta5\n\tca_root_certificates\n\tlib:libcurl\n\tlib:libcrypto >= 3\n\tlib:libssl >= 3\n\tlib:libedit\n\tlib:libyaml_cpp
 endif
@@ -637,6 +659,7 @@ endif
 	sed -e 's/@VERSION@/$(PKG_VERSION)/g' \
 	    -e 's/@BUILD@/$(PKG_BUILD)/g' \
 	    -e 's/@ARCH@/$(PKG_ARCH)/g' \
+	    -e 's|@VENDOR@|$(PKG_VENDOR)|g' \
 	    -e 's|@SUMMARY@|$(PKG_SUMMARY)|g' \
 	    -e 's|@PROVIDES_EXTRA@|$(PKG_PROVIDES_EXTRA)|g' \
 	    -e 's|@REQUIRES@|\t$(PKG_REQUIRES)|g' \

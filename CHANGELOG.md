@@ -4,6 +4,41 @@ All notable changes to this project are recorded here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.0] - 2026-12-11
+
+### Added
+
+- **The GUI compacts conversations automatically.** After a turn whose
+  context is at or above `compact.auto_threshold` of the window (default
+  0.8; 0 turns it off) the tab runs a compaction itself, as the CLI
+  already did. A message the API refuses with "prompt is too long" is no
+  longer added to the history: it is held, the conversation is
+  compacted, and the message is resent on its own — at most two
+  automatic compactions per message, so it cannot loop.
+
+### Changed
+
+- **arm64 packages link the C++ runtime dynamically** instead of baking a
+  second copy into `claude` and `Claude`; the package shrinks from 11 MB
+  to 6.3 MB and now requires `lib:libstdc++ >= 6.0.32`. The package
+  vendor is settable with `PKG_VENDOR`.
+
+### Fixed
+
+- **`/compact` works on a conversation that has already outgrown the
+  context window.** It used to send the whole history with its prompt,
+  so the summary request itself was refused ("prompt is too long") and
+  the conversation could never be compacted again. The summary request
+  now carries a reduced copy — no thinking blocks, tool payloads capped,
+  oldest turns dropped at a clean boundary if still too big — in both
+  the GUI and the CLI. The saved history is not modified.
+
+- **The context gauge and the CLI's auto-compact trigger measure the
+  real context.** Both used the turn's input-token count, which is
+  summed over tool rounds and leaves out cached tokens, so the gauge
+  misreported how full the context was and the CLI's auto-compact could
+  fire late or never. They now use the last request's full size.
+
 ## [1.17.1] - 2026-12-07
 
 ### Fixed

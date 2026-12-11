@@ -1,6 +1,7 @@
 #include "history_util.h"
 
 #include <string>
+#include <vector>
 
 namespace config {
 
@@ -112,6 +113,146 @@ json RepairEmptyTextBlocks(const json& messages) {
 
 		out.push_back(std::move(m));
 	}
+	return out;
+}
+
+namespace {
+
+// The first message of a compacted history (commands.cpp, chat_session.cpp,
+// prepared_compaction.cpp all use this exact text).
+const char* const kContextMarker = "[previous conversation context follows]";
+
+// Cut `s` to at most `cap` bytes without splitting a UTF-8 sequence (a
+// split one would make json::dump() throw), and say how much was cut.
+std::string CutUtf8(const std::string& s, size_t cap) {
+	if (s.size() <= cap) return s;
+	size_t end = cap;
+	while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80)
+		--end;
+	return s.substr(0, end) + "\n[... "
+		+ std::to_string(s.size() - end) + " bytes cut for the summary]";
+}
+
+json ShrinkToolResultContent(const json& content, size_t blockCap) {
+	if (content.is_string())
+		return CutUtf8(content.get<std::string>(), blockCap);
+	if (!content.is_array()) return content;
+	json out = json::array();
+	for (const auto& inner : content) {
+		if (!inner.is_object()) { out.push_back(inner); continue; }
+		const std::string type = inner.value("type", "");
+		if (type == "text") {
+			json t = inner;
+			t["text"] = CutUtf8(inner.value("text", std::string{}), blockCap);
+			out.push_back(std::move(t));
+		} else if (type == "image") {
+			out.push_back({{"type", "text"}, {"text", "[image omitted]"}});
+		} else {
+			out.push_back(inner);
+		}
+	}
+	return out;
+}
+
+json ShrinkMessage(const json& msg, size_t blockCap, size_t textCap) {
+	if (!msg.is_object() || !msg.contains("content")) return msg;
+	json m = msg;
+	json& content = m["content"];
+	if (content.is_string()) {
+		content = CutUtf8(content.get<std::string>(), textCap);
+		return m;
+	}
+	if (!content.is_array()) return m;
+
+	json kept = json::array();
+	for (const auto& block : content) {
+		if (!block.is_object()) { kept.push_back(block); continue; }
+		const std::string type = block.value("type", "");
+		if (type == "thinking" || type == "redacted_thinking") continue;
+		json b = block;
+		if (type == "text") {
+			b["text"] = CutUtf8(block.value("text", std::string{}), textCap);
+		} else if (type == "tool_use") {
+			const json input = block.value("input", json::object());
+			const std::string dumped =
+				input.dump(-1, ' ', false, json::error_handler_t::replace);
+			if (dumped.size() > blockCap)
+				b["input"] = {{"truncated_input", CutUtf8(dumped, blockCap)}};
+		} else if (type == "tool_result") {
+			if (block.contains("content"))
+				b["content"] = ShrinkToolResultContent(block["content"], blockCap);
+		} else if (type == "image") {
+			b = {{"type", "text"}, {"text", "[image omitted]"}};
+		}
+		kept.push_back(std::move(b));
+	}
+	content = std::move(kept);
+	return m;
+}
+
+size_t JsonBytes(const json& j) {
+	return j.dump(-1, ' ', false, json::error_handler_t::replace).size();
+}
+
+// A safe first message for a history tail: a user turn that does not lead
+// with a tool_result (whose tool_use would have been cut away).
+bool IsCleanUserStart(const json& msg) {
+	if (!msg.is_object() || msg.value("role", "") != "user") return false;
+	const auto it = msg.find("content");
+	if (it == msg.end() || !it->is_array() || it->empty()) return true;
+	return (*it)[0].value("type", "") != "tool_result";
+}
+
+} // namespace
+
+json ShrinkForSummary(const json& messages, size_t byteBudget,
+                      size_t blockCap, size_t textCap) {
+	if (!messages.is_array()) return messages;
+
+	json shrunk = json::array();
+	for (const auto& msg : messages)
+		shrunk.push_back(ShrinkMessage(msg, blockCap, textCap));
+	// Dropping thinking can leave an assistant turn with no content.
+	shrunk = RepairEmptyTextBlocks(shrunk);
+
+	std::vector<size_t> sizes;
+	sizes.reserve(shrunk.size());
+	size_t total = 2;  // "[]"
+	for (const auto& m : shrunk) {
+		sizes.push_back(JsonBytes(m) + 1);
+		total += sizes.back();
+	}
+	if (total <= byteBudget) return shrunk;
+
+	// Keep a leading summary pair from an earlier compaction.
+	size_t keepHead = 0;
+	if (shrunk.size() >= 2 && shrunk[0].value("role", "") == "user"
+	    && shrunk[0]["content"].is_string()
+	    && shrunk[0]["content"].get<std::string>() == kContextMarker
+	    && shrunk[1].value("role", "") == "assistant")
+		keepHead = 2;
+
+	// Drop the oldest messages after the head until under budget, then move
+	// forward to a clean turn boundary.
+	size_t start = keepHead;
+	while (start < shrunk.size() && total > byteBudget)
+		total -= sizes[start++];
+	while (start < shrunk.size() && !IsCleanUserStart(shrunk[start]))
+		++start;
+	// Everything was cut: keep the last clean turn anyway, so there is still
+	// something to summarise. The request may then be over the budget,
+	// but never shorter than the newest turn.
+	if (start >= shrunk.size()) {
+		start = shrunk.size();
+		while (start > keepHead && !IsCleanUserStart(shrunk[start - 1]))
+			--start;
+		if (start > keepHead) --start;
+		else start = shrunk.size();
+	}
+
+	json out = json::array();
+	for (size_t i = 0; i < keepHead; ++i) out.push_back(shrunk[i]);
+	for (size_t i = start; i < shrunk.size(); ++i) out.push_back(shrunk[i]);
 	return out;
 }
 

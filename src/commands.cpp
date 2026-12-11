@@ -19,6 +19,7 @@
 
 #include "api.h"
 #include "diagnostics.h"
+#include "history_util.h"
 #include "learn.h"
 #include "models.h"
 #include "paths.h"
@@ -605,7 +606,14 @@ SlashAction Dispatch(const std::string& line, LoopCtx& ctx,
 				return SlashAction::Continue;
 			}
 		}
-		nlohmann::json request_messages = ctx.messages;
+		// Shrunk copy, not the raw history: a conversation already past
+		// the window could otherwise never be compacted (see
+		// config::ShrinkForSummary). Same budget as the GUI.
+		const int window = models::DetectContextWindow(ctx.model,
+			ctx.compact_window_override);
+		nlohmann::json request_messages = config::ShrinkForSummary(
+			ctx.messages,
+			static_cast<size_t>(window > 0 ? window : 200000) / 2 * 3);
 		request_messages.push_back({
 			{"role",    "user"},
 			{"content",

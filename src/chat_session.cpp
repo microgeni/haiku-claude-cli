@@ -22,7 +22,9 @@
 #include "config.h"
 #include "gui_messages.h"
 #include "gui_sink.h"
+#include "history_util.h"
 #include "learn.h"
+#include "models.h"
 #include "paths.h"
 #include "session_store.h"
 #include "team.h"
@@ -251,6 +253,8 @@ ChatSession::ClearPendingFlags()
 {
 	fCompactPending = false;
 	fLearnPending   = false;
+	fTooLong        = false;
+	fRetryMessage   = nullptr;
 }
 
 
@@ -311,8 +315,44 @@ ChatSession::StartTurn(const std::string& userTextIn)
 	fTurnCommitted  = false;
 	fCompactPending = false;
 	fLearnPending   = false;
+	fTooLong        = false;
+	fRetryMessage   = nullptr;
 
 	_Spawn();
+}
+
+
+// Resend the message a too-long rejection held back (CommitTurn,
+// kTooLong), on top of the history the auto-compaction just replaced.
+bool
+ChatSession::StartRetry()
+{
+	if (fRetryMessage.is_null()) return false;
+
+	fPendingAssistantText.clear();
+	fPendingUserText.clear();
+	const nlohmann::json& c = fRetryMessage["content"];
+	if (c.is_string()) {
+		fPendingUserText = c.get<std::string>();
+	} else if (c.is_array()) {
+		for (const auto& b : c)
+			if (b.is_object() && b.value("type", "") == "text") {
+				fPendingUserText = b.value("text", std::string{});
+				break;
+			}
+	}
+
+	fWorkerMessages = fMessages;
+	fWorkerMessages.push_back(std::move(fRetryMessage));
+	fRetryMessage   = nullptr;
+
+	fTurnCommitted  = false;
+	fCompactPending = false;
+	fLearnPending   = false;
+	fTooLong        = false;
+
+	_Spawn();
+	return true;
 }
 
 
@@ -325,7 +365,20 @@ ChatSession::StartCompact()
 	fPendingUserText.clear();
 	fPendingAssistantText.clear();
 
-	fWorkerMessages = fMessages;
+	// The summary request carries the whole history, so a conversation that
+	// has outgrown the window could never be compacted (400 "prompt is too
+	// long", history unchanged). Send a shrunk copy instead: no thinking,
+	// capped tool payloads, oldest turns dropped if still too big. Budget:
+	// half the window at a conservative 3 bytes per token, which leaves room
+	// for the system prompt, the WriteAttr tool rounds and the reply.
+	const int window = models::DetectContextWindow(fModel,
+		config::Load().compact_context_window);
+	const size_t budget = static_cast<size_t>(window > 0 ? window : 200000)
+		/ 2 * 3;
+	fWorkerMessages = config::ShrinkForSummary(fMessages, budget);
+	config::LogLine("compact: history " + std::to_string(fMessages.size())
+		+ " msgs -> " + std::to_string(fWorkerMessages.size())
+		+ " msgs, budget " + std::to_string(budget) + " bytes");
 	fWorkerMessages.push_back({
 		{"role", "user"},
 		{"content",
@@ -349,6 +402,7 @@ ChatSession::StartCompact()
 	fTurnCommitted  = false;
 	fCompactPending = true;
 	fLearnPending   = false;
+	fTooLong        = false;   // keep fRetryMessage: resent after this
 
 	_Spawn();
 }
@@ -371,6 +425,7 @@ ChatSession::StartLearn(const std::string& request)
 	fTurnCommitted  = false;
 	fCompactPending = false;
 	fLearnPending   = true;   // rescan skills when this turn finishes
+	fTooLong        = false;
 
 	_Spawn();
 }
@@ -519,7 +574,8 @@ ChatSession::_Spawn()
 			telegram::RemoteControl* remote = nullptr;
 			~TurnGuard() { if (remote) remote->ReleaseTurn(); }
 		} turnGuard;
-		// NOTE: the GUI has no auto-compaction and takes no pre-turn
+		// NOTE: GUI auto-compaction runs as its own turn after this one
+		// (ChatTabView, MSG_AUTO_COMPACT), and the GUI takes no pre-turn
 		// snapshot, so its history critical section really is just the
 		// turn — unlike the CLI, which holds the token across the
 		// snapshot and rollback too (session.cpp run_turn).
@@ -558,6 +614,8 @@ ChatSession::_Spawn()
 			tokMsg.AddInt32("output", result.output_tokens);
 			tokMsg.AddInt32("max",    maxTokens);
 			tokMsg.AddBool("ok", result.exit_code == 0);
+			tokMsg.AddInt32("context", result.context_tokens);
+			tokMsg.AddBool("too_long", result.prompt_too_long);
 			BMessenger(target).SendMessage(&tokMsg);
 		} catch (const std::exception& e) {
 			sink->OnError(std::string("turn failed: ") + e.what());
@@ -642,6 +700,19 @@ ChatSession::CommitTurn()
 				outcome = TurnOutcome::kCompactFailed;
 			}
 			fCompactPending = false;
+		} else if (fTooLong) {
+			// Rejected before the model saw it: nothing happened, so the
+			// history must not grow (appending would make every later
+			// request longer still). Hold the user message — the first one
+			// the turn added — so it can be resent after a compaction.
+			if (fWorkerMessages.is_array()
+					&& fWorkerMessages.size() > fMessages.size())
+				fRetryMessage = fWorkerMessages[fMessages.size()];
+			else if (!fPendingUserText.empty())
+				fRetryMessage = {{"role", "user"},
+				                 {"content", fPendingUserText}};
+			fTooLong = false;
+			outcome  = TurnOutcome::kTooLong;
 		} else if (fTurnCommitted && fWorkerMessages.is_array()
 				&& !fWorkerMessages.empty()) {
 			fMessages = std::move(fWorkerMessages);

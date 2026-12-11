@@ -42,6 +42,29 @@ json CapHistoryMessages(const json& messages, size_t cap);
 // preserved. Non-array input is returned unchanged.
 json RepairEmptyTextBlocks(const json& messages);
 
+// Shrink a history so a *summarisation* request (/compact) fits in the
+// context window. /compact sends the whole history plus its prompt, so a
+// conversation that has already outgrown the window could never be
+// compacted: the request 400s with "prompt is too long" and the history is
+// left as it was, forever. A summary does not need every byte verbatim, so:
+//
+//   - thinking / redacted_thinking blocks are dropped (in long tool-heavy
+//     sessions they are about half the bytes; all turns here are complete,
+//     so the API allows omitting them);
+//   - tool_use inputs and tool_result contents above `blockCap` bytes, and
+//     text above `textCap` bytes, are cut at a UTF-8 boundary and marked;
+//   - images become a "[image omitted]" text block;
+//   - if the result is still over `byteBudget` (serialised JSON bytes), the
+//     oldest turns are dropped, cutting only at a user message that does
+//     not lead with a tool_result, and keeping a leading compaction
+//     summary pair (the "[previous conversation context follows]" marker
+//     and its reply) so an earlier summary is not lost.
+//
+// tool_use / tool_result pairing is preserved throughout. The result is
+// only for the summary request; the caller's history is not modified.
+json ShrinkForSummary(const json& messages, size_t byteBudget,
+                      size_t blockCap = 2000, size_t textCap = 8000);
+
 } // namespace config
 
 #endif // HAIKU_CLAUDE_CLI_HISTORY_UTIL_H

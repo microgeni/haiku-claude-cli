@@ -289,6 +289,11 @@ public:
 	void StartTurn(const std::string& userText);
 	void StartCompact();                       // summarise + replace context
 	void StartLearn(const std::string& prompt); // distil a SKILL.md
+	// Resend the user message a "prompt is too long" rejection held back,
+	// now on top of the compacted history. False when there is none.
+	bool StartRetry();
+	bool HasRetry() const                     { return !fRetryMessage.is_null(); }
+	void DropRetry()                          { fRetryMessage = nullptr; }
 
 	// Ask the in-flight turn to stop. Does not block; MSG_WORKER_DONE
 	// still arrives. Genuinely per-session now: it sets THIS session's
@@ -307,6 +312,7 @@ public:
 		kNormal,         // history adopted from the worker (or rebuilt)
 		kCompacted,      // context replaced by the summary
 		kCompactFailed,  // compact turn failed; history left untouched
+		kTooLong,        // rejected as too long; message held for a retry
 	};
 
 	// Adopt the worker's mutated array as the canonical history, bump the
@@ -320,6 +326,12 @@ public:
 	// success, so CommitTurn() knows whether to adopt the worker's array.
 	void SetTurnCommitted(bool committed);
 	bool TurnCommitted() const                { return fTurnCommitted; }
+
+	// Also from MSG_TOKENS: how full the context was on the turn's last
+	// model call, and whether the API refused the request as too long.
+	void SetTurnContext(int contextTokens, bool tooLong)
+		{ fContextTokens = contextTokens; fTooLong = tooLong; }
+	int  ContextTokens() const                { return fContextTokens; }
 
 	bool CompactPending() const               { return fCompactPending; }
 	bool LearnPending() const                 { return fLearnPending; }
@@ -470,6 +482,9 @@ private:
 	bool                fTurnCommitted  = false;
 	bool                fCompactPending = false;
 	bool                fLearnPending   = false;
+	bool                fTooLong        = false;
+	int                 fContextTokens  = 0;
+	nlohmann::json      fRetryMessage;          // null = nothing to resend
 
 	telegram::RemoteControl* fRemote = nullptr;   // borrowed, may be null
 	int                      fRegistrySessionId = 0;
