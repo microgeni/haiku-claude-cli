@@ -22,7 +22,9 @@
 #include "config.h"
 #include "gui_messages.h"
 #include "gui_sink.h"
+#include "history_util.h"
 #include "learn.h"
+#include "models.h"
 #include "paths.h"
 #include "session_store.h"
 #include "team.h"
@@ -325,7 +327,20 @@ ChatSession::StartCompact()
 	fPendingUserText.clear();
 	fPendingAssistantText.clear();
 
-	fWorkerMessages = fMessages;
+	// The summary request carries the whole history, so a conversation that
+	// has outgrown the window could never be compacted (400 "prompt is too
+	// long", history unchanged). Send a shrunk copy instead: no thinking,
+	// capped tool payloads, oldest turns dropped if still too big. Budget:
+	// half the window at a conservative 3 bytes per token, which leaves room
+	// for the system prompt, the WriteAttr tool rounds and the reply.
+	const int window = models::DetectContextWindow(fModel,
+		config::Load().compact_context_window);
+	const size_t budget = static_cast<size_t>(window > 0 ? window : 200000)
+		/ 2 * 3;
+	fWorkerMessages = config::ShrinkForSummary(fMessages, budget);
+	config::LogLine("compact: history " + std::to_string(fMessages.size())
+		+ " msgs -> " + std::to_string(fWorkerMessages.size())
+		+ " msgs, budget " + std::to_string(budget) + " bytes");
 	fWorkerMessages.push_back({
 		{"role", "user"},
 		{"content",

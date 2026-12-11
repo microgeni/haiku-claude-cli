@@ -199,3 +199,143 @@ TEST_CASE("non-array input is returned unchanged by the repair") {
 	json nul = json();
 	CHECK(RepairEmptyTextBlocks(nul) == nul);
 }
+
+// ── ShrinkForSummary ────────────────────────────────────────────────────
+// /compact sends the whole history; these pin down that the shrunk copy
+// fits, keeps tool pairing valid, and never emits invalid UTF-8.
+
+using config::ShrinkForSummary;
+
+namespace {
+
+json thinkingToolTurn(const std::string& id, size_t inputBytes,
+                      size_t resultBytes) {
+	return json::array({
+		{{"role", "assistant"}, {"content", json::array({
+			{{"type", "thinking"}, {"thinking", std::string(5000, 't')},
+			 {"signature", std::string(500, 's')}},
+			{{"type", "tool_use"}, {"id", id}, {"name", "Write"},
+			 {"input", {{"content", std::string(inputBytes, 'w')}}}},
+		})}},
+		{{"role", "user"}, {"content", json::array({
+			{{"type", "tool_result"}, {"tool_use_id", id},
+			 {"content", std::string(resultBytes, 'r')}},
+		})}},
+	});
+}
+
+size_t bytes(const json& j) { return j.dump().size(); }
+
+} // namespace
+
+TEST_CASE("shrink: under budget only drops thinking and caps payloads") {
+	json h = json::array({userMsg("do it")});
+	for (const auto& m : thinkingToolTurn("t1", 10, 10)) h.push_back(m);
+	h.push_back(asstMsg("done"));
+	json out = ShrinkForSummary(h, 1 << 20);
+	REQUIRE(out.size() == h.size());
+	// thinking gone, tool_use kept
+	REQUIRE(out[1]["content"].size() == 1);
+	CHECK(out[1]["content"][0]["type"] == "tool_use");
+	CHECK(out[1]["content"][0]["input"]["content"] == std::string(10, 'w'));
+	CHECK(out[2]["content"][0]["content"] == std::string(10, 'r'));
+}
+
+TEST_CASE("shrink: an assistant turn of only thinking gets placeholder text") {
+	json h = json::array({
+		userMsg("q"),
+		{{"role", "assistant"}, {"content", json::array({
+			{{"type", "thinking"}, {"thinking", "hmm"}, {"signature", "x"}},
+		})}},
+	});
+	json out = ShrinkForSummary(h, 1 << 20);
+	REQUIRE(out[1]["content"].size() == 1);
+	CHECK(out[1]["content"][0]["type"] == "text");
+	CHECK(out[1]["content"][0]["text"] == "(no content)");
+}
+
+TEST_CASE("shrink: big tool payloads are capped and marked") {
+	json h = json::array({userMsg("q")});
+	for (const auto& m : thinkingToolTurn("t1", 50000, 50000)) h.push_back(m);
+	json out = ShrinkForSummary(h, 1 << 20, 2000, 8000);
+	const json& use = out[1]["content"][0];
+	CHECK(use["id"] == "t1");
+	CHECK(use["input"].contains("truncated_input"));
+	CHECK(use["input"]["truncated_input"].get<std::string>().size() < 2100);
+	const std::string res = out[2]["content"][0]["content"];
+	CHECK(res.size() < 2100);
+	CHECK(res.find("bytes cut for the summary") != std::string::npos);
+}
+
+TEST_CASE("shrink: cuts never split a UTF-8 sequence") {
+	std::string s;
+	for (int i = 0; i < 3000; ++i) s += "\xC3\xA5";  // 'å', 2 bytes each
+	json h = json::array({userMsg("x" + s)});         // odd offset
+	json out = ShrinkForSummary(h, 1 << 20, 2000, 1001);
+	CHECK_NOTHROW(out.dump());
+	CHECK(out[0]["content"].get<std::string>().size() < 1100);
+}
+
+TEST_CASE("shrink: images become a text placeholder") {
+	json h = json::array({
+		{{"role", "user"}, {"content", json::array({
+			{{"type", "text"}, {"text", "look"}},
+			{{"type", "image"}, {"source", {{"type", "base64"},
+			 {"media_type", "image/png"}, {"data", std::string(90000, 'A')}}}},
+		})}},
+	});
+	json out = ShrinkForSummary(h, 1 << 20);
+	CHECK(out[0]["content"][1]["type"] == "text");
+	CHECK(out[0]["content"][1]["text"] == "[image omitted]");
+}
+
+TEST_CASE("shrink: over budget drops oldest turns at a clean boundary") {
+	json h = json::array();
+	for (int i = 0; i < 40; ++i) {
+		h.push_back(userMsg("question " + std::to_string(i)));
+		for (const auto& m : thinkingToolTurn("t" + std::to_string(i),
+		                                      1500, 1500))
+			h.push_back(m);
+		h.push_back(asstMsg("answer " + std::to_string(i)));
+	}
+	const size_t budget = 20000;
+	json out = ShrinkForSummary(h, budget);
+	CHECK(bytes(out) <= budget);
+	REQUIRE(!out.empty());
+	CHECK(out[0]["role"] == "user");
+	CHECK(out[0]["content"].is_string());            // not a tool_result
+	CHECK(out.back()["content"] == "answer 39");     // newest kept
+	// every tool_result has its tool_use in the previous message
+	for (size_t i = 0; i < out.size(); ++i) {
+		const json& c = out[i]["content"];
+		if (!c.is_array() || c.empty() || c[0].value("type", "") != "tool_result")
+			continue;
+		REQUIRE(i > 0);
+		CHECK(out[i - 1]["content"][0]["id"] == c[0]["tool_use_id"]);
+	}
+}
+
+TEST_CASE("shrink: a leading compaction summary pair survives the cut") {
+	json h = json::array({
+		userMsg("[previous conversation context follows]"),
+		asstMsg("earlier summary"),
+	});
+	for (int i = 0; i < 40; ++i) {
+		h.push_back(userMsg("q" + std::string(1000, 'x')));
+		h.push_back(asstMsg("a" + std::string(1000, 'y')));
+	}
+	json out = ShrinkForSummary(h, 10000);
+	CHECK(bytes(out) <= 10000);
+	CHECK(out[0]["content"] == "[previous conversation context follows]");
+	CHECK(out[1]["content"] == "earlier summary");
+	CHECK(out[2]["role"] == "user");
+	CHECK(out.size() < h.size());
+}
+
+TEST_CASE("shrink: a budget too small for anything keeps the newest turn") {
+	json h = json::array({userMsg(std::string(5000, 'a')), asstMsg("b"),
+	                      userMsg(std::string(5000, 'c')), asstMsg("d")});
+	json out = ShrinkForSummary(h, 10);
+	REQUIRE(out.size() == 2);
+	CHECK(out[1]["content"] == "d");
+}
