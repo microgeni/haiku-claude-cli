@@ -148,6 +148,11 @@ constexpr uint32_t MSG_UNREAD_CHANGED  = 'UNRD';
 constexpr uint32_t MSG_BUSY_SESSIONS  = 'BSYS'; // strip beat: "path" per busy session
 constexpr uint32_t MSG_NEW_WINDOW      = 'NWIN'; // File > New Session: spawn a window
 constexpr uint32_t MSG_COMPACT         = 'CMPT'; // Edit: compact conversation context
+// Posted by a tab to itself after a turn, so the follow-up starts once the
+// finished turn's idle restore is done. AUTO_COMPACT carries string
+// "reason"; RETRY_TURN resends the message a too-long rejection held back.
+constexpr uint32_t MSG_AUTO_COMPACT    = 'ACMP';
+constexpr uint32_t MSG_RETRY_TURN      = 'RTRY';
 constexpr uint32_t MSG_CLEAR_HISTORY   = 'CLRH'; // Edit: clear saved prompt history
 
 constexpr uint32_t MSG_CLOSE_TAB       = 'XTAB'; // Cmd-W: close the front tab

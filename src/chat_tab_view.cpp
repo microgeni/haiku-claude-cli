@@ -606,19 +606,22 @@ ChatTabView::MessageReceived(BMessage* msg)
 		// not a context window — see the gauge below for why that
 		// mattered. It is deliberately not read here.
 		msg->FindBool("ok",      &ok);
+		int32 context = 0;
+		bool  tooLong = false;
+		msg->FindInt32("context", &context);
+		msg->FindBool("too_long", &tooLong);
 		// Remember whether the turn completed cleanly so MSG_WORKER_DONE
 		// only commits the mutated history on success.
 		fSession->SetTurnCommitted(ok);
+		fSession->SetTurnContext(context, tooLong);
 		fSession->AddTokens(input, output);
 		if (fTokenBar) {
-			// The gauge is "how full is the context", so it is THIS
-			// turn's input — the whole conversation as actually sent and
-			// counted upstream. It was the session's cumulative input,
-			// which is the sum of every turn's context and so climbs past
-			// any window after a handful of turns, pinning the bar at
-			// 100% red where it said nothing. The cumulative totals are
-			// still shown, by SetStats, which is where they belong.
-			fTokenBar->SetTokens(input > 0 ? input : fSession->InputTokens(),
+			// The gauge is "how full is the context": the last model call's
+			// input including cached tokens (context). `input` is summed
+			// over the turn's tool rounds and excludes the cache, so it is
+			// only a fallback for a turn that reported no usage at all.
+			fTokenBar->SetTokens(context > 0 ? context
+			                     : input > 0 ? input : fSession->InputTokens(),
 			                     fContextWindow);
 			fTokenBar->SetStats(fSession->TurnCount(), fSession->InputTokens(), fSession->OutputTokens());
 		}
@@ -652,16 +655,56 @@ ChatTabView::MessageReceived(BMessage* msg)
 		// worker's array on success, rebuild from the pending text on
 		// cancellation, replace context on /compact) and reports what it
 		// did so we can render the right notice.
+		const bool turnOk = fSession->TurnCommitted();
 		switch (fSession->CommitTurn()) {
 			case ChatSession::TurnOutcome::kCompacted:
 				_AppendToolLine("\xE2\x9C\x93 context compacted \xE2\x80\x94 "
 					"conversation summarized; on-screen history kept\n");
+				if (fSession->HasRetry())
+					BMessenger(this).SendMessage(gui::MSG_RETRY_TURN);
 				break;
 			case ChatSession::TurnOutcome::kCompactFailed:
 				_AppendToolLine("[compact failed \xE2\x80\x94 history unchanged]\n");
+				if (fSession->HasRetry()) {
+					fSession->DropRetry();
+					_AppendToolLine("[your last message was not sent \xE2\x80\x94 "
+						"the conversation is still too long]\n");
+				}
 				break;
-			case ChatSession::TurnOutcome::kNormal:
+			case ChatSession::TurnOutcome::kTooLong:
+				// The request never reached the model. Compact and resend
+				// it, instead of leaving the user to work out that only a
+				// compaction (which used to fail too) gets them going.
+				if (fAutoCompacts < 2) {
+					BMessage again(gui::MSG_AUTO_COMPACT);
+					again.AddString("reason", "the conversation no longer "
+						"fits the model's context window; your message "
+						"will be resent afterwards");
+					BMessenger(this).SendMessage(&again);
+				} else {
+					fSession->DropRetry();
+					_AppendToolLine("[still too long after compacting \xE2\x80\x94 "
+						"message not sent; start a new conversation]\n");
+				}
 				break;
+			case ChatSession::TurnOutcome::kNormal: {
+				// Compact ahead of the limit, like the CLI does: the
+				// threshold is config "compact.auto_threshold" (0.8; 0
+				// turns it off).
+				const double threshold = config::Load().compact_auto_threshold;
+				const int    used      = fSession->ContextTokens();
+				if (turnOk && threshold > 0.0 && fContextWindow > 0
+						&& fAutoCompacts < 2
+						&& used >= threshold * fContextWindow) {
+					const int pct = static_cast<int>(
+						100.0 * used / fContextWindow + 0.5);
+					BMessage again(gui::MSG_AUTO_COMPACT);
+					again.AddString("reason", ("context " + std::to_string(pct)
+						+ "% full").c_str());
+					BMessenger(this).SendMessage(&again);
+				}
+				break;
+			}
 		}
 
 		if (fTokenBar)
@@ -721,6 +764,22 @@ ChatTabView::MessageReceived(BMessage* msg)
 		}
 		break;
 	}
+
+	case gui::MSG_AUTO_COMPACT: {
+		// The finished turn has fully restored idle by now. Something may
+		// have started meanwhile (the user typed fast); then skip — the
+		// next turn's end checks again, and a too-long one retries.
+		if (fSession->IsBusy()) break;
+		const char* reason = nullptr;
+		msg->FindString("reason", &reason);
+		++fAutoCompacts;
+		LaunchCompact(reason != nullptr ? reason : "context full");
+		break;
+	}
+
+	case gui::MSG_RETRY_TURN:
+		if (!fSession->IsBusy()) _StartRetry();
+		break;
 
 	default:
 		BView::MessageReceived(msg);
@@ -1525,6 +1584,7 @@ void ChatTabView::_LaunchWorker(const std::string& userText)
 
 	// The session composes the outgoing array (history + this turn's user
 	// message, plus any dropped images) and spawns the worker.
+	fAutoCompacts = 0;   // the user spoke: automatic compaction may run again
 	fSession->StartTurn(userText);
 }
 
@@ -1534,18 +1594,23 @@ void ChatTabView::_LaunchWorker(const std::string& userText)
 // the summary while leaving the on-screen transcript intact. Mirrors the
 // CLI's /compact (commands.cpp), reusing the worker + GuiSink so the
 // summary streams into the chat like a normal reply.
-void ChatTabView::LaunchCompact()
+void ChatTabView::LaunchCompact(const char* reason)
 {
 	if (fSession->IsBusy()) return;          // a turn is already running
 	if (fSession->Messages().empty()) {
-		_AppendToolLine("[nothing to compact]\n");
+		if (reason == nullptr) _AppendToolLine("[nothing to compact]\n");
+		else fSession->DropRetry();
 		return;
 	}
 
 	_DismissWelcome();
 
 	// Visible markers in the scrollback so the user sees what happened.
-	AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
+	if (reason == nullptr)
+		AppendWithColor(fOutput, "\nyou \xE2\x96\xB8 /compact\n", kColorUserLabel);
+	else
+		_AppendToolLine(std::string("\n\xE2\x86\xBB compacting automatically: ")
+			+ reason + "\n");
 	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
 
 	fSession->PendingUserText().clear();
@@ -1565,6 +1630,35 @@ void ChatTabView::LaunchCompact()
 	fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
 
 	fSession->StartCompact();
+}
+
+
+// Resend the message a "prompt is too long" rejection held back, now that
+// the history has been compacted. The message is already on screen from
+// when it was typed, so only a marker and a fresh assistant label are
+// added. Same idle -> busy setup as LaunchCompact.
+void ChatTabView::_StartRetry()
+{
+	if (!fSession->HasRetry()) return;
+
+	_AppendToolLine("\xE2\x86\xBB resending your message\n");
+	AppendWithColor(fOutput, _AssistantLabel(), kColorModelLabel, fZoomFactor);
+
+	fInCodeBlock = false;
+	fCodeBuffer.clear();
+	fLineBuffer.clear();
+	fInWebFetch = false;
+	fWebFetchBuf.clear();
+
+	_SetBusy(true);
+	fTurnStartTime = system_time();
+	fToolsUsed     = 0;
+
+	_SpinnerStart();
+	BMessage tickMsg(gui::MSG_TICK);
+	fSpinnerTimer = new BMessageRunner(BMessenger(this), &tickMsg, 80000LL);
+
+	fSession->StartRetry();
 }
 
 

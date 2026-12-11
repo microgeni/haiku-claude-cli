@@ -141,7 +141,9 @@ public:
 	// tell the difference between "loaded" and "left blank".
 	bool LoadSession(const std::string& path);
 	void ShowMarkdownDemo();
-	void LaunchCompact();
+	// reason == nullptr: the user asked (menu / Alt+K). Otherwise an
+	// automatic compaction, and `reason` is shown instead of "/compact".
+	void LaunchCompact(const char* reason = nullptr);
 	void LaunchLearn();
 	void RunSkill(const std::string& name);
 	void AppendRemoteTurn(const BMessage* msg);   // MSG_REMOTE_APPEND
@@ -298,6 +300,10 @@ private:
 	// have changed. Cached rather than derived per turn because it needs
 	// a config read for the user's override.
 	int             fContextWindow = 200000;
+	// Automatic compactions since the user last sent something. Caps the
+	// too-long -> compact -> retry -> too-long chain at two rounds.
+	int             fAutoCompacts  = 0;
+	void            _StartRetry();
 	InputView*      fInput       = nullptr;
 	BScrollView*    fInputScroll = nullptr;
 	InputContainer* fInputHost   = nullptr;

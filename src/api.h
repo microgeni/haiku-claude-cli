@@ -50,6 +50,14 @@ struct SendResult {
 	// input-token cost on that portion.
 	int                cache_creation_input_tokens = 0;
 	int                cache_read_input_tokens     = 0;
+	// How full the context was on the LAST model call of the turn:
+	// input + cache read + cache write of that one request. input_tokens
+	// above is summed over every tool round and excludes cached tokens,
+	// so it cannot say how close the conversation is to the window.
+	int                context_tokens = 0;
+	// The request was rejected with HTTP 400 "prompt is too long": the
+	// conversation no longer fits and must be compacted before it can go on.
+	bool               prompt_too_long = false;
 };
 
 // Used by session.cpp's LocalWorker to animate the Telegram mirror

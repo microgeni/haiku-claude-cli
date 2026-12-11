@@ -216,6 +216,7 @@ struct TurnResult {
 	bool            ok          = false;
 	int             exitCode    = 0;
 	int             inputTokens = 0;
+	int             contextTokens = 0;  // last call incl. cache: context fill
 	int             outputTokens= 0;
 	int             cacheRead   = 0;
 	int             cacheWrite  = 0;
@@ -311,6 +312,7 @@ static TurnResult RunTurn(const config::Auth& auth,
 	result.exitCode    = api_result.exit_code;
 	result.ok          = (api_result.exit_code == 0);
 	result.inputTokens = api_result.input_tokens;
+	result.contextTokens = api_result.context_tokens;
 	result.outputTokens= api_result.output_tokens;
 	result.cacheRead   = api_result.cache_read_input_tokens;
 	result.cacheWrite  = api_result.cache_creation_input_tokens;
@@ -774,7 +776,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 		turn_busy     = false;
 		turn_activity.clear();
 		turn_started  = 0.0;
-		if (result.inputTokens > 0) last_input_tokens = result.inputTokens;
+		if (const int t = result.contextTokens > 0 ? result.contextTokens : result.inputTokens; t > 0) last_input_tokens = t;
 		tui::SetStatusBar(compose_status());
 
 		if (!result.ok) {
@@ -814,8 +816,10 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 
 		if (compact_auto_threshold > 0.0) {
 			const int window  = models::DetectContextWindow(model, compact_window_override);
+			const int ctx_tokens = result.contextTokens > 0
+				? result.contextTokens : result.inputTokens;
 			const int trigger = static_cast<int>(window * compact_auto_threshold);
-			if (result.inputTokens >= trigger) {
+			if (ctx_tokens >= trigger) {
 				// A background pass may already hold a usable summary, in
 				// which case compacting costs no model call and no wait.
 				const bool spliced = compaction_pass::TryApply(*prep, messages);
@@ -824,8 +828,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 					std::snprintf(note, sizeof(note),
 						"[auto-compact: context at %d%% (%d / %d tokens) — "
 						"used prepared summary]",
-						(result.inputTokens * 100) / window,
-						result.inputTokens, window);
+						(ctx_tokens * 100) / window,
+						ctx_tokens, window);
 					std::cout << tui::Meta(note) << "\n";
 					// Same persistence the synchronous path does, so a
 					// later --resume loads the pruned state either way.
@@ -840,8 +844,8 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 					char note[160];
 					std::snprintf(note, sizeof(note),
 						"[auto-compact: context at %d%% (%d / %d tokens) — compacting now]",
-						(result.inputTokens * 100) / window,
-						result.inputTokens, window);
+						(ctx_tokens * 100) / window,
+						ctx_tokens, window);
 					std::cout << tui::Meta(note) << "\n";
 					commands::LoopCtx ac_ctx{auth, max_tokens, custom_system, prices, model,
 					                         turn_count, session_input, session_output, messages,
@@ -855,7 +859,7 @@ int InteractiveLoop(const config::Auth& initial_auth, const config::Config& cfg,
 					commands::Dispatch("/compact", ac_ctx, dummy);
 				}
 			} else if (prepared_compaction::InPrepareBand(
-						   result.inputTokens, window, compact_auto_threshold)) {
+						   ctx_tokens, window, compact_auto_threshold)) {
 				compaction_pass::Start(prep, messages, auth, model, max_tokens,
 				                       config::ComposeSystem(custom_system));
 			}

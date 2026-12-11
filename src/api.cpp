@@ -941,7 +941,10 @@ SendResult SendConversation(config::Auth auth, const std::string& model,
 		sink.OnError(err_msg);
 		config::LogLine("error http=" + std::to_string(http_status)
 				 + (api_msg.empty() ? "" : " msg=" + api_msg));
-		return {1, {}, 0, 0, {}, {}};
+		SendResult failed{1, {}, 0, 0, {}, {}};
+		failed.prompt_too_long = http_status == 400
+			&& api_msg.find("prompt is too long") != std::string::npos;
+		return failed;
 	}
 
 	if (state.stream_error) {
@@ -1082,9 +1085,16 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 		aggregate.cache_read_input_tokens     += result.cache_read_input_tokens;
 		aggregate.assistant_text = result.assistant_text;
 		aggregate.stop_reason    = result.stop_reason;
+		{
+			const int ctx = result.input_tokens
+				+ result.cache_creation_input_tokens
+				+ result.cache_read_input_tokens;
+			if (ctx > 0) aggregate.context_tokens = ctx;
+		}
 
 		if (result.exit_code != 0) {
-			aggregate.exit_code = result.exit_code;
+			aggregate.exit_code       = result.exit_code;
+			aggregate.prompt_too_long = result.prompt_too_long;
 			return aggregate;
 		}
 
@@ -1368,6 +1378,12 @@ SendResult SendWithTools(const config::Auth& auth, const std::string& model,
 			aggregate.output_tokens               += final_result.output_tokens;
 			aggregate.cache_creation_input_tokens += final_result.cache_creation_input_tokens;
 			aggregate.cache_read_input_tokens     += final_result.cache_read_input_tokens;
+			{
+				const int ctx = final_result.input_tokens
+					+ final_result.cache_creation_input_tokens
+					+ final_result.cache_read_input_tokens;
+				if (ctx > 0) aggregate.context_tokens = ctx;
+			}
 			aggregate.assistant_text = final_result.assistant_text;
 			aggregate.stop_reason    = "iteration_budget";
 			if (!final_result.content_blocks.empty()) {
